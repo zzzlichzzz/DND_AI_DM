@@ -1,0 +1,9 @@
+secrets.json
+save.json
+save.broken.json
+save.tmp
+client.json
+__pycache__/
+dist/
+build/
+*.spec

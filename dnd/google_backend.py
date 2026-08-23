@@ -1,0 +1,246 @@
+"""Google Gemini как рассказчик. Сетевые детали — в net.py."""
+import asyncio
+import json
+import os
+from urllib.parse import quote
+
+try:
+    from . import net
+    from . import prompt as prompt_builder
+    from .config import load_config
+    from .parse import parse_event, parse_scene
+    from .state import EVENT_ASK_CHARS, EVENT_CHARS, EVENT_TITLE_CHARS
+except ImportError:
+    import net
+    import prompt as prompt_builder
+    from config import load_config
+    from parse import parse_event, parse_scene
+    from state import EVENT_ASK_CHARS, EVENT_CHARS, EVENT_TITLE_CHARS
+
+HOST = "generativelanguage.googleapis.com"
+
+
+class SceneError(Exception):
+    """Ошибка генерации сцены с текстом, пригодным для показа игрокам.
+
+    retryable=True означает, что имеет смысл попробовать следующую модель из цепочки.
+    """
+
+    def __init__(self, message, retryable=False):
+        super().__init__(message)
+        self.retryable = retryable
+
+
+def build_prompt(state, actions, rolls, settings=None):
+    """Промпт с историей раундов, урезанной под бюджет токенов."""
+    settings = settings or load_config()
+    text, _overflow = prompt_builder.build(state, actions, rolls,
+                                          budget=settings.context_budget_tokens,
+                                          max_turns=settings.history_turns)
+    return text
+
+
+def _classify(status, data, raw):
+    """Возвращает (текст ошибки, стоит ли пробовать следующую модель)."""
+    error = (data or {}).get("error") or {}
+    message = error.get("message") or (raw or "")[:200].strip() or "без описания"
+    if status == 400 and "location is not supported" in message.lower():
+        return ("Google не обслуживает твой регион. Нужен DoH-анлокер или VPN с выходом "
+                "вне РФ — проверь doh_endpoint в secrets.json и запусти `python server.py --check`"), False
+    if status == 403:
+        return f"ключ отклонён (403): {message}", False
+    if status == 400:
+        return f"Google отклонил запрос: {message}", False
+    if status == 404:
+        return f"модель не найдена (404): {message}", True
+    if status == 429:
+        return f"исчерпана квота (429): {message}", True
+    if status in (500, 502, 503, 504):
+        return f"Google перегружен ({status}): {message}", True
+    return f"Google ответил {status}: {message}", True
+
+
+def _extract_text(data):
+    candidates = (data or {}).get("candidates") or []
+    if not candidates:
+        reason = ((data or {}).get("promptFeedback") or {}).get("blockReason")
+        raise SceneError("модель не вернула ни одного варианта"
+                         + (f", блокировка: {reason}" if reason else ""), retryable=True)
+    candidate = candidates[0]
+    parts = (candidate.get("content") or {}).get("parts") or []
+    text = "".join(part.get("text", "") for part in parts).strip()
+    if text:
+        return text
+    finish = candidate.get("finishReason")
+    if finish == "MAX_TOKENS":
+        raise SceneError("весь лимит токенов ушёл на размышления модели, текста не осталось: "
+                         "подними max_output_tokens в secrets.json или смени модель", retryable=True)
+    raise SceneError(f"модель вернула пустой текст (finishReason={finish})", retryable=True)
+
+
+def _request_one(settings, model, prompt):
+    payload = {"contents": [{"parts": [{"text": prompt}]}]}
+    path = f"/v1beta/models/{quote(model, safe='')}:generateContent?key={quote(settings.api_key, safe='')}"
+    # thinkingBudget=0 нужен моделям, которые иначе тратят весь лимит на размышления.
+    # Часть моделей его отвергает, причём безликим "Request contains an invalid argument",
+    # поэтому на любую 400 с thinkingConfig повторяем запрос без него.
+    for thinking in (True, False):
+        payload["generationConfig"] = {
+            "temperature": settings.temperature,
+            "maxOutputTokens": settings.max_output_tokens,
+        }
+        if thinking:
+            payload["generationConfig"]["thinkingConfig"] = {"thinkingBudget": 0}
+        status, data, raw = net.request_json(HOST, path, payload,
+                                             doh_endpoint=settings.doh_endpoint)
+        if status == 400 and thinking:
+            continue
+        if status != 200:
+            message, retryable = _classify(status, data, raw)
+            raise SceneError(message, retryable)
+        return _extract_text(data)
+    raise SceneError("модель не приняла ни один вариант параметров генерации", retryable=True)
+
+
+def model_chain(settings):
+    chain = [settings.model]
+    for model in settings.fallback_models:
+        if model not in chain:
+            chain.append(model)
+    return chain
+
+
+def request_text(settings, prompt):
+    """Возвращает (текст сцены, имя ответившей модели). Поднимает SceneError/NetError.
+
+    Бесплатный тир даёт 20 запросов в сутки НА КАЖДУЮ модель, причём неудачные ответы
+    тоже расходуют квоту. Поэтому при 429/503/404 идём по цепочке дальше.
+    """
+    if settings.provider == "justwoker":
+        try:
+            from . import justwoker_backend
+        except ImportError:
+            import justwoker_backend
+        return justwoker_backend.request_text(settings, prompt)
+    problems = []
+    chain = model_chain(settings)
+    for index, model in enumerate(chain):
+        try:
+            return _request_one(settings, model, prompt), model
+        except SceneError as error:
+            problems.append(f"{model}: {error}")
+            if not error.retryable or index == len(chain) - 1:
+                if len(problems) == 1:
+                    raise
+                raise SceneError("ни одна модель не ответила — " + "; ".join(problems),
+                                 retryable=error.retryable) from error
+        except net.NetError:
+            raise
+    raise SceneError("цепочка моделей пуста: задай google_model в secrets.json")
+
+
+def list_models(settings):
+    if settings.provider == "justwoker":
+        try:
+            from . import justwoker_backend
+        except ImportError:
+            import justwoker_backend
+        return justwoker_backend.list_models(settings)
+    status, data, raw = net.request_json(HOST, f"/v1beta/models?key={quote(settings.api_key, safe='')}",
+                                        timeout=30, doh_endpoint=settings.doh_endpoint)
+    if status != 200:
+        message, _ = _classify(status, data, raw)
+        raise SceneError(message)
+    return [model["name"].removeprefix("models/") for model in (data or {}).get("models", [])
+            if "generateContent" in model.get("supportedGenerationMethods", [])]
+
+
+def local_scene(actions, rolls):
+    """Заглушка без обращения к сети: игра работает и без ключа.
+
+    С DND_FAKE_MARKUP=1 выдаёт РАЗМЕЧЕННЫЙ ответ. Так парсер, персональную доставку и UI
+    можно прогонять мгновенно и детерминированно, не тратя ни одного запроса. В обычной
+    игре без ключа разметки нет: показывать игрокам выдуманные секреты незачем.
+
+    Блок предметов в заглушке ОДИН и всегда добавляющий: этого хватает, чтобы прогнать
+    путь «маркер — валидация — объявление — карточка» насквозь, а повторный раунд заодно
+    проходит через отказ duplicate, потому что дельты рассказчика недоверенные.
+    """
+    summary = "; ".join(f"{name}: {action} (d20={rolls.get(name, '-')})"
+                        for name, action in actions.items())
+    body = "[Локальный режим, без генерации] " + summary
+    if os.getenv("DND_FAKE_MARKUP") != "1":
+        return body
+    lines = ["### ВСЕМ", body]
+    for name in actions:
+        lines += [f"### ТОЛЬКО: {name}", f"[локальный режим] личный блок для {name}"]
+    lines += ["### ДЕЙСТВИЯ", "- осмотреться", "- отступить в коридор"]
+    for name in actions:
+        lines += [f"### ПРЕДМЕТЫ: {name}", "+ тестовый предмет"]
+    return "\n".join(lines)
+
+
+async def generate_scene(state, actions, rolls, model_override=None, secret=()):
+    """Возвращает (разобранная сцена, текст ошибки, имя модели).
+
+    Ровно одно из первых двух не None. Разбор делает parse_scene и он не бросает
+    исключений: сломанная разметка не останавливает раунд.
+    """
+    settings = load_config()
+    if model_override:
+        settings = settings._replace(model=model_override)
+    names = list((state.get("players") or {}).keys())
+    if not settings.api_key:
+        return parse_scene(local_scene(actions, rolls), names), None, "локальный режим"
+    text, _overflow = prompt_builder.build(state, actions, rolls,
+                                          budget=settings.context_budget_tokens,
+                                          max_turns=settings.history_turns, secret=secret)
+    try:
+        raw, model = await asyncio.to_thread(request_text, settings, text)
+        return parse_scene(raw, names), None, model
+    except (SceneError, net.NetError) as error:
+        return None, str(error), None
+    except Exception as error:  # раунд не должен падать из-за неожиданного ответа API
+        return None, f"неожиданная ошибка генерации ({type(error).__name__}): {error}", None
+
+
+def pending_compression(state, settings):
+    """Ходы, которые уже не влезают в бюджет и просят сжатия в событие."""
+    _text, overflow = prompt_builder.build(state, {}, {},
+                                          budget=settings.context_budget_tokens,
+                                          max_turns=settings.history_turns)
+    return overflow
+
+
+async def fold_event(settings, turns, title=""):
+    """Сворачивает переданные ходы в одно событие временной шкалы.
+
+    Возвращает (событие или None, сколько ходов сжато, текст ошибки).
+    Ничего не мутирует: решение применить результат принимает сервер под блокировкой.
+    Состояние целиком здесь не нужно — только сами ходы, поэтому и снимок делать не с чего.
+
+    Название хоста приоритетнее названия от модели. Хост знает, что за арку он закрывает,
+    а модель только что прочитала эти раунды — но её вариант нужен как запас, когда
+    границу поставил бюджет, а не человек, и названия не дал никто.
+    """
+    if not turns:
+        return None, 0, None
+    if not settings.api_key:
+        return None, 0, "нет ключа Google, сжатие недоступно"
+    text = prompt_builder.event_prompt(turns, EVENT_ASK_CHARS)
+    try:
+        raw, _model = await asyncio.to_thread(request_text, settings, text)
+    except (SceneError, net.NetError) as error:
+        return None, 0, str(error)
+    except Exception as error:
+        return None, 0, f"неожиданная ошибка сжатия ({type(error).__name__}): {error}"
+    guessed, outcome = parse_event(raw)
+    if not outcome:
+        # Пустой ответ — отказ. Ходы остаются дословными, попробуем в следующий раз.
+        return None, 0, "сжатие вернуло пустой ответ"
+    rounds = [turn.get("round") for turn in turns if isinstance(turn.get("round"), int)]
+    event = {"title": " ".join((title or guessed).split())[:EVENT_TITLE_CHARS],
+             "outcome": outcome[:EVENT_CHARS],
+             "from": min(rounds) if rounds else 0,
+             "to": max(rounds) if rounds else 0}
+    return event, len(turns), None
