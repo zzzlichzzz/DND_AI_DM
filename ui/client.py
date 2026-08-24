@@ -38,6 +38,36 @@ def inventory_line(items):
                      for name, number in counts.items())
 
 
+# Спасбросков нужно три в каждую сторону, как в 5e. Числа продублированы из dnd/rules.py
+# по той же причине, что и inventory_line: клиент не имеет права импортировать dnd.
+DEATH_SAVES_NEEDED = 3
+DEATH_FAILS_NEEDED = 3
+
+
+def condition_line(player):
+    """Состояние персонажа словами. Копия dnd/state.py:condition_line.
+
+    Считается на клиенте из полей, а не приходит готовой строкой, потому что состояние
+    надо показывать в карточке при КАЖДОЙ перерисовке, а не только в момент изменения:
+    игрок, подключившийся посреди боя, обязан увидеть, что его товарищ умирает.
+    """
+    player = player if isinstance(player, dict) else {}
+    if player.get("dead"):
+        return "мёртв"
+    try:
+        hp = int(player.get("hp") or 0)
+    except (TypeError, ValueError):
+        return ""
+    if hp > 0:
+        return ""
+    if player.get("stable"):
+        return "стабилизирован, без сознания"
+    successes = player.get("death_successes") or 0
+    failures = player.get("death_failures") or 0
+    return (f"при смерти, успехов {successes} из {DEATH_SAVES_NEEDED}, "
+            f"провалов {failures} из {DEATH_FAILS_NEEDED}")
+
+
 def settings_path():
     """Файл настроек лежит рядом с exe, а не во временной папке распаковки.
 
@@ -140,6 +170,9 @@ class DndClient:
         # что-то забрали, до того, как оно понадобится.
         self.log.tag_configure("gain", foreground="#7fd6a2")
         self.log.tag_configure("loss", foreground="#d98f6a")
+        # Смерть и переход в «при смерти» красим отдельно от обычной убыли: строка
+        # «Аня МЁРТВА» не должна выглядеть так же, как потеря факела.
+        self.log.tag_configure("mortal", foreground="#e0555f", font=("Segoe UI", 9, "bold"))
         # Варианты от рассказчика: клик подставляет текст в поле, но не отправляет —
         # игрок должен иметь возможность его переписать.
         self.options = tk.Frame(left, bg="#171a21")
@@ -308,8 +341,15 @@ class DndClient:
             card.pack(fill="x", pady=(0, 10))
             mine = "  (ты)" if name == self.name else ""
             hp, max_hp = player.get("hp", "?"), player.get("max_hp", "?")
+            dying = condition_line(player)
+            # Цифры здоровья краснеют вместе с состоянием: «0 / 10 HP» само по себе
+            # не говорит, что персонаж ещё жив и его можно спасти.
             tk.Label(card, text=f"{name}{mine}   {hp} / {max_hp} HP", justify="left", anchor="w",
-                     fg="#f4f1ea", bg="#20252f", font=("Segoe UI", 10, "bold")).pack(fill="x")
+                     fg="#e0555f" if dying else "#f4f1ea", bg="#20252f",
+                     font=("Segoe UI", 10, "bold")).pack(fill="x")
+            if dying:
+                tk.Label(card, text=dying, justify="left", anchor="w", wraplength=200,
+                         fg="#e0555f", bg="#20252f", font=("Segoe UI", 8, "bold")).pack(fill="x")
             for field, label in SHEET_ORDER:
                 value = (inventory_line(player.get(field)) if field == "inventory"
                          else str(player.get(field) or "").strip())
@@ -378,12 +418,35 @@ class DndClient:
             # Строку показываем, структурой красим: прибыль зелёным, убыль оранжевым.
             # Разбирать фразу обратно на части будущей панели сумок не придётся.
             self.add_log(self.text_of(message), "gain" if message.get("add") else "loss")
+        elif kind == "hp":
+            # Тот же приём, что и с предметами: строка в журнал, структура для цвета.
+            # Смерть и падение при смерти — отдельный тег: это событие другого веса,
+            # чем «-2 HP», и терять его в общем потоке журнала нельзя.
+            self.add_log(self.text_of(message), self.hp_tag(message))
         elif kind == "error":
             # Префикс только при непустом тексте: иначе в журнале появлялось бы голое
             # «ОШИБКА:» без объяснения, что пугает игрока сильнее, чем молчание.
             self.add_log("ОШИБКА: " + self.text_of(message) if self.text_of(message) else "")
         else:
             self.add_log(self.text_of(message))
+
+    @staticmethod
+    def hp_tag(message):
+        """Цвет строки о здоровье. Считается по СОСТОЯНИЮ, а не только по знаку дельты.
+
+        Спасброск идёт с нулевой дельтой, и по знаку он был бы неотличим от «ничего
+        не произошло», хотя это самое важное сообщение раунда.
+        """
+        state, was = message.get("state"), message.get("was_state")
+        if state in ("dead", "dying") or (state == "stable" and was == "dying"):
+            return "mortal"
+        try:
+            delta = int(message.get("delta") or 0)
+        except (TypeError, ValueError):
+            delta = 0
+        if delta > 0 or state == "alive" and was in ("dying", "stable", "dead"):
+            return "gain"
+        return "loss" if delta < 0 else None
 
     @staticmethod
     def text_of(message):

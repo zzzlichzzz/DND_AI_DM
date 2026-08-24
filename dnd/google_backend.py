@@ -155,7 +155,7 @@ def list_models(settings):
             if "generateContent" in model.get("supportedGenerationMethods", [])]
 
 
-def local_scene(actions, rolls):
+def local_scene(actions, rolls, state=None):
     """Заглушка без обращения к сети: игра работает и без ключа.
 
     С DND_FAKE_MARKUP=1 выдаёт РАЗМЕЧЕННЫЙ ответ. Так парсер, персональную доставку и UI
@@ -165,6 +165,11 @@ def local_scene(actions, rolls):
     Блок предметов в заглушке ОДИН и всегда добавляющий: этого хватает, чтобы прогнать
     путь «маркер — валидация — объявление — карточка» насквозь, а повторный раунд заодно
     проходит через отказ duplicate, потому что дельты рассказчика недоверенные.
+
+    Блок ХП живёт за ОТДЕЛЬНЫМ переключателем DND_FAKE_HP, а не внутри DND_FAKE_MARKUP.
+    Причина техническая: наборы этапов 3, 4 и 8 сверяют ответ заглушки дословно, и седьмой
+    блок ломал бы их без всякой связи с этапом 9. Значение — дельта, «-2» по умолчанию:
+    так сквозной тест может и ранить, и лечить, не переписывая заглушку.
     """
     summary = "; ".join(f"{name}: {action} (d20={rolls.get(name, '-')})"
                         for name, action in actions.items())
@@ -177,6 +182,15 @@ def local_scene(actions, rolls):
     lines += ["### ДЕЙСТВИЯ", "- осмотреться", "- отступить в коридор"]
     for name in actions:
         lines += [f"### ПРЕДМЕТЫ: {name}", "+ тестовый предмет"]
+    fake_hp = os.getenv("DND_FAKE_HP", "").strip()
+    if fake_hp:
+        # Дельта пишется только тем, кто в состоянии её получить: у мёртвого и умирающего
+        # дельта рассказчика законно отклоняется, и заглушка не должна ради удобства
+        # обходить это правило — иначе сквозной тест проверял бы не ту машину.
+        players = (state or {}).get("players") or {}
+        for name in actions:
+            if not (players.get(name) or {}).get("dead"):
+                lines += [f"### ХП: {name}", fake_hp]
     return "\n".join(lines)
 
 
@@ -191,7 +205,7 @@ async def generate_scene(state, actions, rolls, model_override=None, secret=()):
         settings = settings._replace(model=model_override)
     names = list((state.get("players") or {}).keys())
     if not settings.api_key:
-        return parse_scene(local_scene(actions, rolls), names), None, "локальный режим"
+        return parse_scene(local_scene(actions, rolls, state), names), None, "локальный режим"
     text, _overflow = prompt_builder.build(state, actions, rolls,
                                           budget=settings.context_budget_tokens,
                                           max_turns=settings.history_turns, secret=secret)

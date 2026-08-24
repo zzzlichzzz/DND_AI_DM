@@ -9,26 +9,32 @@ import sys
 try:
     from . import net
     from . import prompt as prompt_builder
+    from . import rules
     from .google_backend import (HOST, SceneError, fold_event, generate_scene, list_models,
                                  model_chain, pending_compression, request_text)
     from .config import load_config
-    from .state import (ITEM_AMBIGUOUS, ITEM_CHARS, ITEM_DUPLICATE, ITEM_FULL, ITEM_MISSING,
+    from .state import (DEAD, DYING, HP_DEAD, HP_NOT_DYING, HP_NO_CHANGE, HP_TOO_BIG,
+                        ITEM_AMBIGUOUS, ITEM_CHARS, ITEM_DUPLICATE, ITEM_FULL, ITEM_MISSING,
                         ITEM_TOO_MANY, PLAYER_TEXT_LIMITS, EVENT_TITLE_CHARS, INVENTORY_LIMIT,
-                        KNOWLEDGE_LIMIT, apply_items, clean_options, clean_private,
+                        KNOWLEDGE_LIMIT, STABLE, apply_death_save, apply_hp, apply_items,
+                        can_act, clean_mechanics, clean_options, clean_private, condition_line,
                         knowledge_for, load_state, merge_knowledge, new_player, save_state,
-                        trim_events)
+                        set_hp, stabilize, state_of, trim_events)
 except ImportError:
     # Поддержка прямого запуска файла из каталога dnd.
     import net
     import prompt as prompt_builder
+    import rules
     from google_backend import (HOST, SceneError, fold_event, generate_scene, list_models,
                                 model_chain, pending_compression, request_text)
     from config import load_config
-    from state import (ITEM_AMBIGUOUS, ITEM_CHARS, ITEM_DUPLICATE, ITEM_FULL, ITEM_MISSING,
+    from state import (DEAD, DYING, HP_DEAD, HP_NOT_DYING, HP_NO_CHANGE, HP_TOO_BIG,
+                       ITEM_AMBIGUOUS, ITEM_CHARS, ITEM_DUPLICATE, ITEM_FULL, ITEM_MISSING,
                        ITEM_TOO_MANY, PLAYER_TEXT_LIMITS, EVENT_TITLE_CHARS, INVENTORY_LIMIT,
-                       KNOWLEDGE_LIMIT, apply_items, clean_options, clean_private,
+                       KNOWLEDGE_LIMIT, STABLE, apply_death_save, apply_hp, apply_items,
+                       can_act, clean_mechanics, clean_options, clean_private, condition_line,
                        knowledge_for, load_state, merge_knowledge, new_player, save_state,
-                       trim_events)
+                       set_hp, stabilize, state_of, trim_events)
 
 LISTEN_HOST = "0.0.0.0"
 PORT = int(os.getenv("DND_PORT", "8765"))
@@ -36,6 +42,7 @@ HELP_TEXT = ("/go завершить раунд, /roll бросить d20, /secr
              "/desc ТЕКСТ описание персонажа, /traits ТЕКСТ характер, /skills ТЕКСТ умения, "
              "/mood ТЕКСТ настроение, /cond ТЕКСТ состояние, "
              "/sheet своя карточка, /hp ИМЯ ЧИСЛО, /players, "
+             "/aid ИМЯ помочь умирающему товарищу, "
              "/give ИМЯ ПРЕДМЕТ выдать предмет, /drop ПРЕДМЕТ выбросить свой, /inv своя сумка, "
              "/know ТЕКСТ закрепить факт, /knowledge что закреплено, /forget НОМЕР, "
              "/event НАЗВАНИЕ свернуть законченную арку, /events что уже свёрнуто, "
@@ -49,6 +56,19 @@ SHEET_COMMANDS = {"/desc": ("description", "Описание"),
                   "/skills": ("skills", "Умения"),
                   "/mood": ("mood", "Настроение"),
                   "/cond": ("conditions", "Состояние")}
+# Что разрешено персонажу без сознания. Правка карточки — метаданные о персонаже,
+# а не его поступок: описание и характер игрок вправе дописывать всегда. /roll ничего
+# не меняет и остаётся настольным инструментом. /go разрешён ВСЕМ намеренно: иначе
+# одинокий умирающий игрок не смог бы прокрутить собственные спасброски, и игра встала бы
+# насмерть — механика оказалась бы сильнее людей за столом.
+#
+# Запрещены: свободный текст (заявка действия), /secret, /aid и /drop. Первые три —
+# поступки персонажа, а /drop потому, что достать вещь из сумки без сознания нельзя.
+# Хостовые команды (/hp, /give, /know, /premise, /event) остаются: они про стол, а не
+# про персонажа, и отбивать их значило бы наказывать человека за состояние его героя.
+UNCONSCIOUS_ALLOWED = {"/go", "/roll", "/sheet", "/players", "/inv", "/knowledge", "/events",
+                       "/context", "/help", "/quit", "/hp", "/know", "/forget", "/event",
+                       "/premise", "/give", *SHEET_COMMANDS}
 # Чем рассказчик снимает состояние: писать пустой блок он не станет, а «нет» напишет.
 CONDITION_CLEARED = {"нет", "ничего", "нету", "здоров", "здорова", "норма", "нормально", "-", "—"}
 # Клиенту нужны только эти поля. История и конспект — серверный контекст для модели;
@@ -199,19 +219,16 @@ class GameServer:
         command = str(message.get("command", "")).strip()
         if not command:
             return
+        if not await self.allowed(writer, name, command):
+            return
         if command == "/go":
             await self.resolve_round()
         elif command == "/roll":
             await self.broadcast({"type": "chat", "message": f"{name} бросает d20: {random.randint(1, 20)}"})
         elif command.startswith("/hp "):
-            parts = command.split()
-            if len(parts) == 3 and parts[2].lstrip("-").isdigit() and parts[1] in self.state["players"]:
-                player = self.state["players"][parts[1]]
-                player["hp"] = max(0, min(player["max_hp"], int(parts[2])))
-                save_state(self.state)
-                await self.send_state()
-            else:
-                await self.send(writer, {"type": "error", "message": "Формат: /hp ИМЯ ЧИСЛО (имя должно быть в списке игроков)."})
+            await self.set_health(writer, name, command)
+        elif command.partition(" ")[0] == "/aid":
+            await self.aid(writer, name, command.partition(" ")[2])
         elif command == "/players":
             await self.send_state(writer)
         elif command.partition(" ")[0] in SHEET_COMMANDS:
@@ -265,6 +282,240 @@ class GameServer:
             self.actions[name] = command
             await self.system(f"{name} записал действие. /go запускает ход.")
 
+    def remember_mechanics(self, text):
+        """Кладёт факт для промпта следующей генерации, с предохранителем по числу строк.
+
+        Живёт в состоянии, а не в памяти сервера: перезапуск не должен терять броски,
+        которые игроки уже увидели, иначе сцена после перезапуска разошлась бы с чатом.
+        Обрезка и вытеснение старого — в state.clean_mechanics, чтобы предел был один.
+
+        Сохраняет сразу. Иначе пришлось бы помнить про сейв в четырёх местах, откуда
+        объявляется здоровье, и одно из них наверняка забылось бы: объявление уходит
+        игрокам ПОСЛЕ save_state, потому что рассылка идёт вне блокировки.
+        """
+        self.state["mechanics"] = clean_mechanics(list(self.state.get("mechanics") or []) + [text])
+        save_state(self.state)
+
+    async def allowed(self, writer, name, command):
+        """Может ли этот игрок сейчас отдать эту команду. Отказ уже отправлен.
+
+        Единственный отказ игроку во всём проекте, который является ЧАСТЬЮ ПРАВИЛ,
+        а не сбоем механики: персонаж без сознания не действует. Поэтому он идёт игроку
+        в чат с объяснением, а не хосту в консоль, как отказы по предметам, — игрок
+        должен понимать, что происходит и чего ждать.
+        """
+        player = self.state["players"].get(name)
+        if player is None or can_act(player):
+            return True
+        keyword = command.partition(" ")[0]
+        if keyword in UNCONSCIOUS_ALLOWED:
+            return True
+        await self.send(writer, {"type": "error", "message": self.unconscious_refusal(name, player)})
+        return False
+
+    @staticmethod
+    def unconscious_refusal(name, player):
+        """Почему заявка не принята и что теперь будет. Второе важнее первого."""
+        state = state_of(player)
+        if state == DEAD:
+            return (f"{name} мёртв и больше не действует. Поднять персонажа может только "
+                    f"хост командой /hp ИМЯ ЧИСЛО.")
+        if state == STABLE:
+            return (f"{name} стабилизирован, но без сознания, и действовать не может. "
+                    f"Нужно лечение: /hp ИМЯ ЧИСЛО от хоста или зелье от товарища по сюжету.")
+        return (f"{name} при смерти и без сознания — действовать нельзя. Каждый раунд "
+                f"идёт спасброск от смерти: три успеха стабилизируют, три провала убивают. "
+                f"Товарищ может помочь командой /aid {name}.")
+
+    async def set_health(self, writer, name, command):
+        """/hp ИМЯ ЧИСЛО — право хоста, работает ВСЕГДА и перекрывает любое состояние.
+
+        Включая смерть: человек за столом должен иметь возможность поднять персонажа
+        руками, иначе механика оказывается сильнее людей. Поэтому trusted=True снимает
+        и запрет менять мёртвого, и предел на размер дельты.
+
+        Абсолютное значение уходит в state.set_hp, который пересчитывает его в дельту
+        и зовёт apply_hp. Прямая запись в player["hp"] запрещена структурно (тест разбирает
+        исходники через ast): иначе одна команда обходила бы всю машину состояний.
+        """
+        parts = command.split()
+        if len(parts) != 3 or not parts[2].lstrip("-+").isdigit():
+            await self.send(writer, {"type": "error",
+                                     "message": "Формат: /hp ИМЯ ЧИСЛО, например /hp Аня 7. "
+                                                "Работает всегда, даже для мёртвого."})
+            return
+        target = parts[1]
+        player = self.state["players"].get(target)
+        if player is None:
+            known = ", ".join(self.state["players"]) or "никого"
+            await self.send(writer, {"type": "error",
+                                     "message": f"Игрока «{target}» нет в списке. Есть: {known}."})
+            return
+        result = set_hp(player, int(parts[2]))
+        if not result["ok"]:
+            await self.send(writer, {"type": "error",
+                                     "message": self.hp_refusal(target, result)})
+            return
+        save_state(self.state)
+        await self.announce_hp(target, result, source="host", actor=name)
+        await self.send_state()
+
+    async def aid(self, writer, name, argument):
+        """/aid ИМЯ — попытка стабилизировать умирающего товарища.
+
+        Команда, а не свободный текст, потому что бросок делает КОД. Свободная заявка
+        «пытаюсь помочь Ане» ушла бы рассказчику, и он описал бы исход сам — то есть решил
+        бы за игру, выжил персонаж или нет.
+
+        Бросок идёт через rules.aid_check, то есть через ту же check, где живёт заглушка
+        модификатора. Когда появятся характеристики, этот вызов менять не придётся:
+        Мудрость, бонус мастерства и владение Медициной приедут внутрь modifier().
+
+        Провал попытку не сжигает: в следующем раунде можно попробовать снова. Это честнее,
+        чем в правилах (там действие тратится), и осознанно: раундов до смерти всего три,
+        и отбирать у отряда попытку из-за одного кубика значит превращать помощь в лотерею.
+        """
+        argument = " ".join(argument.split())
+        if not argument:
+            dying = [who for who, player in self.state["players"].items()
+                     if state_of(player) == DYING]
+            hint = ", ".join(dying) if dying else "сейчас никто не при смерти"
+            await self.send(writer, {"type": "error",
+                                     "message": f"Формат: /aid ИМЯ. При смерти: {hint}."})
+            return
+        target = argument if argument in self.state["players"] else None
+        if target is None:
+            known = ", ".join(self.state["players"]) or "никого"
+            await self.send(writer, {"type": "error",
+                                     "message": f"Игрока «{argument}» нет в списке. Есть: {known}."})
+            return
+        player = self.state["players"][target]
+        if state_of(player) != DYING:
+            await self.send(writer, {"type": "error",
+                                     "message": f"{target} не при смерти, помогать нечему "
+                                                f"({condition_line(player) or 'жив и в сознании'})."})
+            return
+        if not can_act(self.state["players"].get(name, {})):
+            # Лежащий не помогает лежащему. Проверка здесь, а не в allowed: /aid должен
+            # остаться в списке разрешённого для живых, а этот отказ объясняет причину.
+            await self.send(writer, {"type": "error",
+                                     "message": f"{name} сам без сознания и помочь не может."})
+            return
+        check = rules.aid_check(name)
+        if check["ok"]:
+            result = stabilize(player)
+            save_state(self.state)
+            await self.announce_hp(target, result, source="aid", actor=name, check=check)
+        else:
+            # Провал тоже объявляется: отряд должен видеть, что попытка была и что она
+            # не удалась, иначе следующий раунд начнётся с вопроса «а ты помог или нет».
+            await self.broadcast({"type": "hp", "name": target, "delta": 0,
+                                  "hp": player.get("hp", 0), "max_hp": player.get("max_hp", 1),
+                                  "state": state_of(player), "was_state": state_of(player),
+                                  "successes": player.get("death_successes", 0),
+                                  "failures": player.get("death_failures", 0),
+                                  "source": "aid", "actor": name, "roll": check["roll"],
+                                  "message": f"Помощь, {target}: {name} бросает "
+                                             f"d20={check['roll']} против {check['dc']} — "
+                                             f"не удалось, можно попробовать снова."})
+            self.remember_mechanics(f"{name} пытался стабилизировать {target} и не смог "
+                                    f"(бросок {check['roll']} против {check['dc']}).")
+        await self.send_state()
+
+    def hp_refusal(self, target, result):
+        """Фраза отказа по коду причины. Коды приходят из state, формулировки живут здесь."""
+        reason = result.get("reason")
+        if reason == HP_DEAD:
+            return f"{target} мёртв, изменить его здоровье может только хост через /hp."
+        if reason == HP_TOO_BIG:
+            return (f"дельта {result.get('delta'):+d} больше максимума здоровья "
+                    f"{result.get('max_hp')} — это не урон, а сбой, применять нельзя.")
+        if reason == HP_NO_CHANGE:
+            return f"здоровье {target} не изменилось."
+        if reason == HP_NOT_DYING:
+            return f"{target} не при смерти, спасброски ему не нужны."
+        # Новый код причины не должен превращаться в тихое «ничего не произошло».
+        return f"изменить здоровье {target} не получилось ({reason})."
+
+    @staticmethod
+    def hp_line(name, result, source="scene", actor="", check=None):
+        """Готовая фраза об изменении здоровья. Одна на все источники.
+
+        Строка собирается здесь, а не в клиенте, ровно по той же причине, что и у предметов:
+        в интерфейс уйдёт структура, а разбирать фразу обратно на части не придётся.
+
+        Имя всегда стоит в ИМЕНИТЕЛЬНОМ падеже, поэтому фразы построены через двоеточие,
+        а не «Борис стабилизирует Аню». Склонять ники нечем: их придумывают игроки, и
+        «Борис стабилизирует Аня» читалось бы как сбой программы. Двоеточие некрасивее,
+        но верно для любого имени, включая нерусские.
+        """
+        delta, hp, max_hp = result["delta"], result["hp"], result["max_hp"]
+        state, was_state = result["state"], result["was_state"]
+        if source == "save":
+            mark = {rules.CRIT_SUCCESS: " — натуральная 20!",
+                    rules.CRIT_FAIL: " — натуральная 1, это два провала!"}
+            head = (f"Спасброск от смерти, {name}: d20={result.get('roll')} "
+                    f"против {rules.DEATH_SAVE_DC}{mark.get(result.get('roll'), '')}")
+        elif source == "aid":
+            head = f"Помощь, {name}: {actor} бросает d20={(check or {}).get('roll')} " \
+                   f"против {(check or {}).get('dc')} — успех"
+        elif source == "host":
+            head = f"{actor} задаёт здоровье, {name}: {hp}/{max_hp}"
+        elif delta < 0:
+            # «Урон», а не «получает N HP»: второе читается как прибавка здоровья.
+            head = f"{name} получает {abs(delta)} урона"
+        elif delta > 0:
+            head = f"{name} восстанавливает {delta} HP"
+        else:
+            head = name
+        parts = [head]
+        if source != "host":
+            parts.append(f"{hp}/{max_hp} HP")
+        # Переход состояния — главное в сообщении, поэтому он в конце, где взгляд
+        # останавливается, и словами, а не кодом.
+        if state != was_state:
+            parts.append({DYING: "падает при смерти, без сознания",
+                          STABLE: "стабилизирован, без сознания",
+                          DEAD: "МЁРТВ",
+                          "alive": "снова в сознании"}.get(state, state))
+        elif state == DYING:
+            parts.append(f"успехов {result['successes']} из {rules.DEATH_SAVES_NEEDED}, "
+                         f"провалов {result['failures']} из {rules.DEATH_FAILS_NEEDED}")
+        if result.get("auto_fail"):
+            # Удар по лежащему — автоматический провал, отдельного броска не будет.
+            # Без этой строки игрок не поймёт, почему счётчик провалов вырос без кубика.
+            parts.append("удар по лежащему — автоматический провал спасброска")
+        return ", ".join(parts) + "."
+
+    async def announce_hp(self, name, result, source="scene", actor="", check=None):
+        """Рассылает изменение здоровья отдельным типом сообщения, как items на этапе 8.
+
+        И готовая строка в message, и структура: имя, дельта, текущие ХП, состояние, бросок.
+        Объявляется КАЖДОЕ изменение и КАЖДЫЙ переход состояния — иначе код тихо применяет
+        чужое решение, и бред заметят через час. Для здоровья это критичнее, чем для сумки:
+        лишний факел не убивает.
+        """
+        message = {"type": "hp", "name": name, "delta": result["delta"],
+                   "hp": result["hp"], "max_hp": result["max_hp"],
+                   "state": result["state"], "was_state": result["was_state"],
+                   "successes": result["successes"], "failures": result["failures"],
+                   "auto_fail": bool(result.get("auto_fail")),
+                   "roll": result.get("roll") if source != "aid" else (check or {}).get("roll"),
+                   "source": source, "actor": actor,
+                   "message": self.hp_line(name, result, source, actor, check)}
+        await self.broadcast(message)
+        # Та же фраза уходит в промпт следующей генерации: одна формулировка на игрока
+        # и на рассказчика, поэтому сцена не может разойтись с числами.
+        #
+        # Но НЕ всякая: урон от самого рассказчика он уже описал словами в этой же сцене,
+        # и пересказывать ему «Аня получает 3 HP» на следующем раунде значило бы положить
+        # рядом текст, который просит скопировать, — ровно та болезнь, которую этап 7
+        # вылечил удалением опоры из промпта сжатия. Из сцены запоминаем только ПЕРЕХОД
+        # состояния: то, что персонаж упал при смерти, модель сама не решала и знать
+        # об этом обязана.
+        if source != "scene" or result["state"] != result["was_state"]:
+            self.remember_mechanics(message["message"])
+
     async def edit_sheet(self, writer, name, command):
         """Правка своей карточки: /desc, /traits, /skills. Без аргумента показывает текущее."""
         keyword, _, text = command.partition(" ")
@@ -289,7 +540,9 @@ class GameServer:
         player = self.state["players"].get(name)
         if not player:
             return "Тебя нет в списке игроков."
-        lines = [f"{name}: {player.get('hp')}/{player.get('max_hp')} HP"]
+        health = f"{name}: {player.get('hp')}/{player.get('max_hp')} HP"
+        dying = condition_line(player)
+        lines = [f"{health} — {dying}" if dying else health]
         for keyword, (field, label) in SHEET_COMMANDS.items():
             lines.append(f"{label}: {player.get(field) or f'не задано, задай через {keyword} ТЕКСТ'}")
         lines.append(f"При себе: {prompt_builder.inventory_line(player.get('inventory')) or 'пусто'}")
@@ -505,23 +758,92 @@ class GameServer:
                 continue
             player["conditions"] = "" if text.casefold() in CONDITION_CLEARED else text[:limit]
 
+    def roll_death_saves(self):
+        """Спасброски всех умирающих. Вызывается под блокировкой ДО сборки промпта.
+
+        Возвращает [(имя, результат)]. Кубик кидает rules, состояние меняет state,
+        а решение «сейчас пора кидать» принимается здесь: только этот модуль знает,
+        что начался раунд.
+
+        Почему до генерации, а не после: результат уходит в промпт фактом. Если кинуть
+        кубик после, модель напишет «Аня приходит в себя», а счётчик скажет «третий
+        провал», и игрок увидит противоречие внутри одного сообщения. Броски за действия
+        так работают с самого начала проекта — здесь то же правило, а не оптимизация.
+        """
+        results = []
+        for name, player in self.state["players"].items():
+            if state_of(player) != DYING:
+                continue
+            check = rules.death_save(name)
+            result = apply_death_save(player, check["roll"])
+            if result["ok"]:
+                results.append((name, result))
+        return results
+
+    def apply_scene_hp(self, deltas):
+        """Дельты здоровья от рассказчика. Вызывается под блокировкой из resolve_round.
+
+        Возвращает [(имя, результат)] по применённым. Отказы печатаются хосту, как и
+        по предметам: игроку сообщение «рассказчик предложил -50» рассказывает про сбой
+        механики, а не про игру.
+
+        trusted не передаётся, то есть False: у рассказчика меньше прав, чем у хоста —
+        он не может ни превысить максимум здоровья дельтой, ни тронуть мёртвого.
+        """
+        results = []
+        for name, delta in (deltas or {}).items():
+            player = self.state["players"].get(name)
+            if player is None:
+                continue
+            result = apply_hp(player, delta)
+            if not result["ok"]:
+                print(f"ХП {name}: дельта {delta:+d} не применена ({result['reason']})")
+                continue
+            results.append((name, result))
+        return results
+
     async def resolve_round(self):
         async with self.lock:
             if self.resolving:
                 await self.system("Раунд уже обрабатывается, подожди рассказчика.")
                 return
-            if not self.actions:
+            # Заявка могла быть подана до того, как персонаж упал: /hp или урон
+            # рассказчика меняют состояние между заявкой и /go. Проверяем ещё раз здесь,
+            # потому что состояние на момент РАЗРЕШЕНИЯ раунда важнее, чем на момент ввода.
+            refused = [name for name in self.actions
+                       if not can_act(self.state["players"].get(name, {}))]
+            for name in refused:
+                self.actions.pop(name, None)
+                self.secret.discard(name)
+            dying = [name for name, player in self.state["players"].items()
+                     if state_of(player) == DYING]
+            if not self.actions and not dying:
                 await self.system("Нет действий для обработки.")
                 return
+            # Раунд с одними спасбросками — законный раунд, а не пустой: умирающий имеет
+            # право прокрутить свои три броска, даже если он в отряде один и заявлять
+            # действия ему нечем.
             actions = dict(self.actions)
             secret = set(self.secret)
             self.actions.clear()
             self.secret.clear()
             self.resolving = True
             round_number = self.state["round"]
+            saves = self.roll_death_saves()
+            if saves:
+                save_state(self.state)
 
+        for name in refused:
+            await self.system(f"Заявка {name} не отыгрывается: "
+                              f"{condition_line(self.state['players'].get(name, {}))}.")
+        for name, result in saves:
+            await self.announce_hp(name, result, source="save")
         rolls = {name: random.randint(1, 20) for name in actions}
-        await self.broadcast({"type": "rolls", "rolls": rolls})
+        if rolls:
+            await self.broadcast({"type": "rolls", "rolls": rolls})
+        # Снимок того, что уйдёт в промпт: при ошибке генерации эти факты должны остаться
+        # в состоянии и уйти в промпт следующей попытки — игроки их уже увидели.
+        mechanics = list(self.state.get("mechanics") or [])
         # Запрос к модели идёт без удержания блокировки: иначе новые игроки не смогут войти.
         try:
             scene, error, model = await generate_scene(self.state, actions, rolls, self.model, secret)
@@ -542,16 +864,18 @@ class GameServer:
             facts = scene.get("knowledge") or []
             conditions = scene.get("conditions") or {}
             items = scene.get("items") or {}
+            health = scene.get("hp") or {}
             if not public and not private:
                 # Пустой ответ модели — это отказ, а не сцена. Обращаемся с ним как с ошибкой,
                 # чтобы заявки вернулись в очередь и раунд не сгорел.
                 error = "рассказчик вернул пустой ответ"
         if error:
-            public, private, options, facts, conditions, items = "", {}, [], [], {}, {}
+            public, private, options, facts, conditions, items, health = "", {}, [], [], {}, {}, {}
 
         async with self.lock:
             self.resolving = False
             loot = []
+            hurt = []
             if error:
                 # Действия возвращаем, чтобы раунд не сгорел. Сцену не портим текстом ошибки.
                 for player_name, action in actions.items():
@@ -569,9 +893,18 @@ class GameServer:
                     print(f"вытеснено закреплённых фактов по лимиту: {dropped}")
                 self.apply_conditions(conditions)
                 loot = self.apply_scene_items(items)
+                hurt = self.apply_scene_hp(health)
                 self.state["history"].append({"round": round_number, "actions": actions,
                                               "rolls": rolls, "public": public, "private": private})
                 self.state["round"] = round_number + 1
+                # Механика этого раунда уже уехала в промпт и в чат: держать её дальше
+                # значит пересказывать рассказчику одни и те же спасброски каждый раунд.
+                # Ровно та болезнь, которую этап 7 вылечил удалением опоры из промпта сжатия.
+                # Сравниваем со СНИМКОМ, а не чистим целиком: пока шёл запрос, могла
+                # добавиться свежая строка (второй игрок успел позвать /aid), и её
+                # рассказчик ещё не видел.
+                self.state["mechanics"] = [text for text in (self.state.get("mechanics") or [])
+                                           if text not in mechanics]
                 save_state(self.state)
                 message = None
 
@@ -585,6 +918,10 @@ class GameServer:
         # Изменения сумок объявляются отдельно, а не только цифрами в карточке: код применил
         # чужое решение, и это должно быть видно, иначе бред заметят через час.
         await self.announce_items(loot)
+        # Здоровье — после сцены и по той же причине, только цена выше: смерть персонажа
+        # не должна быть выводом из прозы, её объявляет игра.
+        for name, result in hurt:
+            await self.announce_hp(name, result, source="scene")
         await self.send_state()
         # Сжатие запускаем после рассылки сцены, чтобы игроки не ждали лишний запрос.
         asyncio.create_task(self.maybe_compress())
