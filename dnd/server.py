@@ -24,7 +24,8 @@ try:
                         STATS_NOT_SAVED, add_condition, add_gear, apply_death_save, apply_hp,
                         apply_items,
                         apply_main_stats, apply_stats, can_act, clean_conditions, clean_gear, clean_place,
-                        clean_mechanics, clean_private, condition_line, conditions_line,
+                        clean_mechanics, cast_spell, clean_private, class_profile,
+                        condition_line, conditions_line,
                         correct_scene_type,
                         find_gear_template, gear_line, same_place,
                         knowledge_for, load_state,
@@ -77,6 +78,7 @@ HELP_TEXT = ("/go начать раунд, не дожидаясь осталь�
              "/give ИМЯ ПРЕДМЕТ выдать предмет, /drop ПРЕДМЕТ выбросить свой, /inv своя сумка, "
              "/givegear ИМЯ ПРЕДМЕТ [N] выдать снаряжение (хост), "
              "/difficulty НИЗКАЯ|СРЕДНЯЯ|ВЫСОКАЯ порог успеха d20 для всех проверок, "
+             "/cast ЗАКЛИНАНИЕ применить заклинание, /xp ЧИСЛО [ИМЯ] дать опыт, "
              "/тип (/type) БОЙ|ТОРГОВЛЯ|ПОКОЙ тип сцены вручную (обычно её ставит рассказчик), "
              "/know ТЕКСТ записать в свой журнал, /knowledge что записано, /forget НОМЕР, "
              "/event НАЗВАНИЕ свернуть законченную арку, /events что уже свёрнуто, "
@@ -155,6 +157,7 @@ COMMAND_META = {
     "/event": True, "/events": True,
     "/premise": True, "/context": True, "/difficulty": True,
     "/тип": True, "/type": True,
+    "/cast Заклинание": False, "/xp ЧИСЛО [ИМЯ]": True,
     "/help": True, "/quit": True,
 }
 KNOWN_COMMANDS = tuple(COMMAND_META)
@@ -472,6 +475,10 @@ class GameServer:
             await self.set_difficulty(writer, name, command.partition(" ")[2])
         elif command.partition(" ")[0] in ("/тип", "/type"):
             await self.set_scene_type(writer, name, command.partition(" ")[2])
+        elif command.partition(" ")[0] == "/cast":
+            await self.cast_spell_cmd(writer, name, command.partition(" ")[2])
+        elif command.partition(" ")[0] == "/xp":
+            await self.grant_xp(writer, name, command.partition(" ")[2])
         elif command == "/help":
             await self.send(writer, {"type": "system", "message": HELP_TEXT})
         elif command == "/quit":
@@ -845,6 +852,12 @@ class GameServer:
                                      "message": f"{label} сейчас: {player.get(field) or 'не задано'}"})
             return
         player[field] = text
+        # При смене класса выдаём стартовые заклинания профиля, если их ещё нет:
+        # волшебник получает Свет/Снаряд/Щит, воин — ничего (приёмы позже).
+        if field == "class_name":
+            profile = class_profile(text)
+            if profile.get("spells") and not player.get("spells"):
+                player["spells"] = list(profile["spells"])
         save_state(self.state)
         await self.send(writer, {"type": "system", "message": f"{label} обновлено."})
         # Карточки публичны и лежат в state, поэтому рассылки состояния достаточно.
@@ -1312,6 +1325,97 @@ class GameServer:
             # (сервер — источник правды), поэтому описание едет вместе с использованием.
             self.remember_mechanics(f"{name} использовал снаряжение {result['item']} "
                                     f"({result['description']}).")
+        await self.send_state()
+
+    async def grant_xp(self, writer, name, argument):
+        """/xp ЧИСЛО [ИМЯ] — начислить опыт. Хосту и любому игроку: стол один.
+
+        Пороги уровней классические DnD. При достижении порога уровень растёт
+        автоматически: пересчитываются пул манны, открываются круги, добавляется
+        максимум HP (база класса + ТЕЛ).
+        """
+        parts = argument.split()
+        if not parts or not parts[0].lstrip("-+").isdigit():
+            await self.send(writer, {"type": "error",
+                                     "message": "Формат: /xp ЧИСЛО [ИМЯ]. "
+                                                "Без имени опыт получает говорящий."})
+            return
+        amount = int(parts[0])
+        target = parts[1] if len(parts) > 1 else name
+        player = self.state["players"].get(target)
+        if player is None:
+            known = ", ".join(self.state["players"]) or "никого"
+            await self.send(writer, {"type": "error",
+                                     "message": f"Игрока «{target}» нет в списке. Есть: {known}."})
+            return
+        old_level = int(player.get("level") or 1)
+        player["xp"] = max(0, int(player.get("xp") or 0) + amount)
+        new_level = 1
+        for threshold in (300, 900, 2700, 6500, 14000, 23000, 34000):
+            if player["xp"] >= threshold:
+                new_level += 1
+        if new_level > old_level:
+            profile = class_profile(player.get("class_name"))
+            con_mod = ability_mod(player, "ТЕЛ")
+            hp_gain = profile["hp_per_level"] + con_mod
+            for level in range(old_level, new_level):
+                # Через set_hp: единственный путь в поле hp. База max_hp растёт
+                # отдельно (это не здоровье, а константа уровня), но текущее hp
+                # прибавляется через машину состояний.
+                player["max_hp"] = int(player.get("max_hp") or 1) + max(1, hp_gain)
+                result = S.set_hp(player, min(int(player.get("max_hp") or 1),
+                                              int(player.get("hp") or 0) + max(1, hp_gain)))
+            player["level"] = new_level
+            save_state(self.state)
+            await self.system(f"{target} достигает {new_level}-го уровня! "
+                              f"Максимум HP +{max(1, hp_gain)}, пул манны теперь "
+                              f"{mana_max_for_level(new_level)}.")
+        else:
+            save_state(self.state)
+            await self.system(f"{name} даёт {target} {amount} опыта.")
+        await self.send_state()
+
+    async def cast_spell_cmd(self, writer, name, argument):
+        """/cast Заклинание [цель] — применить заклинание. Кнопка пула шлёт её же.
+
+        Проверки в порядке важности: заклинание изучено, круг открыт уровнем,
+        манны хватает. Списывает манну, кладёт факт механикой раунда — рассказчик
+        описывает плетение магии словами, но исход решает код.
+        """
+        player = self.state["players"].get(name)
+        if player is None:
+            await self.send(writer, {"type": "error", "message": "Тебя нет в списке игроков."})
+            return
+        argument = " ".join(argument.split())
+        if not argument:
+            known = ", ".join(player.get("spells") or []) or "ничего"
+            await self.send(writer, {"type": "error",
+                                     "message": f"Формат: /cast Заклинание. Изучено: {known}."})
+            return
+        result = cast_spell(player, argument)
+        if not result["ok"]:
+            reason = result.get("reason")
+            if reason == "circle_locked":
+                await self.send(writer, {"type": "error",
+                                         "message": f"Круг {result['circle']} тебе ещё "
+                                                    f"не доступен на {player.get('level', 1)}-м "
+                                                    f"уровне."})
+            elif reason == "no_mana":
+                await self.send(writer, {"type": "error",
+                                         "message": f"Манны не хватает: нужно "
+                                                    f"{result.get('cost', '?')}, у тебя "
+                                                    f"{player.get('mana', 0)}."})
+            else:
+                await self.send(writer, {"type": "error",
+                                         "message": f"«{argument}» не в твоих изученных "
+                                                    f"заклинаниях."})
+            return
+        save_state(self.state)
+        cost_part = f", {result['cost']} манна" if result["cost"] else " (заговор)"
+        line = (f"{name} колдует {result['spell']}{cost_part}: "
+                f"{result['description']}.")
+        await self.system(line)
+        self.remember_mechanics(f"{name} колдует {result['spell']} ({result['description']}).")
         await self.send_state()
 
     async def give_gear(self, writer, name, argument):

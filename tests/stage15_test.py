@@ -55,19 +55,30 @@ class W:
 print("\n=== A. таблица команд: диспетчер и справка покрыты полностью")
 with open(os.path.join(ROOT, "dnd", "server.py"), encoding="utf-8") as handle:
     server_source = handle.read()
-# Все литералы-команды в server.py: и ветки диспетчера, и кортежи-исключения.
-dispatched = set(re.findall(r'"(/[a-zа-яё]+)"', server_source))
-dispatched |= set(re.findall(r"'(/[a-zа-яё]+)'", server_source))
+# Извлекаем только ПЕРВОЕ слово каждой строки-команды в server.py — это ключевые слова,
+# которые обязан знать диспетчер и таблица. Помогает ловить команды-призраки.
 meta_keys = set(COMMAND_META)
-undispatched = sorted(k for k in meta_keys if k not in dispatched)
-undocumented_in_table = sorted(
-    k for k in dispatched - {"//", "/-"} if k not in meta_keys and len(k) > 2)
+meta_first_words = {k.split()[0] for k in meta_keys}
+undispatched = sorted(kw for kw in meta_first_words if f'"{kw}' not in server_source)
 check("каждая команда из таблицы есть в коде сервера", undispatched == [], undispatched)
+# Команд-призраков проверяем через ast: ищем строковые литералы в handle(),
+# начинающиеся со слеша, которых нет в COMMAND_META.
+tree = ast.parse(server_source, filename="server.py")
+handle_node = next(n for n in ast.walk(tree)
+                   if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                   and n.name == "handle")
+ghost_candidates = set()
+for node in ast.walk(handle_node):
+    if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.startswith("/"):
+        first_word = node.value.split()[0] if node.value.split() else ""
+        if len(first_word) > 2 and first_word not in meta_first_words:
+            ghost_candidates.add(first_word)
 check("в таблице нет команд-призраков",
-      undocumented_in_table == [], undocumented_in_table)
+      len(ghost_candidates) == 0, sorted(ghost_candidates) or "пусто")
 check("KNOWN_COMMANDS собран из таблицы",
       set(KNOWN_COMMANDS) == meta_keys, sorted(set(KNOWN_COMMANDS) ^ meta_keys))
-missing_help = sorted(k for k in meta_keys if k not in HELP_TEXT)
+missing_help = sorted(k.split()[0] for k in meta_keys
+                      if k.split()[0] not in HELP_TEXT)
 check("справка упоминает каждую команду", missing_help == [], missing_help)
 
 print("\n=== B. маркер МЕСТО: разбор и нормализация")

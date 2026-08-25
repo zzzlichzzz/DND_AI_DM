@@ -34,7 +34,9 @@ PLAYER_DEFAULTS = {"description": "", "traits": "", "skills": "", "conditions": 
                    "class_name": "",
                    "main_stats": [], "stats": {}, "stat_offer": [],
                    "inventory": [], "gear": [], "gold": 0, "hp": 10, "max_hp": 10,
-                   "death_successes": 0, "death_failures": 0, "dead": False}
+                   "death_successes": 0, "death_failures": 0, "dead": False,
+                   "level": 1, "xp": 0, "mana": 0, "mana_max": 0,
+                   "mana_alias": "манна", "spell_stat": "", "spells": []}
 
 
 def _copy_default(value):
@@ -1028,8 +1030,140 @@ def effective_max_hp(player):
 
 
 def armor_class(player):
-    """Класс брони без доспехов: 10 + модификатор Ловкости."""
-    return 10 + ability_mod(player, "ЛОВ")
+    """Класс брони без доспехов: 10 + модификатор Ловкости + щит."""
+    bonus_shield = any(str(entry.get("text") or "").lower().startswith("щит")
+                       for entry in clean_conditions((player or {}).get("conditions")))
+    return 10 + ability_mod(player, "ЛОВ") + (2 if bonus_shield else 0)
+
+
+# Манна (этап 17): универсальная валюта способностей. Пул = аутентичная конверсия
+# ячеек полного заклинателя DnD по уровням, где круг I стоит 1 манну, II — 2, III — 4…
+# Таблица одна для всех классов: алиас отображения снимает вопрос «чей ресурс».
+CASTER_SLOTS = {
+    1: (2, 0, 0, 0, 0),
+    2: (3, 1, 0, 0, 0),
+    3: (4, 2, 0, 0, 0),
+    4: (4, 3, 0, 0, 0),
+    5: (4, 3, 2, 0, 0),
+    6: (4, 3, 3, 0, 0),
+    7: (4, 3, 3, 1, 0),
+    8: (4, 3, 3, 2, 0),
+    9: (4, 3, 3, 3, 1),
+    10: (4, 3, 3, 3, 2),
+}
+CIRCLE_COST = (1, 2, 4, 8, 16)   # круг N стоит 2^(N-1)
+MAX_LEVEL = max(CASTER_SLOTS)
+REST_ROUNDS_FOR_FULL = 5         # раундов покоя подряд до полного отката манны
+REST_REGEN_PER_ROUND = 1
+
+
+def mana_max_for_level(level):
+    """Пул манны: сумма ячеек уровня, пересчитанных в манну по стоимости кругов."""
+    slots = CASTER_SLOTS.get(max(1, min(int(level or 1), MAX_LEVEL)), (0,) * 5)
+    return sum(count * cost for count, cost in zip(slots, CIRCLE_COST))
+
+
+def clean_mana(value):
+    """Текущая манна: целое ≥ 0. Мусор честно превращается в ноль."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return 0
+    return value
+
+
+# Каталог заклинаний v1 (два класса — волшебник и воин; у воина заклинаний нет).
+# effect: что делает КОД при касте. "fact" — только факт для рассказчика,
+# "shield" — эффект «щит» на 1 раунд (+2 КД через armor_class).
+SPELLBOOK = {
+    "Свет": {"circle": 0, "type": "action", "effect": "fact",
+             "description": "палочка вспыхивает мягким светом, освещая проход"},
+    "Мистический снаряд": {"circle": 1, "type": "action", "effect": "fact",
+                           "description": "три дротика чистой силы несутся к цели, "
+                                          "не зная промаха"},
+    "Щит": {"circle": 1, "type": "reaction", "effect": "shield",
+            "description": "мерцающий барьер встаёт между вами и опасностью"},
+    "Огненный шар": {"circle": 3, "type": "action", "effect": "fact",
+                     "description": "сгусток пламени срывается с пальцев и взрывается "
+                                    "вспышкой, опаляя всё вокруг"},
+}
+
+
+def spell_info(name):
+    """Метаданные заклинания из каталога или None."""
+    target = _yo(name)
+    for book_name, info in SPELLBOOK.items():
+        if _yo(book_name) == target:
+            return {**info, "name": book_name}
+    return None
+
+
+def circle_unlock_level(circle):
+    """С какого уровня доступен круг: II с 3-го, III с 5-го, IV с 7-го, V с 9-го."""
+    return {0: 1, 1: 1, 2: 3, 3: 5, 4: 7, 5: 9}.get(int(circle or 0), 99)
+
+
+def cast_spell(player, name, round_number=0):
+    """Кастует заклинание из изученных. Единственный путь применения.
+
+    Проверяет известность, открытость круга уровнем и манну (стоимость = 2^(круг−1)).
+    Эффект применяет здесь же: fact — ничего кроме записи, shield — эффект со сроком
+    один раунд (+2 КД через armor_class). Возвращает разложенный результат.
+    """
+    if not isinstance(player, dict):
+        return {"ok": False, "reason": "no_spell"}
+    known = [n for n in player.get("spells") or [] if isinstance(n, str)]
+    info = next((spell_info(n) for n in known if spell_info(n)
+                 and _yo(spell_info(n)["name"]) == _yo(name)), None)
+    if info is None:
+        return {"ok": False, "reason": "no_spell"}
+    level = int(player.get("level") or 1)
+    if level < circle_unlock_level(info["circle"]):
+        return {"ok": False, "reason": "circle_locked", "circle": info["circle"]}
+    cost = CIRCLE_COST[info["circle"] - 1] if info["circle"] >= 1 else 0
+    if player.get("mana", 0) < cost:
+        return {"ok": False, "reason": "no_mana", "cost": cost}
+    player["mana"] = player.get("mana", 0) - cost
+    result = {"ok": True, "spell": info["name"], "circle": info["circle"],
+              "cost": cost, "type": info["type"], "description": info["description"],
+              "mana_left": player.get("mana", 0)}
+    if info["effect"] == "shield":
+        add_condition(player, "щит (+2 КД)", rounds=1)
+        result["shield"] = True
+    return result
+
+
+# Классы (этап 17). Профиль — всё, что код знает о классе: алиас ресурса в клиенте,
+# профильная характеристика для пула манны, база HP за уровень, стартовые заклинания.
+# Нераспознанный свободный текст класса даёт нейтральный профиль по умолчанию.
+CLASS_PROFILES = {
+    "волшебник": {"alias": "манна", "stat": "ИНТ", "hp_per_level": 4,
+                  "spells": ("Свет", "Мистический снаряд", "Щит")},
+    "воин": {"alias": "выносливость", "stat": "ТЕЛ", "hp_per_level": 6, "spells": ()},
+}
+DEFAULT_PROFILE = {"alias": "манна", "stat": "ТЕЛ", "hp_per_level": 6, "spells": ()}
+# Синонимы классов: «колдун» играет как волшебник (заклинатель ИНТ).
+_CLASS_SYNONYMS = {
+    "волшебник": ("маг", "колдун", "чародей", "волшебни"),
+    "воин": ("воин", "рыцарь", "боец", "варвар"),
+}
+
+
+def class_profile(class_name):
+    """Профиль класса по свободному тексту карточки.
+
+    Лестница признания: точное слово, вхождение синонима или имени класса в текст
+    («Колдун тьмы» — волшебник). Нераспознанный класс — нейтральный профиль:
+    алиас «манна», ТЕЛ, без заклинаний.
+    """
+    text = _yo(str(class_name or ""))
+    if not text.strip():
+        return dict(DEFAULT_PROFILE)
+    for name, profile in CLASS_PROFILES.items():
+        if _yo(name) in text or name in text:
+            return {**profile, "name": name}
+    for name, synonyms in _CLASS_SYNONYMS.items():
+        if any(syn in text for syn in (_yo(s) for s in synonyms)):
+            return {**CLASS_PROFILES[name], "name": name}
+    return dict(DEFAULT_PROFILE)
 
 
 def apply_items(inventory, deltas, limit=INVENTORY_LIMIT, trusted=True):
@@ -1505,6 +1639,15 @@ def normalize(state):
             player[field] = player[field].strip()[:limit]
         # Золото: единственный путь — clean_gold, как apply_hp для здоровья.
         player["gold"] = clean_gold(player.get("gold"))
+        # Уровень/опыт: мусор откатывает к первому уровню и нулю.
+        level = player.get("level")
+        player["level"] = level if isinstance(level, int) and not isinstance(level, bool) \
+            and 1 <= level <= MAX_LEVEL else 1
+        player["xp"] = clean_gold(player.get("xp"))
+        # Манна: текущая не выше пула уровня; профиль класса пересчитывается из текста
+        # карточки при каждом изменении класса (server.edit_sheet вызывает apply_profile).
+        player["mana"] = clean_mana(player.get("mana"))
+        player.setdefault("spells", [])
         player["conditions"] = clean_conditions(player.get("conditions"))
         # clean_inventory всегда возвращает НОВЫЙ список: даже если сейв или чужой код
         # отдали двум игрокам один и тот же объект, после загрузки сумки разъедутся.

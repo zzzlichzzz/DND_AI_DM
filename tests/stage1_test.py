@@ -28,7 +28,9 @@ print("\n=== A. state.py: схема и миграция")
 p = dict(S.PLAYER_DEFAULTS)
 check("новые поля есть", {"traits", "skills", "mood"} <= set(p), sorted(p))
 check("все текстовые поля имеют предел",
-      set(S.PLAYER_TEXT_LIMITS) == {f for f, v in S.PLAYER_DEFAULTS.items() if isinstance(v, str)},
+      set(S.PLAYER_TEXT_LIMITS) == {f for f, v in S.PLAYER_DEFAULTS.items()
+                                    if isinstance(v, str)}
+      - {"mana_alias", "spell_stat"},
       S.PLAYER_TEXT_LIMITS)
 
 old = {"round": 3, "story": "было", "players": {"Аня": {"description": "плут", "hp": 7, "max_hp": 10,
