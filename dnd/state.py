@@ -10,7 +10,8 @@ except ImportError:
 
 REQUIRED = {"round": 1, "story": "Приключение начинается.", "players": {}, "history": [],
             "events": [], "premise": "", "private": {}, "knowledge": [],
-            "mechanics": []}
+            "mechanics": [], "difficulty": rules.DEFAULT_DIFFICULTY,
+            "scene_type": "покой", "place": ""}
 # description, traits и skills задаёт игрок, mood тоже: рассказчику запрещено решать,
 # что персонаж чувствует. conditions пишут оба, но по-разному: рассказчик навешивает
 # ВРЕМЕННЫЙ эффект со сроком в раундах, а игрок ставит свой бессрочный и снимает всё.
@@ -32,7 +33,7 @@ REQUIRED = {"round": 1, "story": "Приключение начинается.",
 PLAYER_DEFAULTS = {"description": "", "traits": "", "skills": "", "conditions": [], "mood": "",
                    "class_name": "",
                    "main_stats": [], "stats": {}, "stat_offer": [],
-                   "inventory": [], "hp": 10, "max_hp": 10,
+                   "inventory": [], "gear": [], "gold": 0, "hp": 10, "max_hp": 10,
                    "death_successes": 0, "death_failures": 0, "dead": False}
 
 
@@ -74,7 +75,124 @@ HISTORY_LIMIT = 200
 def default_state():
     return {"round": 1, "story": "Приключение начинается.", "players": {}, "history": [],
             "events": [], "premise": "", "private": {}, "knowledge": [],
-            "mechanics": []}
+            "mechanics": [], "difficulty": rules.DEFAULT_DIFFICULTY,
+            "scene_type": "покой", "place": ""}
+
+
+# Текущее место сцены: «Город, точка» одной строкой (МЕСТО-маркер). Фундамент для
+# привязки торговцев, памяти мест и статистики дорог — пока только хранение.
+PLACE_CHARS = 60
+
+
+def clean_place(raw):
+    """Нормализует название места. Пустая строка = «неизвестно/мусор».
+
+    Мусором считается и строка без букв («%$#@»): модель иногда выдаёт шум вместо
+    названия, и принимать его за локацию значило бы навсегда испортить привязку
+    торговцев и память места.
+    """
+    if not isinstance(raw, str):
+        return ""
+    text = " ".join(raw.split()).strip(" \t.,;:!—-")
+    if not text or not any(ch.isalpha() for ch in text):
+        return ""
+    return text[:PLACE_CHARS]
+
+
+def clean_gold(value):
+    """Золото игрока: целое, не отрицательное. Мусор честно превращается в ноль:
+    подсовывать чужую «случайную» сумму из опечатки хуже, чем обнулить."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return 0
+    return min(value, 999999)
+
+
+def _place_tokens(text):
+    """Слова локации для сравнения: без пунктуации, Ё=Е, короткие слова долой."""
+    tokens = set()
+    for chunk in str(text or "").replace(",", " ").replace("«", " ").replace("»", " ").split():
+        word = _yo(chunk).strip(" .!?:;()—-\"")
+        if len(word) >= 2:
+            tokens.add(word)
+    return tokens
+
+
+def same_place(first, second):
+    """Та же ли это локация, сказанная разными словами.
+
+    Живой замер: модель держит формулировку дословно раундами, но иногда передёргивает
+    слова и падежи («два часа» против «в двух часах»). Точное множество такое передёргивание
+    не прощает, поэтому правило двухступенчатое: вложенность множеств ИЛИ доля общих слов
+    не меньше половины объединения. Подмена локации («Эль, рынок» против «Трон, под мостом»)
+    даёт нулевую долю и отсекается уверенно.
+    """
+    left, right = _place_tokens(first), _place_tokens(second)
+    if not left or not right:
+        return False
+    if left == right or left <= right or right <= left:
+        return True
+    common = len(left & right)
+    union = len(left | right)
+    return union > 0 and common / union >= 0.5
+
+
+# Типы событий (этап 14). Слова нарочно непохожие друг на друга: опечатка в «бой» не
+# должна проскользнуть в «торговлю». Канон — то, что лежит в состоянии и печатается
+# в надстройку промпта; синонимы — то, как модель реально называет происходящее.
+SCENE_TYPES = ("покой", "бой", "торговля")
+DEFAULT_SCENE_TYPE = "покой"
+_SCENE_SYNONYMS = {
+    "бой": ("битва", "сражение", "драка", "схватка", "стычка", "нападение", "засада"),
+    "торговля": ("магазин", "торговец", "купец", "лавка", "сделка", "торг", "рынок"),
+    "покой": ("отдых", "привал", "лагерь", "трактир", "разговор", "сон", "дорога",
+              "путь", "тишина"),
+}
+
+
+def _word_distance(first, second):
+    """Расстояние Левенштейна для опечаток в слове типа. Локальная копия: state.py
+    не импортирует parse (парсер — про ответы модели, здесь — нормализация данных)."""
+    if first == second:
+        return 0
+    previous = list(range(len(second) + 1))
+    for index, left in enumerate(first, 1):
+        current = [index]
+        for position, right in enumerate(second, 1):
+            current.append(min(previous[position] + 1, current[position - 1] + 1,
+                               previous[position - 1] + (left != right)))
+        previous = current
+    return previous[-1]
+
+
+def correct_scene_type(raw):
+    """Приводит сырой ответ модели к каноническому типу или None.
+
+    Лестница признания — та же, что у имён игроков: точное слово, синоним, уникальный
+    префикс (от трёх букв), опечатка до двух правок с совпадающей первой буквой. Модель
+    пишет «сражение» и «нападение», но должна получить ровно тот тип, ради которого
+    существует надстройка промпта; нераспознанное — None, и сервер оставит прежний тип.
+
+    None НЕ значит «ошибка»: это «я не понял, а гадать нельзя» — неправильное признание
+    дало бы сцене чужой формат.
+    """
+    word = _yo(str(raw or "")).strip().strip(".,!?:;-_— ")
+    if not word:
+        return None
+    if word in SCENE_TYPES:
+        return word
+    for canonical in SCENE_TYPES:
+        if word in (_yo(item) for item in _SCENE_SYNONYMS[canonical]):
+            return canonical
+    matches = [item for item in SCENE_TYPES
+               if len(word) >= 3 and item.startswith(word)]
+    if len(matches) == 1:
+        return matches[0]
+    for canonical in SCENE_TYPES:
+        candidates = [canonical] + [ _yo(item) for item in _SCENE_SYNONYMS[canonical]]
+        for candidate in candidates:
+            if word[0] == candidate[0] and _word_distance(word, candidate) <= 2:
+                return canonical
+    return None
 
 
 # Журнал знаний. С этого этапа это ПАМЯТКА ИГРОКА, а не опора рассказчика: в промпт
@@ -108,6 +226,150 @@ EVENT_ASK_CHARS = 400
 # втрое меньше: названия предметов короткие.
 INVENTORY_LIMIT = 20
 ITEM_CHARS = 40
+# Снаряжение (этап 12): структурированные предметы с ПОВЕДЕНИЕМ на сервере. От сумки
+# «при себе» отличаются принципиально: сумку читает рассказчик и меняет дельтами,
+# а снаряжение живёт в коде — использование решает сервер, рассказчик только описывает.
+GEAR_NAME_CHARS = 40
+GEAR_DESC_CHARS = 120
+GEAR_LIMIT = 10
+# Виды снаряжения. kind определяет, что делает /use: heal лечит долю максимума здоровья
+# и расходуется, tool ничего не тратит и просто объявляется. Неизвестный вид деградирует
+# в tool: безопасное поведение лучше падения или выдуманных эффектов.
+GEAR_KINDS = ("tool", "heal")
+# Зелье лечения возвращает ДОЛЮ МАКСИМУМА здоровья, а не утраченного. Процент от
+# утраченного сделал бы зелье тем слабее, чем здоровее персонаж, то есть наказывал бы
+# за грамотную игру — пить его стало бы выгодно только на пороге смерти.
+HEAL_POTION_SHARE = 0.3
+# Стартовый набор для теста этапа. Выдаётся ОДИН РАЗ — старым сейвам, у которых поля
+# gear ещё нет (см. normalize); новые игроки стартуют с пустым снаряжением.
+STARTER_GEAR = (
+    {"name": "верёвка", "kind": "tool",
+     "description": "Пеньковая верёвка с крюком, двадцать метров.",
+     "uses": None},
+    {"name": "зелье лечения", "kind": "heal",
+     "description": "Рубиновое зелье; восстанавливает треть здоровья.",
+     "uses": 1},
+)
+
+
+def starter_gear():
+    """Своя копия стартового набора каждому игроку: общие словари разъехались бы при первом же использовании."""
+    return [dict(entry) for entry in STARTER_GEAR]
+
+
+def clean_gear(value):
+    """Снаряжение списком записей {name, description, kind, uses}.
+
+    uses=None — предмет без зарядов (верёвка), число — сколько осталось. Строка на входе
+    становится безымянным tool: так старые тесты и ручной ввод не ломают схему.
+
+    Повтор того же имени НЕ занимает второй слот, а сливается: два зелья дают uses=2,
+    а повтор безлимитной вещи оставляет её безлимитной. Иначе верёвка из двух источников
+    занимала бы два места из десяти, хотя это одна верёвка.
+    """
+    if not isinstance(value, list):
+        return []
+    clean = []
+    for entry in value:
+        if isinstance(entry, str):
+            entry = {"name": entry}
+        if not isinstance(entry, dict):
+            continue
+        name = " ".join(str(entry.get("name") or "").split())[:GEAR_NAME_CHARS]
+        if not name:
+            continue
+        description = " ".join(str(entry.get("description") or "").split())[:GEAR_DESC_CHARS]
+        kind = entry.get("kind") if entry.get("kind") in GEAR_KINDS else "tool"
+        uses = entry.get("uses")
+        if isinstance(uses, bool) or not isinstance(uses, int) or uses < 1:
+            # Мусор и ноль зарядов означают «без зарядов учтено», а не «выбросить»:
+            # у tool зарядов нет по определению, и терять предмет из-за битого числа нельзя.
+            uses = None
+        same = next((item for item in clean if item["name"].casefold() == name.casefold()), None)
+        if same is None:
+            clean.append({"name": name, "kind": kind, "description": description, "uses": uses})
+        elif same["uses"] is None or uses is None:
+            # Безлимитность поглощает счётный повтор в ОБЕ стороны: верёвка + «ещё одна
+            # верёвка с тремя узлами» это всё равно одна безлимитная верёвка.
+            same["uses"] = None
+        else:
+            same["uses"] += uses
+        if len(clean) >= GEAR_LIMIT:
+            break
+    return clean
+
+
+def add_gear(player, entry, times=1):
+    """Выдаёт снаряжение. Единственный путь добавления, как apply_items для сумки."""
+    if not isinstance(player, dict) or not isinstance(entry, dict):
+        return []
+    for _ in range(max(1, int(times))):
+        player["gear"] = clean_gear((player.get("gear") or []) + [entry])
+    return player["gear"]
+
+
+def use_gear(player, argument):
+    """Использует предмет снаряжения. Логика ЗДЕСЬ, рассказчик участие не принимает.
+
+    Возвращает разложенный результат: что использовано, какой эффект, что изменилось.
+    Эффектов пока два: tool — ничего не тратит, использование только объявляется;
+    heal — лечит HEAL_POTION_SHARE от максимума через ОБЫЧНЫЙ apply_hp и расходует заряд.
+    Лечение через apply_hp, а не прямой записью в hp, по той же причине, что и везде:
+    кап по максимуму, единственность пути и структурная проверка «мимо машины состояний
+    не пройти» достаются бесплатно.
+
+    Предмет опознаётся тем же match_item, что и сумка: падежи и Ё/Е понимаются,
+    двусмысленность не угадывается.
+    """
+    if not isinstance(player, dict):
+        return {"ok": False, "reason": GEAR_MISSING}
+    gear = clean_gear(player.get("gear"))
+    player["gear"] = gear
+    argument = " ".join(str(argument or "").split())
+    index = match_item(argument, [item["name"] for item in gear]) \
+        if argument else None
+    if index is None:
+        return {"ok": False, "reason": GEAR_MISSING}
+    item = gear[index]
+    if item["kind"] == "heal":
+        heal = max(1, int(effective_max_hp(player) * HEAL_POTION_SHARE))
+        result = apply_hp(player, heal)
+        if not result["ok"]:
+            return {"ok": False, "reason": result["reason"], "item": item["name"]}
+        item["uses"] -= 1
+        spent = False
+        if item["uses"] < 1:
+            gear.pop(index)
+            spent = True
+        player["gear"] = gear
+        return {"ok": True, "item": item["name"], "effect": "heal",
+                "heal": heal, "hp": result, "spent": spent,
+                "left": item["uses"] if not spent else 0}
+    # tool: состояние не меняется, использование только объявляется.
+    return {"ok": True, "item": item["name"], "effect": "tool",
+            "description": item["description"]}
+
+
+def gear_line(player):
+    """«верёвка, зелье лечения ×2» — имена для карточки рассказчика и панели клиента.
+
+    Описания сюда НЕ входят намеренно: они уезжают рассказчику только в момент
+    использования механикой раунда. Постоянно держать их в промпте значило бы платить
+    за текст, который нужен раз в сессию, — а каталог снаряжения рассказчик знать не должен.
+    """
+    parts = []
+    for item in clean_gear((player or {}).get("gear")):
+        parts.append(item["name"] + (f" ×{item['uses']}" if item["uses"] else ""))
+    return ", ".join(parts)
+
+
+def find_gear_template(name):
+    """Шаблон из стартового каталога по названию. Для /givegear хоста."""
+    target = _yo(name)
+    for entry in STARTER_GEAR:
+        if _yo(entry["name"]) == target:
+            return dict(entry)
+    return None
 # Навязанные эффекты (ранен, отравлен, напуган). С этого этапа — список записей
 # {"text": ..., "rounds": N | None}, а не одна строка. Причина в живой партии: модель
 # вписала обоим персонажам «Ранен (стабилизирован)» и это осталось до конца сессии, потому
@@ -233,6 +495,28 @@ def conditions_line(player):
     return ", ".join(parts)
 
 
+def _trim_fact(text, limit):
+    """Режет запись журнала по ГРАНИЦЕ ПРЕДЛОЖЕНИЯ, а не посередине слова.
+
+    Живой сейв показал обрез «…невын» — в панели это выглядит как поломка, а не как
+    экономия. Правило: если в отрезанном куске есть конец предложения и он отступает
+    от лимита не дальше чем на треть, режем по нему; иначе честный жёсткий срез —
+    запись без точки лучше записи, потерявшей половину смысла.
+    """
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    best = -1
+    for sep in (".", "!", "?", "…"):
+        pos = cut.rfind(sep)
+        if pos > best:
+            best = pos
+    if best >= limit * 2 // 3:
+        return cut[:best + 1].rstrip(" \t").rstrip(",;:—-") + (
+            cut[best + 1:best + 2] if cut[best + 1:best + 2] in "\"»)" else "")
+    return cut
+
+
 def clean_knowledge(entries):
     """Проверяет и приводит записи журнала к схеме {text, knows, round}. Лимит НЕ применяет.
 
@@ -261,7 +545,7 @@ def clean_knowledge(entries):
         knows = entry.get("knows")
         knows = [name for name in knows if isinstance(name, str) and name.strip()] \
             if isinstance(knows, list) else []
-        clean.append({"text": " ".join(text.split())[:FACT_CHARS],
+        clean.append({"text": _trim_fact(" ".join(text.split()), FACT_CHARS),
                       "knows": sorted(set(knows)),
                       "round": _round_number(entry.get("round"))})
     return clean
@@ -515,6 +799,7 @@ ITEM_AMBIGUOUS = "ambiguous"
 ITEM_FULL = "full"
 ITEM_TOO_MANY = "too_many"
 ITEM_DUPLICATE = "duplicate"
+GEAR_MISSING = "gear_missing"
 # Сколько экземпляров одного предмета терпим, когда предмет выдаёт человек. Два факела —
 # это два факела, а пять верёвок — уже признак опечатки или спама.
 ITEM_SAME_MAX = 4
@@ -720,6 +1005,33 @@ def stats_line(player):
     return " ".join(f"{code} {stats[code]}" for code in rules.STAT_CODES)
 
 
+# Производные статы по правилам DnD (этап 16). max_hp в карточке хранит БАЗУ от хоста
+# без телосложения; эффективный максимум считается на чтении и учитывается везде, где
+# здоровье капается. КД пока только для отображения: механической атаки ещё нет.
+def ability_mod(player, code):
+    """(значение - 10) // 2 через правила. Мусорная характеристика даёт честный ноль."""
+    stats = clean_stats(player.get("stats")) if isinstance(player, dict) else {}
+    value = stats.get(code)
+    if not isinstance(value, int) or isinstance(value, bool):
+        return 0
+    return rules.stat_modifier(value)
+
+
+def effective_max_hp(player):
+    """Максимум здоровья с бонусом Телосложения (минимум 1).
+
+    База от хоста может быть любой, бонус не должен утопить персонажа ниже единицы:
+    даже у ослабленного проклятием (ТЕЛ 1, мод -5) остаётся живой максимум.
+    """
+    base = int((player or {}).get("max_hp") or 1)
+    return max(1, base + ability_mod(player, "ТЕЛ"))
+
+
+def armor_class(player):
+    """Класс брони без доспехов: 10 + модификатор Ловкости."""
+    return 10 + ability_mod(player, "ЛОВ")
+
+
 def apply_items(inventory, deltas, limit=INVENTORY_LIMIT, trusted=True):
     """Применяет дельты сумки. Возвращает (новый список, список изменений).
 
@@ -853,7 +1165,7 @@ def _result(player, delta=0, reason="", was=0, was_state=ALIVE, **extra):
     """
     answer = {"ok": not reason, "reason": reason, "delta": delta,
               "was": was, "hp": int(player.get("hp") or 0),
-              "max_hp": int(player.get("max_hp") or 1),
+              "max_hp": effective_max_hp(player),
               "was_state": was_state, "state": state_of(player),
               "successes": int(player.get("death_successes") or 0),
               "failures": int(player.get("death_failures") or 0),
@@ -901,7 +1213,7 @@ def apply_hp(player, delta, trusted=False):
         return _result({}, reason=HP_NO_CHANGE)
     was = int(player.get("hp") or 0)
     was_state = state_of(player)
-    max_hp = max(1, int(player.get("max_hp") or 1))
+    max_hp = effective_max_hp(player)
     # Дельта принимается только целым числом или строкой с числом. bool и float отвергаем
     # явно: int(True) это 1, а int(1.9) это 1, то есть чужая опечатка молча превратилась бы
     # в настоящее изменение здоровья. Из игры сюда всегда приходит int — нецелое значит
@@ -951,21 +1263,15 @@ def _record_death_failure(player, count=1, **extra):
     return _result(player, **extra)
 
 
-def apply_death_save(player, roll):
-    """Применяет УЖЕ брошенный спасброск. Кубик кидает rules, состояние меняет этот модуль.
+def apply_death_save(player, roll, dc=None):
+    """Применяет УЖЕ брошенный спасбросок. Кубик кидает rules, состояние меняет этот модуль.
 
     Разделение нужно для тестов: машину состояний надо проверять на дословных числах
     (20, 1, 10, 9), а не на том, что выдал генератор.
 
-    Правила: 10 и выше — успех, три успеха СТАБИЛИЗИРУЮТ, то есть поднимают персонажа
-    на STABILIZE_HP; 9 и ниже — провал, три провала дают смерть; натуральная 20 — персонаж
-    поднимается немедленно; натуральная 1 — два провала сразу.
-
-    Три успеха и натуральная 20 теперь дают ОДИН И ТОТ ЖЕ исход, и это не упрощение, а
-    исправление: раньше три успеха оставляли персонажа на нуле в состоянии «стабилизирован,
-    без сознания», из которого выхода не было ни у него, ни у отряда. Разница между
-    натуральной 20 и тремя успехами осталась там, где она и должна быть, — в скорости:
-    крит поднимает за один раунд, честный счёт за три.
+    dc — порог сложности. None значит каноничную десятку. Порог живёт здесь, а не только
+    в rules.death_save, потому что решение о судьбе броска принимает ЭТА функция: иначе
+    на низкой сложности check говорил бы «успех», а счётчик всё равно считал бы провал.
     """
     if not isinstance(player, dict):
         return _result({}, reason=HP_NOT_DYING)
@@ -977,19 +1283,22 @@ def apply_death_save(player, roll):
         roll = int(roll)
     except (TypeError, ValueError):
         return _result(player, reason=HP_NOT_DYING, was=was, was_state=was_state)
+    threshold = int(dc or rules.DEATH_SAVE_DC)
 
     if roll == rules.CRIT_SUCCESS:
         # Натуральная 20 — не просто успех: персонаж приходит в себя немедленно.
-        return _raise_from_dying(player, was, was_state, roll=roll)
+        return _raise_from_dying(player, was, was_state, roll=roll, dc=threshold)
     if roll == rules.CRIT_FAIL:
-        return _record_death_failure(player, count=2, was=was, was_state=was_state, roll=roll)
-    if roll >= rules.DEATH_SAVE_DC:
+        return _record_death_failure(player, count=2, was=was, was_state=was_state,
+                                     roll=roll, dc=threshold)
+    if roll >= threshold:
         player["death_successes"] = min(rules.DEATH_SAVES_NEEDED,
                                         int(player.get("death_successes") or 0) + 1)
         if player["death_successes"] >= rules.DEATH_SAVES_NEEDED:
-            return _raise_from_dying(player, was, was_state, roll=roll)
-        return _result(player, was=was, was_state=was_state, roll=roll)
-    return _record_death_failure(player, was=was, was_state=was_state, roll=roll)
+            return _raise_from_dying(player, was, was_state, roll=roll, dc=threshold)
+        return _result(player, was=was, was_state=was_state, roll=roll, dc=threshold)
+    return _record_death_failure(player, was=was, was_state=was_state, roll=roll,
+                                 dc=threshold)
 
 
 def _raise_from_dying(player, was, was_state, **extra):
@@ -1032,7 +1341,7 @@ def set_hp(player, value, trusted=True):
     """
     if not isinstance(player, dict):
         return _result({}, reason=HP_NO_CHANGE)
-    max_hp = max(1, int(player.get("max_hp") or 1))
+    max_hp = effective_max_hp(player)
     try:
         target = max(0, min(max_hp, int(value)))
     except (TypeError, ValueError):
@@ -1178,6 +1487,12 @@ def normalize(state):
         if not isinstance(player, dict):
             players[name] = new_player()
             continue
+        # Миграция снаряжения ДО цикла дефолтов, и именно по ОТСУТСТВИЮ ключа: после
+        # дефолтов пустой список неотличим от «предметы потрачены», а выделять их заново
+        # значило бы выдавать верёвку при каждой загрузке. Ключ появился в сейве —
+        # миграция сделана навсегда.
+        if "gear" not in player:
+            player["gear"] = starter_gear()
         for field, fallback in PLAYER_DEFAULTS.items():
             if not isinstance(player.get(field), type(fallback)):
                 # conditions пропускаем: старый сейв держит там СТРОКУ, и общая проверка
@@ -1188,6 +1503,8 @@ def normalize(state):
                 player[field] = _copy_default(fallback)
         for field, limit in PLAYER_TEXT_LIMITS.items():
             player[field] = player[field].strip()[:limit]
+        # Золото: единственный путь — clean_gold, как apply_hp для здоровья.
+        player["gold"] = clean_gold(player.get("gold"))
         player["conditions"] = clean_conditions(player.get("conditions"))
         # clean_inventory всегда возвращает НОВЫЙ список: даже если сейв или чужой код
         # отдали двум игрокам один и тот же объект, после загрузки сумки разъедутся.
@@ -1210,6 +1527,15 @@ def normalize(state):
     for turn in state["history"]:
         normalize_turn(turn)
     state["private"] = clean_private(state.get("private"))
+    # Тип сцены: при ЗАГРУЗКЕ мусор означает порчу сейва, а не ошибку модели (та коррекция
+    # живёт на свежем ответе в correct_scene_type), поэтому откат к покою безжалостный.
+    state["scene_type"] = correct_scene_type(state.get("scene_type")) or DEFAULT_SCENE_TYPE
+    # Текущее место сцены (МЕСТО-маркер). Фундамент торговцев, памяти мест и дорог.
+    state["place"] = clean_place(state.get("place"))
+    # Сложность — слово из таблицы правил. Мусор и чужие слова откатывают к средней:
+    # играть с неизвестным порогом хуже, чем с дефолтным.
+    word = str(state.get("difficulty") or "").strip().lower().replace("ё", "е")
+    state["difficulty"] = word if word in rules.DIFFICULTIES else rules.DEFAULT_DIFFICULTY
     # options из схемы убраны вместе с блоком ДЕЙСТВИЯ. Старый сейв держит там список —
     # он просто выпадает при следующем сохранении, терять там нечего: варианты действий
     # переписывались каждый раунд и смысла вне текущей сцены не имели.

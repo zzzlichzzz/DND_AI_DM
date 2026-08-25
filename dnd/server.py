@@ -14,18 +14,24 @@ try:
                                  model_chain, pending_compression, request_text)
     from .config import load_config
     from .state import (_stat_code, CONDITION_CHARS, CONDITION_DEFAULT_ROUNDS,
-                        CONDITION_ROUNDS_MAX, CONDITIONS_LIMIT, DEAD, DYING, HP_DEAD,
+                        CONDITION_ROUNDS_MAX, CONDITIONS_LIMIT, DEAD, DYING, GEAR_MISSING,
+                        HP_DEAD,
                         HP_NOT_DYING, HP_NO_CHANGE,
                         HP_TOO_BIG, ITEM_AMBIGUOUS, ITEM_CHARS, ITEM_DUPLICATE, ITEM_FULL,
                         ITEM_MISSING, ITEM_TOO_MANY, PLAYER_TEXT_LIMITS, EVENT_TITLE_CHARS,
                         INVENTORY_LIMIT, KNOWLEDGE_LIMIT, STATS_BAD_CODE,
                         STATS_BAD_SET, STATS_BAD_VALUE, STATS_LOCKED, STATS_NO_OFFER,
-                        STATS_NOT_SAVED, add_condition, apply_death_save, apply_hp, apply_items,
-                        apply_main_stats, apply_stats, can_act, clean_conditions,
+                        STATS_NOT_SAVED, add_condition, add_gear, apply_death_save, apply_hp,
+                        apply_items,
+                        apply_main_stats, apply_stats, can_act, clean_conditions, clean_gear, clean_place,
                         clean_mechanics, clean_private, condition_line, conditions_line,
+                        correct_scene_type,
+                        find_gear_template, gear_line, same_place,
                         knowledge_for, load_state,
-                        merge_knowledge, new_player, offer_stats, rounds_word, save_state, set_hp,
-                        set_stat, stabilize, state_of, stats_line, tick_conditions, trim_events)
+                        merge_knowledge, new_player, offer_stats, rounds_word, save_state, SCENE_TYPES,
+                        set_hp,
+                        set_stat, stabilize, state_of, stats_line, tick_conditions,
+                        trim_events, use_gear)
 except ImportError:
     # Поддержка прямого запуска файла из каталога dnd.
     import net
@@ -35,23 +41,30 @@ except ImportError:
                                 model_chain, pending_compression, request_text)
     from config import load_config
     from state import (_stat_code, CONDITION_CHARS, CONDITION_DEFAULT_ROUNDS,
-                       CONDITION_ROUNDS_MAX, CONDITIONS_LIMIT, DEAD, DYING, HP_DEAD,
+                       CONDITION_ROUNDS_MAX, CONDITIONS_LIMIT, DEAD, DYING, GEAR_MISSING,
+                       HP_DEAD,
                        HP_NOT_DYING, HP_NO_CHANGE,
                        HP_TOO_BIG, ITEM_AMBIGUOUS, ITEM_CHARS, ITEM_DUPLICATE, ITEM_FULL,
                        ITEM_MISSING, ITEM_TOO_MANY, PLAYER_TEXT_LIMITS, EVENT_TITLE_CHARS,
                        INVENTORY_LIMIT, KNOWLEDGE_LIMIT, STATS_BAD_CODE,
                        STATS_BAD_SET, STATS_BAD_VALUE, STATS_LOCKED, STATS_NO_OFFER,
-                       STATS_NOT_SAVED, add_condition, apply_death_save, apply_hp, apply_items,
-                       apply_main_stats, apply_stats, can_act, clean_conditions,
+                       STATS_NOT_SAVED, add_condition, add_gear, apply_death_save, apply_hp,
+                       apply_items,
+                       apply_main_stats, apply_stats, can_act, clean_conditions, clean_gear, clean_place,
                        clean_mechanics, clean_private, condition_line, conditions_line,
+                       correct_scene_type,
+                       find_gear_template, gear_line,
                        knowledge_for, load_state,
-                       merge_knowledge, new_player, offer_stats, rounds_word, save_state, set_hp,
-                       set_stat, stabilize, state_of, stats_line, tick_conditions, trim_events)
+                       merge_knowledge, new_player, offer_stats, rounds_word, save_state, SCENE_TYPES,
+                       set_hp,
+                       set_stat, stabilize, state_of, stats_line, tick_conditions,
+                       trim_events, use_gear)
 
 LISTEN_HOST = "0.0.0.0"
 PORT = int(os.getenv("DND_PORT", "8765"))
 HELP_TEXT = ("/go начать раунд, не дожидаясь остальных (обычно он начинается сам, когда "
              "заявились все), /roll бросить d20, /secret ДЕЙСТВИЕ действие с тайным итогом, "
+             "/use ПРЕДМЕТ использовать снаряжение (логика на сервере, один предмет за раунд), "
              "/desc ТЕКСТ описание персонажа, /traits ТЕКСТ характер, /skills ТЕКСТ умения, "
              "/mood ТЕКСТ настроение, /class ТЕКСТ класс персонажа, "
              "/cond ТЕКСТ навесить эффект себе, /cond нет снять все эффекты, "
@@ -62,6 +75,9 @@ HELP_TEXT = ("/go начать раунд, не дожидаясь осталь�
              "/players, "
              "/aid ИМЯ помочь умирающему товарищу, "
              "/give ИМЯ ПРЕДМЕТ выдать предмет, /drop ПРЕДМЕТ выбросить свой, /inv своя сумка, "
+             "/givegear ИМЯ ПРЕДМЕТ [N] выдать снаряжение (хост), "
+             "/difficulty НИЗКАЯ|СРЕДНЯЯ|ВЫСОКАЯ порог успеха d20 для всех проверок, "
+             "/тип (/type) БОЙ|ТОРГОВЛЯ|ПОКОЙ тип сцены вручную (обычно её ставит рассказчик), "
              "/know ТЕКСТ записать в свой журнал, /knowledge что записано, /forget НОМЕР, "
              "/event НАЗВАНИЕ свернуть законченную арку, /events что уже свёрнуто, "
              "/premise ТЕКСТ задать завязку, /context показать контекст, /help, /quit")
@@ -89,17 +105,18 @@ SHEET_COMMANDS = {"/desc": ("description", "Описание"),
 # поступки персонажа, а /drop потому, что достать вещь из сумки без сознания нельзя.
 # Хостовые команды (/hp, /give, /know, /premise, /event) остаются: они про стол, а не
 # про персонажа, и отбивать их значило бы наказывать человека за состояние его героя.
-UNCONSCIOUS_ALLOWED = {"/go", "/roll", "/sheet", "/players", "/inv", "/knowledge", "/events",
-                       "/context", "/help", "/quit", "/hp", "/know", "/forget", "/event",
-                       "/premise", "/give", "/cond",
-                       # Характеристики (этап 10): раскладка и переброс — метаданные о
-                       # персонаже, а не его поступок. Хостовые /setstat и /setmain остаются,
-                       # как и /hp: они про стол, а не про лежащего.
-                       "/statroll", "/stats", "/setstat", "/setmain", *SHEET_COMMANDS}
+# /use в этом списке НАМЕРЕННО НЕТ. Использовать предмет — поступок: без сознания
+# зелье не выпить, верёвку не удержать. Отказ придёт от allowed() с объяснением состояния.
+# SHEET_COMMANDS входят через COMMAND_META (все карточные поля разрешены лежащему).
+# Версия протокола сервер→клиент. Растёт при изменениях схемы state/сообщений; клиент,
+# увидев чужой номер, предупредит в журнале, что сборки разъехались — вместо тихих
+# «у друга всё видно, а у меня пусто».
+PROTO_VERSION = 15
 # Пределы, которые клиент должен знать до ввода, одним сообщением с числами. Схему полей
 # сервер НЕ присылает — но без чисел клиент разрешит 400 символов, сервер молча обрежет
 # до 120, и игрок потеряет хвост, не поняв почему.
 LIMITS_MESSAGE = {"type": "limits",
+                  "proto": PROTO_VERSION,
                   "limits": dict(PLAYER_TEXT_LIMITS),
                   "name_limit": 32,
                   "stat_min": rules.STAT_MIN,
@@ -117,7 +134,66 @@ CONDITION_CLEARED = {"нет", "ничего", "нету", "здоров", "зд
 # рассылать их значит гонять сотни килобайт каждому игроку каждый раунд.
 # options убраны вместе с блоком ДЕЙСТВИЯ: варианты «что попробовать» модель больше
 # не пишет, а старое поле в сейве отбрасывается при нормализации.
-CLIENT_FIELDS = ("round", "story", "players", "premise")
+CLIENT_FIELDS = ("round", "story", "players", "premise", "scene_type")
+
+
+# ЕДИНАЯ ТАБЛИЦА КОМАНД: ключевое слово -> разрешено ли лежачему.
+# Единственный источник для трёх мест сразу: подсказчика опечаток (KNOWN_COMMANDS),
+# списка разрешённого без сознания (UNCONSCIOUS_ALLOWED) и проверки покрытия справки
+# в stage15_test (диспетчер handle обязан знать каждую команду отсюда, а справка —
+# упоминать каждую). До таблицы эти места вели вручную и уже разъезжались: /тип был
+# в диспетчере, но подсказчик о нём не знал.
+COMMAND_META = {
+    "/go": True, "/roll": True, "/secret": False, "/use": False,
+    "/give": True, "/givegear": True, "/drop": False, "/inv": True,
+    "/desc": True, "/traits": True, "/skills": True, "/mood": True,
+    "/class": True, "/cond": True,
+    "/statroll": True, "/stats": True, "/main": True,
+    "/setstat": True, "/setmain": True, "/sheet": True,
+    "/hp": True, "/aid": False, "/players": True,
+    "/know": True, "/knowledge": True, "/forget": True,
+    "/event": True, "/events": True,
+    "/premise": True, "/context": True, "/difficulty": True,
+    "/тип": True, "/type": True,
+    "/help": True, "/quit": True,
+}
+KNOWN_COMMANDS = tuple(COMMAND_META)
+# Что разрешено персонажу без сознания. Правка карточки — метаданные о персонаже,
+# а не его поступок; /roll ничего не меняет; /go разрешён ВСЕМ намеренно: иначе
+# одинокий умирающий не прокрутит свои спасброски (автозапуск этого случая не
+# покрывает: заявок у лежащего нет по правилам). /use здесь НАМЕРЕННО НЕТ: выпить
+# зелье — поступок. Хостовые команды остаются: они про стол, а не про персонажа.
+UNCONSCIOUS_ALLOWED = {keyword for keyword, allowed in COMMAND_META.items() if allowed}
+
+
+def _distance(first, second):
+    """Расстояние Левенштейна для подсказки ближайшей команды. Локальная копия: зависеть
+    от приватной функции парсера ради десяти строк — плохой обмен."""
+    if first == second:
+        return 0
+    previous = list(range(len(second) + 1))
+    for index, left in enumerate(first, 1):
+        current = [index]
+        for position, right in enumerate(second, 1):
+            current.append(min(previous[position] + 1, current[position - 1] + 1,
+                               previous[position - 1] + (left != right)))
+        previous = current
+    return previous[-1]
+
+
+def nearest_commands(raw):
+    """До трёх известных команд, похожих на опечатку. Без совпадений — пусто."""
+    word = raw.strip().lower().replace("ё", "е")
+    if not word:
+        return []
+    scored = []
+    for known in KNOWN_COMMANDS:
+        candidate = known.lower().replace("ё", "е")
+        distance = _distance(word.lstrip("/"), candidate.lstrip("/"))
+        if distance <= 2:
+            scored.append((distance, known))
+    scored.sort()
+    return [name for _score, name in scored[:3]]
 
 
 class GameServer:
@@ -135,6 +211,11 @@ class GameServer:
         self.settings = settings or load_config()
         self.resolving = False
         self.compressing = False
+        # Снаряжение, использованное в текущем раунде: {имя игрока: имя предмета}.
+        # Правило пользователя: за один ход — не больше одного предмета, на любой вид,
+        # включая безлимитную верёвку. Живёт в памяти, как и заявки: раунд без /go-истории
+        # перезапуска не переживает, и это нормально.
+        self.gear_used = {}
 
     async def send(self, writer, message):
         writer.write((json.dumps(message, ensure_ascii=False) + "\n").encode())
@@ -162,6 +243,8 @@ class GameServer:
         # Только счётчик. Текст событий игрокам не уходит: сжатие сохраняет атрибуцию тайн
         # («только Аня знает»), то есть шкала событий — это текст мастера, а не отряда.
         view["events_count"] = len(self.state.get("events") or [])
+        # Свой использованный за раунд предмет: клиент гасит кнопки снаряжения до конца хода.
+        view["gear_used"] = self.gear_used.get(name, "")
         view["private"] = (self.state.get("private") or {}).get(name, "")
         # Факты тоже фильтруются по адресату: иначе список закреплённых тайн выдал бы,
         # что известно соседу.
@@ -343,6 +426,10 @@ class GameServer:
             await self.set_main_cmd(writer, name, command.partition(" ")[2])
         elif command.partition(" ")[0] == "/give":
             await self.give_item(writer, name, command.partition(" ")[2])
+        elif command.partition(" ")[0] == "/use":
+            await self.use_item(writer, name, command.partition(" ")[2])
+        elif command.partition(" ")[0] == "/givegear":
+            await self.give_gear(writer, name, command.partition(" ")[2])
         elif command.partition(" ")[0] == "/drop":
             await self.drop_item(writer, name, command.partition(" ")[2])
         elif command == "/inv":
@@ -379,12 +466,27 @@ class GameServer:
             save_state(self.state)
             await self.system(f"{name} задал завязку приключения.")
             await self.send_state()
-        elif command == "/context":
+        elif command.partition(" ")[0] == "/context":
             await self.send(writer, {"type": "system", "message": self.context_report()})
+        elif command.partition(" ")[0] == "/difficulty":
+            await self.set_difficulty(writer, name, command.partition(" ")[2])
+        elif command.partition(" ")[0] in ("/тип", "/type"):
+            await self.set_scene_type(writer, name, command.partition(" ")[2])
         elif command == "/help":
             await self.send(writer, {"type": "system", "message": HELP_TEXT})
         elif command == "/quit":
             await self.close_writer(writer)
+        elif command.startswith("/"):
+            # Живой сейв: «/gevigear» вместо «/givegear» ушёл рассказчику как действие,
+            # и он «сломал» зелье, которого механически не было. Слеш — это явное намерение
+            # отдать команду; несостоявшаяся команда обязана вернуться ошибкой с подсказкой,
+            # а не превращаться в художественное действие с чужими последствиями.
+            hint = nearest_commands(command.partition(" ")[0])
+            extra = f" Похожие команды: {', '.join(hint)}." if hint else ""
+            await self.send(writer, {"type": "error",
+                                     "message": f"Не знаю команду «{command.partition(' ')[0]}»."
+                                                f"{extra} Весь список: /help."})
+            return
         else:
             self.actions[name] = command
             await self.system(f"{name} записал действие. {self.waiting_line()}")
@@ -403,6 +505,76 @@ class GameServer:
         if not waiting:
             return "Раунд пошёл."
         return "Ждём: " + ", ".join(waiting) + ". Раунд начнётся сам или по /go."
+
+    def _difficulty_dc(self):
+        """Порог успеха d20 по текущей сложности. Один метод на все проверки: спасброски,
+        помощь и будущие виды обязаны читать порог ОТСЮДА, иначе уровни разъедутся —
+        и на «высокой» кто-то продолжит проходить с десяткой."""
+        word = str(self.state.get("difficulty") or "").strip().lower().replace("ё", "е")
+        return int(rules.DIFFICULTIES.get(word, rules.DEATH_SAVE_DC))
+
+    async def set_difficulty(self, writer, name, argument):
+        """/difficulty НИЗКАЯ|СРЕДНЯЯ|ВЫСОКАЯ — порог успеха d20 для всей партии.
+
+        Меняется одним игроком намеренно: проект доверяет столу (/hp тоже доступен всем),
+        а делить игроков на хоста и подчинённых в интерфейсе нечем. Сложность живёт
+        в состоянии, то есть переживает перезапуск и действует на все проверки кода:
+        спасброски от смерти, /aid, будущие виды.
+        """
+        word = " ".join(argument.split()).lower().replace("ё", "е")
+        if not word:
+            current = self.state.get("difficulty")
+            await self.send(writer, {"type": "system",
+                                     "message": f"Сложность сейчас: {current} "
+                                                f"(проверки с {self._difficulty_dc()}+). "
+                                                f"Варианты: низкая, средняя, высокая."})
+            return
+        if word not in rules.DIFFICULTIES:
+            await self.send(writer, {"type": "error",
+                                     "message": f"Не знаю сложность «{argument}». "
+                                                f"Варианты: низкая (7+), средняя (10+), "
+                                                f"высокая (14+)."})
+            return
+        if word == self.state.get("difficulty"):
+            await self.send(writer, {"type": "system",
+                                     "message": f"Сложность уже {word}."})
+            return
+        self.state["difficulty"] = word
+        save_state(self.state)
+        await self.system(f"{name} установил сложность «{word}»: "
+                          f"проверки d20 проходят с {rules.DIFFICULTIES[word]}+. "
+                          f"Спасброски от смерти тоже.")
+        await self.send_state()
+
+    async def set_scene_type(self, writer, name, argument):
+        """/тип ТИП — ручное переопределение типа события. Аварийный люк.
+
+        Штатно тип помечает сама модель маркером ### ТИП:, и сервер его признаёт. Команда
+        нужна на случай, когда модель застряла в чужом типе (пишет боевые сцены после
+        конца боя) — тогда хост перекручивает вручную, не дожидаясь следующей разметки.
+        """
+        word = " ".join(argument.split())
+        canonical = correct_scene_type(word) if word else None
+        if not word:
+            current = self.state.get("scene_type")
+            await self.send(writer, {"type": "system",
+                                     "message": f"Тип сцены сейчас: {current}. "
+                                                f"Варианты: {', '.join(SCENE_TYPES)}. "
+                                                f"Модель обычно ставит его сама."})
+            return
+        if canonical is None:
+            await self.send(writer, {"type": "error",
+                                     "message": f"Не знаю тип «{word}». "
+                                                f"Варианты: {', '.join(SCENE_TYPES)}."})
+            return
+        if canonical == self.state.get("scene_type"):
+            await self.send(writer, {"type": "system",
+                                     "message": f"Тип сцены уже «{canonical}»."})
+            return
+        self.state["scene_type"] = canonical
+        save_state(self.state)
+        await self.system(f"{name} установил тип сцены: {canonical}.")
+        await self.send_state()
 
     def remember_mechanics(self, text):
         """Кладёт факт для промпта следующей генерации, с предохранителем по числу строк.
@@ -527,7 +699,7 @@ class GameServer:
             await self.send(writer, {"type": "error",
                                      "message": f"{name} сам без сознания и помочь не может."})
             return
-        check = rules.aid_check(self.state["players"][name])
+        check = rules.aid_check(self.state["players"][name], dc=self._difficulty_dc())
         if check["ok"]:
             result = stabilize(player)
             save_state(self.state)
@@ -593,7 +765,8 @@ class GameServer:
             mark = {rules.CRIT_SUCCESS: " — натуральная 20!",
                     rules.CRIT_FAIL: " — натуральная 1, это два провала!"}
             head = (f"Спасброск от смерти, {name}: d20={result.get('roll')} "
-                    f"против {rules.DEATH_SAVE_DC}{mark.get(result.get('roll'), '')}")
+                    f"против {result.get('dc') or rules.DEATH_SAVE_DC}"
+                    f"{mark.get(result.get('roll'), '')}")
         elif source == "aid":
             head = f"Помощь, {name}: {actor} бросает {GameServer.roll_text(check)} " \
                    f"против {(check or {}).get('dc')} — успех"
@@ -624,13 +797,18 @@ class GameServer:
             parts.append("удар по лежащему — автоматический провал спасброска")
         return ", ".join(parts) + "."
 
-    async def announce_hp(self, name, result, source="scene", actor="", check=None):
+    async def announce_hp(self, name, result, source="scene", actor="", check=None,
+                          mechanics_text=None):
         """Рассылает изменение здоровья отдельным типом сообщения, как items на этапе 8.
 
         И готовая строка в message, и структура: имя, дельта, текущие ХП, состояние, бросок.
         Объявляется КАЖДОЕ изменение и КАЖДЫЙ переход состояния — иначе код тихо применяет
-        чужое решение, и бред заметят через час. Для здоровья это критичнее, чем для сумки:
-        лишний факел не убивает.
+        чужое решение, и это должно быть видно, иначе бред заметят через час. Для здоровья
+        это критичнее, чем для сумки: лишний факел не убивает.
+
+        mechanics_text — замена строки, которая уходит в промпт. Нужна для источников,
+        где дословная фраза провоцирует модель на повтор (зелье: «восстанавливает 3 HP»
+        читалось как просьба добавить те же 3 HP блоком ХП).
         """
         message = {"type": "hp", "name": name, "delta": result["delta"],
                    "hp": result["hp"], "max_hp": result["max_hp"],
@@ -651,7 +829,7 @@ class GameServer:
         # состояния: то, что персонаж упал при смерти, модель сама не решала и знать
         # об этом обязана.
         if source != "scene" or result["state"] != result["was_state"]:
-            self.remember_mechanics(message["message"])
+            self.remember_mechanics(mechanics_text or message["message"])
 
     async def edit_sheet(self, writer, name, command):
         """Правка своей карточки: /desc, /traits, /skills. Без аргумента показывает текущее."""
@@ -683,6 +861,10 @@ class GameServer:
         for keyword, (field, label) in SHEET_COMMANDS.items():
             lines.append(f"{label}: {player.get(field) or f'не задано, задай через {keyword} ТЕКСТ'}")
         lines.append(f"Состояние: {conditions_line(player) or 'ничего не висит'}")
+        for item in clean_gear(player.get("gear")):
+            charges = ("без ограничений" if item["uses"] is None
+                       else f"осталось {item['uses']}")
+            lines.append(f"Снаряжение: {item['name']} — {item['description']} ({charges})")
         stats = stats_line(player)
         if stats:
             lines.append(f"Характеристики: {stats}")
@@ -1067,14 +1249,125 @@ class GameServer:
                                     "source": "scene"})
         return changed
 
+    async def use_item(self, writer, name, argument):
+        """/use ПРЕДМЕТ — использовать снаряжение. Логика на сервере, рассказчик в стороне.
+
+        Разделение труда: код решает ИСХОД (зелье лечит ровно треть максимума и тратится,
+        верёвка не кончается), рассказчик получает готовый факт механикой раунда и описывает
+        его словами. Так предмет нельзя «перепить» хитрой формулировкой заявки: сколько бы
+        игрок ни написал прозы про глоток, списывает код.
+
+        За один раунд — ОДИН предмет на игрока, без исключений для безлимитных (решение
+        пользователя). Ограничение держит self.gear_used и снимается началом следующего
+        раунда; перезапуск сервера его забывает, как и незаявленные действия.
+
+        Без сознания команда недоступна через allowed(): выпить зелье — поступок.
+        """
+        player = self.state["players"].get(name)
+        if player is None:
+            await self.send(writer, {"type": "error", "message": "Тебя нет в списке игроков."})
+            return
+        used = self.gear_used.get(name)
+        if used:
+            await self.send(writer, {"type": "error",
+                                     "message": f"В этом раунде снаряжение уже использовано "
+                                                f"(«{used}»). За один ход — один предмет."})
+            return
+        argument = " ".join(argument.split())
+        if not argument:
+            own = gear_line(player)
+            await self.send(writer, {"type": "error",
+                                     "message": f"Формат: /use ПРЕДМЕТ. У тебя: {own or 'ничего'}."})
+            return
+        result = use_gear(player, argument)
+        if not result["ok"]:
+            own = gear_line(player)
+            await self.send(writer, {"type": "error",
+                                     "message": f"«{argument}» в снаряжении не найдено или "
+                                                f"использовать нельзя. Твоё снаряжение: "
+                                                f"{own or 'пусто'}."})
+            return
+        # Запоминаем ПОСЛЕ успеха и ДО объявлений: рассылка уходит вне блокировки, и без
+        # этой строки второй быстрый клик по кнопке успел бы пройти до конца раунда.
+        self.gear_used[name] = result["item"]
+        save_state(self.state)
+        if result["effect"] == "heal":
+            # Объявление здоровья несёт и структуру, и фразу, и идёт игрокам; а вот в
+            # механику для рассказчика уходит ОСОБАЯ строка с явным «уже применено».
+            # Иначе модель читала бы «Аня восстанавливает 3 HP» как происходящее и
+            # добавляла те же 3 HP блоком ХП — двойное лечение из чистого пересказа.
+            note = (f"{name}: зелье лечения, +{result['heal']} HP уже применено игрой, "
+                    f"теперь {result['hp']['hp']}/{result['hp']['max_hp']} HP. "
+                    f"Лечение не дублируй и блок ХП для этого не нужен.")
+            await self.announce_hp(name, result["hp"], source="item", actor=name,
+                                   mechanics_text=note)
+            if result["spent"]:
+                await self.system(f"{name} израсходовал «{result['item']}».")
+            else:
+                await self.system(f"У «{result['item']}» осталось зарядов: {result['left']}.")
+        else:
+            line = (f"{name} использует {result['item']}: {result['description']}.")
+            await self.system(line)
+            # Факт для рассказчика: он не видел ни предмета, ни описания в карточке
+            # (сервер — источник правды), поэтому описание едет вместе с использованием.
+            self.remember_mechanics(f"{name} использовал снаряжение {result['item']} "
+                                    f"({result['description']}).")
+        await self.send_state()
+
+    async def give_gear(self, writer, name, argument):
+        """/givegear ИМЯ ПРЕДМЕТ [N] — выдать снаряжение из каталога. Право хоста.
+
+        Каталог пока стартовый (верёвка, зелье), поэтому выдача идёт по шаблону: так
+        описание и поведение предмета не набираются руками и не расходятся с теми,
+        что уже у других игроков. Когда появятся торговцы и генерация предметов,
+        источник шаблонов расширится, а команда останется.
+        """
+        parts = argument.split()
+        if len(parts) < 2:
+            await self.send(writer, {"type": "error",
+                                     "message": f"Формат: /givegear ИМЯ ПРЕДМЕТ [N]. "
+                                                f"В каталоге: верёвка, зелье лечения."})
+            return
+        target = parts[0]
+        times = int(parts[-1]) if len(parts) > 2 and parts[-1].isdigit() else 1
+        template_name = " ".join(parts[1:-1]) if len(parts) > 2 and parts[-1].isdigit() \
+            else " ".join(parts[1:])
+        player = self.state["players"].get(target)
+        if player is None:
+            known = ", ".join(self.state["players"]) or "никого"
+            await self.send(writer, {"type": "error",
+                                     "message": f"Игрока «{target}» нет в списке. Есть: {known}."})
+            return
+        template = find_gear_template(template_name)
+        if template is None:
+            await self.send(writer, {"type": "error",
+                                     "message": f"«{template_name}» нет в каталоге снаряжения. "
+                                                f"Есть: верёвка, зелье лечения."})
+            return
+        add_gear(player, template, times)
+        save_state(self.state)
+        shown = template["name"] + (f" ×{times}" if times > 1 else "")
+        await self.system(f"{name} выдал {target} снаряжение: {shown}.")
+        await self.send_state()
+
     def inventory_report(self, name):
         player = self.state["players"].get(name)
         if not player:
             return "Тебя нет в списке игроков."
-        line = prompt_builder.inventory_line(player.get("inventory"))
-        if not line:
-            return "При себе пусто. Предметы выдаёт /give ИМЯ ПРЕДМЕТ."
-        return f"При себе ({len(player['inventory'])} из {INVENTORY_LIMIT}): {line}"
+        lines = []
+        bag = prompt_builder.inventory_line(player.get("inventory"))
+        if bag:
+            lines.append(f"При себе ({len(player['inventory'])} из {INVENTORY_LIMIT}): {bag}")
+        else:
+            lines.append("При себе пусто. Предметы выдаёт /give ИМЯ ПРЕДМЕТ.")
+        for item in clean_gear(player.get("gear")):
+            charges = ("без ограничений" if item["uses"] is None
+                       else f"осталось {item['uses']}")
+            lines.append(f"Снаряжение: {item['name']} — {item['description']} ({charges}). "
+                         f"Использование: /use {item['name']}")
+        if not any(line.startswith("Снаряжение") for line in lines):
+            lines.append("Снаряжения нет — выдаёт хост (/givegear).")
+        return "\n".join(lines)
 
     async def add_fact(self, writer, name, text):
         """Пишет запись в журнал, известную всем. Личные записи приходят из личных блоков сцены."""
@@ -1220,8 +1513,8 @@ class GameServer:
             # от смерти бонус не положен по правилам, и DEATH_SAVE отсутствует в таблице
             # видов проверок — так что содержимое карточки здесь ни на что не влияет,
             # но шов остаётся единым: actor всегда карточка.
-            check = rules.death_save(player)
-            result = apply_death_save(player, check["roll"])
+            check = rules.death_save(player, dc=self._difficulty_dc())
+            result = apply_death_save(player, check["roll"], dc=check["dc"])
             if result["ok"]:
                 results.append((name, result))
         return results
@@ -1283,6 +1576,10 @@ class GameServer:
             secret = set(self.secret)
             self.actions.clear()
             self.secret.clear()
+            # Новый ход — новое снаряжение: ограничение «один предмет за раунд» снимается
+            # здесь же, под блокировкой, чтобы между снятием и стартом генерации никто
+            # не успел использовать второй предмет «в старом» раунде.
+            self.gear_used.clear()
             self.resolving = True
             round_number = self.state["round"]
             saves = self.roll_death_saves()
@@ -1294,15 +1591,24 @@ class GameServer:
                               f"{condition_line(self.state['players'].get(name, {}))}.")
         for name, result in saves:
             await self.announce_hp(name, result, source="save")
-        rolls = {name: random.randint(1, 20) for name in actions}
+        # Бросок за действие: d20 + модификатор характеристики, которую задевает заявка
+        # (этап 16, ключевые слова; финальное слово останется за блоком проверки от
+        # модели). Детали едут и игрокам (прозрачно, откуда итог), и в промпт.
+        rolls = {}
+        roll_details = {}
+        for name in actions:
+            breakdown = rules.action_roll(self.state["players"].get(name, {}), actions[name])
+            rolls[name] = breakdown["total"]
+            roll_details[name] = breakdown
         if rolls:
-            await self.broadcast({"type": "rolls", "rolls": rolls})
+            await self.broadcast({"type": "rolls", "rolls": rolls,
+                                  "details": roll_details})
         # Снимок того, что уйдёт в промпт: при ошибке генерации эти факты должны остаться
         # в состоянии и уйти в промпт следующей попытки — игроки их уже увидели.
         mechanics = list(self.state.get("mechanics") or [])
         # Запрос к модели идёт без удержания блокировки: иначе новые игроки не смогут войти.
         try:
-            scene, error, model = await generate_scene(self.state, actions, rolls, self.model, secret)
+            scene, error, model = await generate_scene(self.state, actions, rolls, self.model, secret, roll_details)
         except Exception as failure:
             # Иначе resolving остался бы True и сервер навсегда перестал бы вести раунды.
             scene, error, model = None, f"неожиданная ошибка ({type(failure).__name__}): {failure}", None
@@ -1332,6 +1638,8 @@ class GameServer:
             hurt = []
             effects = []
             expired = []
+            type_changed = None
+            place_changed = None
             if error:
                 # Действия возвращаем, чтобы раунд не сгорел. Сцену не портим текстом ошибки.
                 for player_name, action in actions.items():
@@ -1342,6 +1650,36 @@ class GameServer:
             else:
                 self.state["story"] = public
                 self.state["private"] = private
+                # Тип сцены: сырое слово от модели признаёт state.correct_scene_type.
+                # Распознал — тип сменился и объявляется; мусор — прежний тип живёт,
+                # хосту предупреждение (это сигнал, что модель пишет странное).
+                previous_type = self.state.get("scene_type")
+                raw_type = scene.get("scene_type")
+                if raw_type:
+                    canonical = correct_scene_type(raw_type)
+                    if canonical is None:
+                        print(f"тип сцены: слово «{raw_type}» не распознано, "
+                              f"остаётся «{previous_type}»")
+                    elif canonical != previous_type:
+                        self.state["scene_type"] = canonical
+                        type_changed = canonical
+                # Место: чистит clean_place; смена объявляется один раз. Это фундамент
+                # торговцев (привязка к городу) и памяти мест.
+                new_place = clean_place(scene.get("place"))
+                if scene.get("place") and not new_place:
+                    raw_place = " ".join(str(scene.get("place")).split())
+                    print(f"МЕСТО: «{raw_place}» не распознано как место — "
+                          f"остаётся «{self.state.get('place') or 'неизвестно'}»")
+                # «Сменилось» — это ДРУГАЯ локация, а не та же, сказанная чуть иначе:
+                # модель иногда передёргивает слова, и объявлять «Локация: …» на каждом
+                # таком передёргивании значило бы спамить чат каждый раунд.
+                if new_place and not same_place(self.state.get("place"), new_place):
+                    self.state["place"] = new_place
+                    place_changed = new_place
+                elif new_place:
+                    # Та же локация другими словами: молча обновим формулировку,
+                    # чтобы следующее сравнение шло от свежего текста.
+                    self.state["place"] = new_place
                 # Личный блок ложится в журнал игрока. Это замена блока ЗНАНИЕ: раньше
                 # модель отбирала «что запомнить» отдельной строкой, и отбирала плохо —
                 # пересказывала уже записанное и путала, кому что известно. Личный блок
@@ -1354,8 +1692,16 @@ class GameServer:
                 if dropped:
                     print(f"вытеснено записей журнала по лимиту: {dropped}")
                 effects = self.apply_conditions(conditions)
-                loot = self.apply_scene_items(items)
-                hurt = self.apply_scene_hp(health)
+                # В торговле блоки ПРЕДМЕТЫ и ХП у модели отобраны самим форматом; если
+                # она всё же их написала, код молча не применяет — иначе лавка стала бы
+                # вторым источником предметов и урона рядом с /buy.
+                if self.state.get("scene_type") == "торговля":
+                    if items or health:
+                        print(f"торговля: отброшены блоки рассказчика "
+                              f"(предметов {len(items)}, хп {len(health)})")
+                else:
+                    loot = self.apply_scene_items(items)
+                    hurt = self.apply_scene_hp(health)
                 # Сроки эффектов тикают ПОСЛЕ навешивания новых: иначе эффект, выданный
                 # в этой же сцене на один раунд, исчез бы, не дожив до следующей.
                 expired = self.expire_conditions()
@@ -1379,6 +1725,10 @@ class GameServer:
         if model and model != self.model:
             # Полезно знать: основная модель кончилась, работаем на резервной.
             await self.system(f"Сцену написала резервная модель {model}.")
+        if type_changed:
+            await self.system(f"Тип сцены: {type_changed}.")
+        if place_changed:
+            await self.system(f"Локация: {place_changed}.")
         await self.send_scene(public, private, model)
         # Изменения сумок объявляются отдельно, а не только цифрами в карточке: код применил
         # чужое решение, и это должно быть видно, иначе бред заметят через час.

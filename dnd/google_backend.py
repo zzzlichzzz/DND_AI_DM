@@ -206,11 +206,15 @@ def local_scene(actions, rolls, state=None):
     return "\n".join(lines)
 
 
-async def generate_scene(state, actions, rolls, model_override=None, secret=()):
+async def generate_scene(state, actions, rolls, model_override=None, secret=(),
+                         roll_details=None):
     """Возвращает (разобранная сцена, текст ошибки, имя модели).
 
     Ровно одно из первых двух не None. Разбор делает parse_scene и он не бросает
     исключений: сломанная разметка не останавливает раунд.
+
+    roll_details — разложенные броски (кубик + модификатор характеристики) из сервера:
+    уходят в промпт, чтобы модель видела, ИЗ ЧЕГО сложился итог каждого действия.
     """
     settings = load_config()
     if model_override:
@@ -219,8 +223,9 @@ async def generate_scene(state, actions, rolls, model_override=None, secret=()):
     if not settings.api_key:
         return parse_scene(local_scene(actions, rolls, state), names), None, "локальный режим"
     text, _overflow = prompt_builder.build(state, actions, rolls,
-                                          budget=settings.context_budget_tokens,
-                                          max_turns=settings.history_turns, secret=secret)
+                                           budget=settings.context_budget_tokens,
+                                           max_turns=settings.history_turns, secret=secret,
+                                           roll_details=roll_details)
     try:
         raw, model = await asyncio.to_thread(request_text, settings, text)
         return parse_scene(raw, names), None, model

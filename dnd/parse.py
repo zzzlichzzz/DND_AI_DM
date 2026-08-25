@@ -59,6 +59,8 @@ KNOWLEDGE = "ЗНАНИЕ"
 CONDITION = "СОСТОЯНИЕ"
 ITEMS = "ПРЕДМЕТЫ"
 HP = "ХП"
+TYPE = "ТИП"
+PLACE = "МЕСТО"
 # Блоки, которые у модели БОЛЬШЕ НЕ ПРОСЯТ, но продолжают разбирать. Содержимое такого
 # блока молча отбрасывается, и это главное: сам маркер обязан остаться узнаваемым.
 # Если убрать слово из разбора совсем, «### ДЕЙСТВИЯ» превратится в неизвестный блок и
@@ -80,7 +82,7 @@ DROPPED = (OPTIONS, KNOWLEDGE)
 # Лишний запрет на букву сразу за словом нужен именно из-за ХП: слово короткое, и без
 # него «### ХПОСЛЕДСТВИЯ» разбиралось бы как блок ХП для персонажа «ОСЛЕДСТВИЯ».
 _MARKER = re.compile(
-    r"^(?P<fence>[\s#*_>]*)(?P<word>ВСЕМ|ТОЛЬКО|ДЕЙСТВИЯ|ЗНАНИЕ|СОСТОЯНИЕ|ПРЕДМЕТЫ|ХП|HP)"
+    r"^(?P<fence>[\s#*_>]*)(?P<word>ВСЕМ|ТОЛЬКО|ДЕЙСТВИЯ|ЗНАНИЕ|СОСТОЯНИЕ|ПРЕДМЕТЫ|ХП|HP|ТИП|МЕСТО)"
     r"(?![А-ЯЁA-Zа-яёa-z])"
     r"[ \t]*[:：\-—]?[ \t]*(?P<rest>.*?)[ \t]*[*_#]*[ \t]*$",
     re.IGNORECASE)
@@ -140,6 +142,13 @@ def _classify(line):
     # от модели правильную раскладку бессмысленно.
     if upper == "HP":
         upper = HP
+    if upper == TYPE:
+        # Аргумент — сырой слово типа («бой», «битва», «чушь»). Его признаёт и чистит
+        # state.correct_scene_type: здесь только доставка, канон живёт в состоянии.
+        return (TYPE, rest.strip(" \t:：-—*_#")[:40])
+    if upper == PLACE:
+        # Место сцены: «Город, точка». Канонизация — в state.clean_place; здесь доставка.
+        return (PLACE, rest.strip(" \t:：-—*_#")[:60])
     if upper in (PUBLIC, OPTIONS):
         if _PUNCT_ONLY.match(rest):
             return (upper, "")
@@ -419,7 +428,8 @@ def parse_event(text):
 def parse_scene(text, names):
     """Разбирает ответ модели. Никогда не бросает исключений.
 
-    Возвращает словарь: public, private {имя: текст}, conditions {имя: (текст, срок|None)},
+    Возвращает словарь: public, private {имя: текст}, scene_type (сырое слово типа или
+    None — маркер не ставился), conditions {имя: (текст, срок|None)},
     items {имя: [{add, item}]}, hp {имя: дельта}, dropped [слова отброшенных блоков],
     warnings [строки].
     Предупреждения предназначены хосту, игрокам их показывать не нужно.
@@ -427,9 +437,14 @@ def parse_scene(text, names):
     Полей options и knowledge здесь БОЛЬШЕ НЕТ: блоки у модели не запрашиваются, а их
     содержимое отбрасывается. Слова таких блоков попадают в dropped, чтобы хост видел,
     что модель ещё пишет по старому формату, и это не путалось с неизвестным блоком.
+
+    scene_type возвращается СЫРЫМ намеренно: признание слова (синонимы, опечатки) — это
+    нормализация данных состояния, она живёт в state.correct_scene_type. Несколько
+    маркеров в одном ответе — редкая глупость, побеждает последний.
     """
     warnings = []
-    empty = {"public": str(text or "").strip(), "private": {},
+    empty = {"public": str(text or "").strip(), "private": {}, "scene_type": None,
+             "place": None,
              "conditions": {}, "items": {}, "hp": {}, "dropped": [], "warnings": warnings}
     try:
         return _parse(str(text or ""), list(names or []), warnings)
@@ -458,11 +473,25 @@ def _parse(text, names, warnings):
 
     public_parts, private = [], {}
     dropped = []
+    type_words = []
+    place_words = []
     conditions = {}
     items = {}
     hp = {}
     for kind, argument, lines, source in chunks:
         body = "\n".join(lines).strip()
+        if kind == TYPE:
+            # Раньше общей проверки пустого тела: маркер ТИП обычно стоит ПОСЛЕДНЕЙ
+            # строкой и тела не имеет — без этой ветки он отбрасывался бы как пустой
+            # блок до того, как слово доедет до состояния. Случайная проза под маркером
+            # теряется сознательно: это мусор от модели, а не сцена.
+            if argument:
+                type_words.append(argument)
+            continue
+        if kind == PLACE:
+            if argument:
+                place_words.append(argument)
+            continue
         if not body:
             # Пустой блок. Обычно это просто «модель написала маркер и ничего под ним» —
             # молча пропускаем. Но если у блока есть адресат и он НИ ОДНОГО имени не
@@ -489,6 +518,12 @@ def _parse(text, names, warnings):
             # список вариантов в прозу, то есть сделал бы ровно то, от чего мы уходим.
             dropped.append(kind)
             warnings.append(f"блок «{kind}» больше не запрашивается, содержимое отброшено")
+            continue
+        if kind == TYPE:
+            # Несколько маркеров — редкая глупость, побеждает последний: это намерение
+            # «какой тип сцены в итоге».
+            if argument:
+                type_words.append(argument)
             continue
         if kind == PUBLIC:
             public_parts.append(body)
@@ -580,6 +615,8 @@ def _parse(text, names, warnings):
         warnings.append("в ответе нет ни одного маркера, весь текст стал общим")
     return {"public": "\n\n".join(public_parts).strip(),
             "private": private,
+            "scene_type": type_words[-1] if type_words else None,
+            "place": place_words[-1] if place_words else None,
             "conditions": conditions,
             "items": items,
             "hp": hp,

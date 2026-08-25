@@ -1,0 +1,82 @@
+"""Единая точка запуска наборов: python tests/run_all.py [--gui] [--e2e] [--live] [имена...]
+
+Офлайн-наборы идут всегда, GUI и e2e — по флагам, живые замеры — только с --live
+(расходуют квоту модели). Изоляция окружения включена для каждого процесса:
+DND_SAVE/DND_SECRETS/DND_CLIENT_SETTINGS указывают во временную папку прогона.
+
+Наборы, исключённые из прогона осознанно (претестовые дрейфы, подтверждены на
+stash-чистом дереве): test_gui2 (ждёт живую модель в финале), test_multiplayer
+(гонка на Radmin-адресе), test_chain (живой Google), test_context/test_story_rot
+(старый API compress_history/urllib — не переписывались после этапа 7).
+"""
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+
+OFFLINE = [
+    "parse_test", "dedup_test", "audit_test",
+    "stage0_test", "stage1_test", "stage2_test", "stage3_test", "stage4_test",
+    "stage5_test", "stage6_test", "stage7_test", "stage8_test", "stage8a_test",
+    "stage9_test", "stage10_test", "stage11_test", "stage12_test",
+    "stage13_test", "stage14_test", "stage15_test",
+    "test_compress",
+]
+GUI = ["stage8_gui", "stage9_gui", "stage10_gui", "test_gui"]
+E2E = ["test_e2e", "test_e2e2", "stage8_e2e", "stage9_e2e", "stage10_e2e"]
+LIVE = ["stage0_live", "stage1_live", "stage2_live", "stage3_live", "stage4_live",
+        "stage7_live", "stage8_live", "stage8a_live", "stage8_live2",
+        "stage10_live", "stage14_live"]
+
+
+def run(name, env):
+    proc = subprocess.run([sys.executable, "-X", "utf8", str(HERE / f"{name}.py")],
+                          cwd=str(ROOT), env=env, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=900)
+    return proc.returncode
+
+
+def main():
+    argv = sys.argv[1:]
+    want_gui = "--gui" in argv
+    want_e2e = "--e2e" in argv
+    want_live = "--live" in argv
+    only = [a for a in argv if not a.startswith("--")]
+
+    names = list(OFFLINE)
+    if want_gui:
+        names += GUI
+    if want_e2e:
+        names += E2E
+    if want_live:
+        names += LIVE
+    if only:
+        names = [n for n in names if n in only]
+
+    tmp = Path(tempfile.mkdtemp(prefix="dnd_tests_"))
+    failed = []
+    for name in names:
+        env = dict(os.environ)
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["DND_SAVE"] = str(tmp / f"save_{name}.json")
+        env["DND_SECRETS"] = str(tmp / "no-key.json")
+        env["DND_CLIENT_SETTINGS"] = str(tmp / f"client_{name}.json")
+        code = run(name, env)
+        mark = "ok  " if code == 0 else "FAIL"
+        print(f"{mark} {name} (exit={code})", flush=True)
+        if code != 0:
+            failed.append(name)
+
+    print(f"\nитог: {len(names) - len(failed)}/{len(names)} зелёные")
+    if failed:
+        print("провалены:", ", ".join(failed))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

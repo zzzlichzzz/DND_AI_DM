@@ -10,6 +10,10 @@ from tkinter import messagebox, scrolledtext
 SETTINGS_FILE = "client.json"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = "8765"
+# Версия протокола, которую понимает этот клиент. Сервер присылает свою в limits;
+# несовпадение не рвёт подключение, но честно предупреждат в журнале — разъехавшиеся
+# сборки были причиной «у друга всё видно, а у меня пусто».
+CLIENT_PROTO = 15
 # Столько же, сколько обрезает сервер, иначе клиент и сервер зовут игрока по-разному.
 NAME_LIMIT = 32
 HINT_OFFLINE = "Подключись, затем опиши персонажа: /desc, /traits, /skills"
@@ -154,6 +158,30 @@ def rounds_word(count):
     if count % 10 in (2, 3, 4) and count % 100 not in (12, 13, 14):
         return f"{count} раунда"
     return f"{count} раундов"
+
+
+def gear_line(player):
+    """«верёвка, зелье лечения ×2» — копия dnd/state.py:gear_line.
+
+    Копия по инварианту 2 (клиенту запрещено импортировать dnd). Мусор от сервера
+    окно не роняет: не-список даёт пустую строку.
+    """
+    raw = player.get("gear") if isinstance(player, dict) else None
+    if not isinstance(raw, list):
+        return ""
+    parts = []
+    for entry in raw:
+        if isinstance(entry, str):
+            entry = {"name": entry}
+        if not isinstance(entry, dict):
+            continue
+        name = " ".join(str(entry.get("name") or "").split())
+        if not name:
+            continue
+        uses = entry.get("uses")
+        parts.append(name + (f" ×{uses}" if isinstance(uses, int)
+                             and not isinstance(uses, bool) and uses > 0 else ""))
+    return ", ".join(parts)
 
 
 def conditions_text(player):
@@ -619,6 +647,11 @@ class DndClient:
         # иначе клиент разрешит больше, чем сервер примет, а хвост молча обрежется.
         self.limits = dict(DEFAULT_LIMITS)
         self.char_window = None
+        # Окно настроек одно, как и окно персонажа: повторный клик поднимает существующее.
+        # Кнопки сложности живут в нём; до открытия словарь пуст, и подсветка по состоянию
+        # просто ничего не делает.
+        self.settings_window = None
+        self.diff_buttons = {}
         self.inbox = queue.Queue()
         self.build()
         self.root.after(50, self.pump)
@@ -690,6 +723,9 @@ class DndClient:
         tk.Button(right, text="Начать раунд без остальных", command=lambda: self.send("/go"),
                   bg="#b86b32", fg="white", relief="flat", pady=6,
                   font=("Segoe UI", 8)).pack(fill="x", pady=(6, 0))
+        tk.Button(right, text="Настройки", command=self.open_settings,
+                  bg="#353d4d", fg="white", relief="flat", pady=6,
+                  font=("Segoe UI", 8)).pack(fill="x", pady=(6, 0))
         self.round_label = tk.Label(right, text="Раунд 1", fg="#d5a85b", bg="#20252f", font=("Segoe UI", 15, "bold"), anchor="w")
         self.round_label.pack(fill="x", pady=(18, 0))
         tk.Label(right, text="Игроки", fg="#f4f1ea", bg="#20252f", font=("Segoe UI", 13, "bold"), anchor="w").pack(fill="x", pady=(18, 8))
@@ -742,6 +778,67 @@ class DndClient:
         self.status.configure(text=reason)
         self.update_hint()
 
+    def open_settings(self):
+        """Окно настроек партии. Пока здесь только сложность, окно заводится с запасом:
+        следующие кандидаты — приватность сумки, темп пополнения торговцев.
+
+        Сложность одна на партию и меняется любым игроком (тот же уровень доверия, что
+        у /hp), поэтому окно открыто всегда, включая офлайн: команда просто не уйдёт,
+        а статус честно скажет про отсутствие подключения.
+        """
+        if self.settings_window is not None:
+            try:
+                self.settings_window.lift()
+                self.settings_window.focus_set()
+                return
+            except tk.TclError:
+                # Окно уже разрушено Tk, ссылка осталась висеть — заводим новое.
+                self.settings_window = None
+        win = tk.Toplevel(self.root)
+        win.title("Настройки")
+        win.configure(bg="#171a21")
+        win.transient(self.root)
+        win.protocol("WM_DELETE_WINDOW", self.close_settings)
+        tk.Label(win, text="Настройки партии", fg="#f4f1ea", bg="#171a21",
+                 font=("Segoe UI", 12, "bold")).pack(anchor="w", padx=16, pady=(14, 2))
+        tk.Label(win, text="Сложность — порог успеха d20 для всех проверок кода:",
+                 fg="#aeb6c5", bg="#171a21", justify="left", wraplength=300,
+                 font=("Segoe UI", 9)).pack(anchor="w", padx=16, pady=(4, 8))
+        self.diff_buttons = {}
+        for label, threshold in (("Низкая", "7+"), ("Средняя", "10+"), ("Высокая", "14+")):
+            key = label.lower()
+            button = tk.Button(
+                win, text=f"{label} — успех с {threshold}",
+                command=lambda k=key: self.send(f"/difficulty {k}"),
+                bg="#353d4d", fg="white", relief="flat", pady=6,
+                font=("Segoe UI", 9), anchor="w", padx=12)
+            button.pack(fill="x", padx=16, pady=3)
+            self.diff_buttons[key] = button
+        self.refresh_diff_buttons()
+        # Высота по содержимому, а не на глаз: на крупном шрифте фиксированные пиксели
+        # резали нижние кнопки (тот же урок, что и у окна персонажа).
+        win.update_idletasks()
+        win.geometry(f"340x{max(200, min(win.winfo_reqheight(), win.winfo_screenheight() - 120))}")
+        self.settings_window = win
+
+    def close_settings(self):
+        if self.settings_window is not None:
+            try:
+                self.settings_window.destroy()
+            except tk.TclError:
+                pass
+            self.settings_window = None
+
+    def refresh_diff_buttons(self):
+        """Подсветка активной сложности по присланным данным.
+
+        Неизвестное слово от сервера ничего не ломает: горит только точное совпадение.
+        """
+        diff = str((self.state or {}).get("difficulty") or "").lower().replace("ё", "е")
+        for key, button in (self.diff_buttons or {}).items():
+            active = key == diff
+            button.configure(bg="#4d7cfe" if active else "#353d4d")
+
     def open_character(self):
         """Открывает окно персонажа. Окно одно: повторный клик выводит существующее вперёд.
 
@@ -782,6 +879,14 @@ class DndClient:
         for key, value in numbers.items():
             if isinstance(value, int) and not isinstance(value, bool) and value > 0:
                 self.limits[key] = value
+        server_proto = message.get("proto")
+        if isinstance(server_proto, int) and server_proto != CLIENT_PROTO:
+            newer = server_proto > CLIENT_PROTO
+            self.add_log(
+                f"[внимание] Версия {'сервера' if newer else 'клиента'} новее твоей "
+                f"({server_proto} против {CLIENT_PROTO}): часть интерфейса может "
+                f"отображаться неправильно. Обнови "
+                f"{'DND-client.exe' if newer else 'DND-server.exe'} у обеих сторон.")
 
     def send_json(self, message):
         self.sock.sendall((json.dumps(message, ensure_ascii=False) + "\n").encode())
@@ -830,7 +935,16 @@ class DndClient:
                 elif kind == "__lost__":
                     self.disconnect(f"Соединение с сервером потеряно: {payload}")
                 else:
-                    self.handle(payload)
+                    try:
+                        self.handle(payload)
+                    except Exception as error:
+                        # Ошибка отрисовки одного сообщения не должна ни молча ломать
+                        # панель до следующего сообщения, ни убивать цикл after().
+                        # Живой сейв/сессия: «панель пустая, журнал не обновляется»
+                        # лечится видимым следом здесь и сейчас.
+                        import traceback
+                        traceback.print_exc()
+                        self.add_log(f"[ошибка интерфейса] {type(error).__name__}: {error}")
         except queue.Empty:
             pass
         finally:
@@ -895,12 +1009,17 @@ class DndClient:
             dying = condition_line(player)
             # Класс вписывается в шапку карточки: он определяет персонажа и должен
             # читаться раньше описаний. Пустой не печатается — панель игроков обязана
-            # выглядеть как до этапа 10, пока классом никто не занялся.
+            # выглядеть как до этапа 10, пока классом никто не занялся. КД приходит
+            # от сервера (10 + Ловкость) уже посчитанным.
             klass = str(player.get("class_name") or "").strip()
+            ac = player.get("ac")
+            ac_part = f" · КД {ac}" if isinstance(ac, int) and not isinstance(ac, bool) else ""
             title = f"{name}{mine} — {klass}" if klass else f"{name}{mine}"
             # Цифры здоровья краснеют вместе с состоянием: «0 / 10 HP» само по себе
-            # не говорит, что персонаж ещё жив и его можно спасти.
-            tk.Label(card, text=f"{title}   {hp} / {max_hp} HP", justify="left", anchor="w",
+            # не говорит, что персонаж ещё жив и его можно спасти. Максимум здесь
+            # эффективный (с Телосложением) — сервер присылает уже пересчитанным.
+            tk.Label(card, text=f"{title}   {hp} / {max_hp} HP{ac_part}",
+                     justify="left", anchor="w",
                      fg="#e0555f" if dying else "#f4f1ea", bg="#20252f",
                      font=("Segoe UI", 10, "bold")).pack(fill="x")
             if dying:
@@ -918,6 +1037,42 @@ class DndClient:
                 tk.Label(card, text=f"состояние: {effects}", justify="left", anchor="w",
                          wraplength=200, fg="#d98f6a", bg="#20252f",
                          font=("Segoe UI", 8)).pack(fill="x")
+            # Золото показываем только когда оно есть: ноль у всех — это норма до
+            # появления торговцев, а не информация.
+            gold = player.get("gold")
+            if isinstance(gold, int) and not isinstance(gold, bool) and gold > 0:
+                tk.Label(card, text=f"золото: {gold}", justify="left", anchor="w",
+                         fg="#d5a85b", bg="#20252f",
+                         font=("Segoe UI", 8)).pack(fill="x")
+            # Снаряжение с поведением на сервере: каждый предмет — КНОПКА. Клик шлёт
+            # /use, сервер применяет эффект и рассылает новое состояние, израсходованное
+            # исчезает само. За раунд сервер принимает один предмет: после использования
+            # все кнопки гаснут до следующего хода (сервер присылает gear_used).
+            gear_items = []
+            raw_gear = player.get("gear") if isinstance(player, dict) else None
+            for entry in raw_gear if isinstance(raw_gear, list) else []:
+                if isinstance(entry, str):
+                    entry = {"name": entry}
+                if isinstance(entry, dict) and str(entry.get("name") or "").strip():
+                    uses = entry.get("uses")
+                    counted = (f" ×{uses}" if isinstance(uses, int)
+                               and not isinstance(uses, bool) and uses > 0 else "")
+                    gear_items.append((str(entry["name"]).strip(), counted))
+            used_this_round = str(self.state.get("gear_used") or "") \
+                if isinstance(self.state, dict) else ""
+            if gear_items:
+                row = tk.Frame(card, bg="#20252f")
+                row.pack(fill="x")
+                tk.Label(row, text="снаряжение:", fg="#aeb6c5", bg="#20252f",
+                         font=("Segoe UI", 8)).pack(side="left")
+                for gname, counted in gear_items:
+                    tk.Button(row, text=f"{gname}{counted}",
+                              command=lambda n=gname: self.send(f"/use {n}"),
+                              state="disabled" if used_this_round else "normal",
+                              bg="#2d3440" if not used_this_round else "#1c2129",
+                              fg="#7fd6a2" if not used_this_round else "#6b7280",
+                              relief="flat", padx=6, pady=1,
+                              font=("Segoe UI", 8)).pack(side="left", padx=(4, 0))
             for field, label in SHEET_ORDER:
                 value = (inventory_line(player.get(field)) if field == "inventory"
                          else str(player.get(field) or "").strip())
@@ -946,7 +1101,15 @@ class DndClient:
             if not isinstance(state, dict):
                 return
             self.state = state
-            self.round_label.configure(text=f"Раунд {state.get('round', 1)}")
+            # Бейдж типа события рядом с номером раунда: бой/торговля меняют тон сцены,
+            # и игрок должен видеть, почему сменилась подача. «Покой» не печатается —
+            # это фон, а не режим.
+            scene = str(state.get("scene_type") or "покой")
+            badge = f"Раунд {state.get('round', 1)}" + (f" · {scene}" if scene != "покой" else "")
+            self.round_label.configure(text=badge)
+            # Подсветка активной сложности в окне настроек: сервер прислал слово — красим
+            # его кнопку. Окно может быть закрыто — метод просто не найдёт кнопок.
+            self.refresh_diff_buttons()
             self.set_story(str(state.get("story", "")), str(state.get("private") or ""))
             self.render_players(state.get("players"))
             self.render_knowledge(state.get("knowledge"))
@@ -962,7 +1125,18 @@ class DndClient:
         elif kind == "rolls":
             rolls = message.get("rolls")
             rolls = rolls if isinstance(rolls, dict) else {}
-            self.add_log("Броски: " + ", ".join(f"{n}={v}" for n, v in rolls.items()))
+            details = message.get("details")
+            parts = []
+            for name, value in rolls.items():
+                detail = (details or {}).get(name) if isinstance(details, dict) else None
+                if isinstance(detail, dict) and detail.get("code"):
+                    mod = detail.get("mod", 0)
+                    sign = "+" if mod >= 0 else "-"
+                    parts.append(f"{name} d20={detail.get('roll')}"
+                                 f"{sign}{abs(mod)} ({detail['code']})={value}")
+                else:
+                    parts.append(f"{name}={value}")
+            self.add_log("Броски: " + ", ".join(parts))
         elif kind == "items":
             # Сервер присылает и готовую строку, и структуру (кто, что, прибыль или убыль).
             # Строку показываем, структурой красим: прибыль зелёным, убыль оранжевым.
