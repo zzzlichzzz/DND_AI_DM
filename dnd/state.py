@@ -9,33 +9,63 @@ except ImportError:
     import rules
 
 REQUIRED = {"round": 1, "story": "Приключение начинается.", "players": {}, "history": [],
-            "events": [], "premise": "", "private": {}, "options": [], "knowledge": [],
+            "events": [], "premise": "", "private": {}, "knowledge": [],
             "mechanics": []}
 # description, traits и skills задаёт игрок, mood тоже: рассказчику запрещено решать,
-# что персонаж чувствует. conditions пишет и рассказчик (навязанный эффект), и игрок,
-# чтобы снять залипшее. inventory наполняет хост (/give) и опустошает игрок (/drop):
-# положить себе предмет — заявление о мире, выбросить свой — заявление о себе.
+# что персонаж чувствует. conditions пишут оба, но по-разному: рассказчик навешивает
+# ВРЕМЕННЫЙ эффект со сроком в раундах, а игрок ставит свой бессрочный и снимает всё.
+# inventory наполняет хост (/give) и опустошает игрок (/drop): положить себе предмет —
+# заявление о мире, выбросить свой — заявление о себе.
 #
-# death_successes, death_failures, stable, dead — машина «при смерти» из 5e (этап 9).
-# Счётчики хранятся в состоянии, а не выводятся из истории: спасброски идут раундами,
+# death_successes, death_failures, dead — машина «при смерти» из 5e (этап 9). Счётчики
+# хранятся в состоянии, а не выводятся из истории: спасброски идут раундами,
 # и восстанавливать их из прозы прошлых сцен было бы гаданием.
+#
+# Признака «стабилизирован» здесь БОЛЬШЕ НЕТ. Он был тупиком: три успешных спасброска
+# останавливали броски, но оставляли персонажа на нуле ХП без сознания, и поднять его
+# было нечем, кроме /hp от хоста. На живой партии оба игрока так и легли до конца сессии,
+# а раунды 21-24 ушли в пустые сцены, потому что заявлять действия было некому. Теперь
+# стабилизация — это подъём на 1 ХП, и состояния «жив, но не играет» не существует.
 #
 # ВНИМАНИЕ: dict(PLAYER_DEFAULTS) больше не годится для нового игрока — список inventory
 # оказался бы общим для всех. Заводить игрока только через new_player().
-PLAYER_DEFAULTS = {"description": "", "traits": "", "skills": "", "conditions": "", "mood": "",
+PLAYER_DEFAULTS = {"description": "", "traits": "", "skills": "", "conditions": [], "mood": "",
+                   "class_name": "",
+                   "main_stats": [], "stats": {}, "stat_offer": [],
                    "inventory": [], "hp": 10, "max_hp": 10,
-                   "death_successes": 0, "death_failures": 0, "stable": False, "dead": False}
+                   "death_successes": 0, "death_failures": 0, "dead": False}
+
+
+def _copy_default(value):
+    """Копия значения по умолчанию нужной глубины.
+
+    Список и словарь обязаны копиться: иначе все игроки получили бы ОДИН объект, и
+    первая же запись в характеристики одного персонажа изменила бы всех. Это тот же
+    урок, что с inventory до new_player(), только про словари.
+    """
+    if isinstance(value, list):
+        return list(value)
+    if isinstance(value, dict):
+        return dict(value)
+    return value
 
 
 def new_player():
     """Свежая карточка. Отдельная функция, а не dict(PLAYER_DEFAULTS): shallow-копия
-    отдала бы всем игрокам ОДИН список предметов, и находка одного пополняла бы сумки всех."""
-    return {key: list(value) if isinstance(value, list) else value
-            for key, value in PLAYER_DEFAULTS.items()}
+    отдала бы всем игрокам ОДИН список предметов, а после этапа 10 — и один словарь
+    характеристик."""
+    return {key: _copy_default(value) for key, value in PLAYER_DEFAULTS.items()}
 # Предел на каждое текстовое поле карточки. Всё это уходит в промпт каждый раунд,
 # поэтому длину ограничиваем в состоянии, а не надеемся на совесть игрока.
-PLAYER_TEXT_LIMITS = {"description": 300, "traits": 150, "skills": 200,
-                      "conditions": 150, "mood": 120}
+#
+# Пределы этапа 10 сильно ниже прежних (описание 300→120 и так далее): карточка каждого
+# игрока уходит в промпт КАЖДОГО раунда, подробности рассказываются в игре, а не в
+# карточке. class_name добавлен как обычное текстовое поле — класс у нас словесный.
+#
+# conditions здесь БОЛЬШЕ НЕТ: это больше не строка, а список эффектов со сроками,
+# и его предел живёт отдельно (CONDITION_CHARS, CONDITIONS_LIMIT).
+PLAYER_TEXT_LIMITS = {"description": 120, "traits": 60, "skills": 100,
+                      "mood": 60, "class_name": 24}
 # Дословную историю на диске держим щедро: сколько из неё уйдёт в промпт,
 # решает бюджет токенов, а не этот предел.
 HISTORY_LIMIT = 200
@@ -43,18 +73,21 @@ HISTORY_LIMIT = 200
 
 def default_state():
     return {"round": 1, "story": "Приключение начинается.", "players": {}, "history": [],
-            "events": [], "premise": "", "private": {}, "options": [], "knowledge": [],
+            "events": [], "premise": "", "private": {}, "knowledge": [],
             "mechanics": []}
 
 
-# Варианты действий приходят от модели, поэтому длину и количество ограничиваем здесь,
-# а не надеемся, что она послушалась инструкции.
-OPTIONS_LIMIT = 6
-OPTION_CHARS = 120
-# Закреплённые факты. Уходят в промпт КАЖДЫЙ раунд и никогда не сжимаются, поэтому предел
-# жёсткий: 20 записей по 200 символов — это ~1700 токенов, около десятой доли бюджета.
-KNOWLEDGE_LIMIT = 20
-FACT_CHARS = 200
+# Журнал знаний. С этого этапа это ПАМЯТКА ИГРОКА, а не опора рассказчика: в промпт
+# записи больше не уходят (см. prompt.py), поэтому предел уже не про токены, а про то,
+# сколько человек способен прочитать в панели. Поднят с двадцати, потому что источник
+# сменился: раньше записи отбирала модель под маркером ЗНАНИЕ, а теперь в журнал ложится
+# каждый личный блок сцены, то есть запись-две за раунд.
+KNOWLEDGE_LIMIT = 40
+# Длина записи. Выросла с 200: раньше это была строка, которую писала модель под маркером
+# ЗНАНИЕ, а теперь — личный блок сцены целиком, то есть один-три предложения прозы.
+# Обрезка посередине фразы в журнале выглядит как потеря, а токены за него больше
+# не платятся: в промпт журнал не идёт.
+FACT_CHARS = 300
 # Временная шкала событий — замена прозаического конспекта (этап 7). Штучный предел здесь
 # страховочный: настоящий ограничитель — общий бюджет шкалы в символах, он живёт в настройках
 # (digest_max_chars) и применяется в trim_events, потому что state.py настроек не видит.
@@ -75,25 +108,146 @@ EVENT_ASK_CHARS = 400
 # втрое меньше: названия предметов короткие.
 INVENTORY_LIMIT = 20
 ITEM_CHARS = 40
+# Навязанные эффекты (ранен, отравлен, напуган). С этого этапа — список записей
+# {"text": ..., "rounds": N | None}, а не одна строка. Причина в живой партии: модель
+# вписала обоим персонажам «Ранен (стабилизирован)» и это осталось до конца сессии, потому
+# что снять эффект было некому — она про него забывала, а игрок не знал, что это правится
+# командой /cond. Теперь срок ставится при навешивании, а снимает эффект код.
+CONDITIONS_LIMIT = 4
+CONDITION_CHARS = 60
+# Сколько раундов живёт эффект, если модель срока не назвала. Один: короткая память лучше
+# вечной, а если эффект важен, модель навесит его снова в следующей же сцене.
+CONDITION_DEFAULT_ROUNDS = 1
+# Дольше этого эффект от рассказчика не держится. «Отравлен на 50 раундов» — не решение
+# мастера, а промах: полсотни раундов это вся сессия, и переживать её должны последствия
+# в прозе, а не строка в карточке. Игрок своим /cond ставит бессрочный эффект — ему можно,
+# он сам его и снимет.
+CONDITION_ROUNDS_MAX = 10
 
 
-def clean_options(options):
-    if not isinstance(options, list):
+def clean_conditions(value):
+    """Эффекты списком записей {"text": str, "rounds": int | None}.
+
+    rounds=None означает «бессрочно»: так ставит эффект сам игрок командой /cond.
+    Число означает, сколько ещё раундов эффект держится; ноль до списка не доходит.
+
+    Строка на входе принимается и превращается в один бессрочный эффект. Это миграция
+    старых сейвов, где conditions было полем-строкой, и она обязана быть здесь, а не
+    в normalize: тогда любой путь в поле (сейв, рассказчик, команда) чинит формат.
+    """
+    if isinstance(value, str):
+        text = " ".join(value.split())[:CONDITION_CHARS]
+        return [{"text": text, "rounds": None}] if text else []
+    if not isinstance(value, list):
         return []
-    return [text.strip()[:OPTION_CHARS] for text in options[:OPTIONS_LIMIT]
-            if isinstance(text, str) and text.strip()]
+    clean = []
+    for entry in value:
+        if isinstance(entry, str):
+            entry = {"text": entry, "rounds": None}
+        if not isinstance(entry, dict):
+            continue
+        text = entry.get("text")
+        if not isinstance(text, str) or not text.strip():
+            continue
+        rounds = entry.get("rounds")
+        if isinstance(rounds, bool) or not isinstance(rounds, int) or rounds < 1:
+            # Мусор и «ноль раундов» превращаются в бессрочное, а не в исчезновение:
+            # эффект уже описан в сцене словами, и терять его молча хуже, чем передержать.
+            rounds = None
+        else:
+            rounds = min(rounds, CONDITION_ROUNDS_MAX)
+        text = " ".join(text.split())[:CONDITION_CHARS]
+        # Повтор того же эффекта не копится, а обновляет срок: модель охотно навешивает
+        # «ранен» каждый раунд, и без этого четыре слота забились бы одним словом.
+        same = next((item for item in clean if item["text"].casefold() == text.casefold()), None)
+        if same is None:
+            clean.append({"text": text, "rounds": rounds})
+        elif same["rounds"] is not None:
+            same["rounds"] = None if rounds is None else max(same["rounds"], rounds)
+    return clean[:CONDITIONS_LIMIT]
+
+
+def add_condition(player, text, rounds=CONDITION_DEFAULT_ROUNDS):
+    """Навешивает эффект. Возвращает новый список эффектов.
+
+    Единственный путь в поле conditions, как apply_hp для здоровья: и рассказчик, и /cond
+    идут сюда, иначе срок пришлось бы выставлять в двух местах и одно бы забылось.
+    """
+    if not isinstance(player, dict):
+        return []
+    current = clean_conditions(player.get("conditions"))
+    player["conditions"] = clean_conditions(current + [{"text": text, "rounds": rounds}])
+    return player["conditions"]
+
+
+def tick_conditions(player):
+    """Уменьшает сроки на один раунд и возвращает список истёкших эффектов.
+
+    Вызывается сервером один раз за раунд. Снимает эффекты КОД, а не модель: это второе
+    решение, вытекающее из того же бага. Просить модель помнить, что она навесила три
+    раунда назад, — та же болезнь, что просить её не пересказывать закреплённые факты:
+    она пересказывает и забывает, а игрок остаётся с залипшей строкой в карточке.
+    """
+    if not isinstance(player, dict):
+        return []
+    expired, kept = [], []
+    for entry in clean_conditions(player.get("conditions")):
+        if entry["rounds"] is None:
+            kept.append(entry)
+            continue
+        entry["rounds"] -= 1
+        if entry["rounds"] > 0:
+            kept.append(entry)
+        else:
+            expired.append(entry["text"])
+    player["conditions"] = kept
+    return expired
+
+
+def rounds_word(count):
+    """«1 раунд», «2 раунда», «5 раундов» — склонение для сообщений игрокам.
+
+    Живёт здесь, а не в server.py, потому что тем же склонением подписывается срок
+    в карточке (conditions_line), и два разных написания одного числа читались бы
+    как разные механики.
+    """
+    count = abs(int(count))
+    if count % 10 == 1 and count % 100 != 11:
+        return f"{count} раунд"
+    if count % 10 in (2, 3, 4) and count % 100 not in (12, 13, 14):
+        return f"{count} раунда"
+    return f"{count} раундов"
+
+
+def conditions_line(player):
+    """«отравлен (2 раунда), хромает» — для промпта, карточки и /sheet.
+
+    Срок печатается ДЛЯ МОДЕЛИ намеренно: иначе она не понимает, почему эффект вдруг
+    исчезнет, и продолжает описывать хромоту после того, как код её снял.
+    """
+    parts = []
+    for entry in clean_conditions((player or {}).get("conditions")):
+        rounds = entry["rounds"]
+        parts.append(entry["text"] if rounds is None
+                     else f"{entry['text']} ({rounds_word(rounds)})")
+    return ", ".join(parts)
 
 
 def clean_knowledge(entries):
-    """Проверяет и приводит факты к схеме {text, knows}. Лимит НЕ применяет.
+    """Проверяет и приводит записи журнала к схеме {text, knows, round}. Лимит НЕ применяет.
 
-    knows — список имён игроков, которым факт известен. Пустой список означает «известно
-    всем». Третьего состояния нет намеренно: факт, которого не знает никто, незачем
-    закреплять отдельно от текста сцены.
+    knows — список имён игроков, которым запись известна. Пустой список означает «известно
+    всем». Третьего состояния нет намеренно: то, чего не знает никто, незачем держать
+    отдельно от текста сцены.
+
+    round — номер раунда, в котором запись появилась. Нужен только людям: журнал стал
+    памяткой игрока, и «Раунд 7: под латами скелет» читается как хроника, а плоский
+    список без времени — как свалка. Ноль означает «неизвестно когда» (запись из старого
+    сейва или от команды /know до этого этапа).
 
     Обрезка по KNOWLEDGE_LIMIT живёт в normalize и merge_knowledge. Если резать здесь,
-    лишние факты отсекались бы ещё до слияния, и счётчик вытеснения всегда был бы нулём —
-    хост не узнал бы, что закреплённое навсегда молча теряется.
+    лишние записи отсекались бы ещё до слияния, и счётчик вытеснения всегда был бы нулём —
+    хост не узнал бы, что журнал молча теряет начало.
     """
     if not isinstance(entries, list):
         return []
@@ -108,14 +262,15 @@ def clean_knowledge(entries):
         knows = [name for name in knows if isinstance(name, str) and name.strip()] \
             if isinstance(knows, list) else []
         clean.append({"text": " ".join(text.split())[:FACT_CHARS],
-                      "knows": sorted(set(knows))})
+                      "knows": sorted(set(knows)),
+                      "round": _round_number(entry.get("round"))})
     return clean
 
 
-# Слова короче этого в сравнении фактов не участвуют: предлоги и союзы совпадают всегда.
+# Слова короче этого в сравнении записей не участвуют: предлоги и союзы совпадают всегда.
 FACT_WORD_MIN = 4
 # Сравниваем усечённые основы, а не слова целиком. Русские падежи иначе ломают сравнение:
-# «амулет» и «амулета», «проклят» и «проклятие» — это одно и то же для смысла факта.
+# «амулет» и «амулета», «проклят» и «проклятие» — это одно и то же для смысла записи.
 FACT_STEM = 5
 # Меньше двух значимых основ — сравниваем только точно: по одной основе «амуле»
 # склеилось бы несвязанное.
@@ -124,25 +279,25 @@ FACT_WORDS_FOR_FUZZY = 2
 
 def _fact_stems(text):
     # Ё и Е — одна буква, см. _yo: иначе «зелёное зелье» и «зеленое зелье» заняли бы
-    # два слота из двадцати.
+    # два слота журнала.
     cleaned = "".join(char if char.isalnum() or char.isspace() else " " for char in _yo(text))
     return {word[:FACT_STEM] for word in cleaned.split() if len(word) >= FACT_WORD_MIN}
 
 
 def _same_fact(first, second):
-    """Один ли это факт, сказанный разными словами.
+    """Одна ли это запись, сказанная разными словами.
 
-    Замерено на живой модели: она переписывает уже закреплённый факт другими словами
-    каждый раунд, несмотря на прямой запрет в промпте. Точного сравнения текстов не хватает,
-    иначе двадцать слотов забьются пересказами одного и того же.
+    Замерено на живой модели: она переписывает то же самое другими словами каждый раунд,
+    несмотря на прямой запрет в промпте. Точного сравнения текстов не хватает, иначе
+    журнал забьётся пересказами одного и того же.
 
     Правило — вложенность основ. «Проклятие амулета» вложено в «Аня подслушала, что амулет
-    проклят», значит это один факт.
+    проклят», значит это одна запись.
 
     Правило намеренно СТРОГОЕ, а не пороговое. Ошибки несимметричны: склеить два разных
-    факта значит потерять закреплённый навсегда, причём молча. Не склеить пересказ значит
-    занять лишний слот из двадцати — это видно в /context и снимается через /forget.
-    Поэтому пересказы с новыми подробностями останутся отдельными записями, и это осознанно.
+    факта значит потерять один молча. Не склеить пересказ значит занять лишний слот —
+    это видно в самом журнале и снимается через /forget. Поэтому пересказы с новыми
+    подробностями останутся отдельными записями, и это осознанно.
     """
     if first.casefold() == second.casefold():
         return True
@@ -153,38 +308,55 @@ def _same_fact(first, second):
 
 
 def merge_knowledge(existing, additions):
-    """Добавляет факты, склеивая повторы.
+    """Добавляет записи в журнал, склеивая повторы.
 
-    Модель охотно повторяет один и тот же факт каждый раунд, поэтому дубликаты не копятся:
-    у уже известного факта только расширяется список знающих. При склейке остаётся более
-    подробная формулировка — она информативнее для мастера.
+    Модель охотно пересказывает то же самое каждый раунд, поэтому дубликаты не копятся:
+    у уже известной записи остаётся более подробная формулировка, но номер раунда
+    сохраняется ПЕРВЫЙ — журнал отвечает на вопрос «когда я это узнал», а не «когда мне
+    это повторили».
+
+    Склейка идёт ТОЛЬКО В ПРЕДЕЛАХ ОДНОГО АДРЕСАТА, и это не мелочь, а защита тайны.
+    Раньше склейка объединяла списки знающих, и на живой заглушке два личных блока разных
+    игроков — «личный блок для Аня» и «личный блок для Борис» — оказались похожи по
+    основам, склеились, и запись Ани стала видна Борису. Теперь источник журнала —
+    личные блоки, у каждого ровно один адресат, объединять списки незачем, а цена
+    ошибки — выданная чужая тайна.
+
+    Исключение одно: общая запись (пустой список знающих) поглощает личную с тем же
+    смыслом. Это безопасно по направлению — то, что известно всем, известно и ему.
 
     Возвращает (новый список, сколько вытеснено по лимиту).
     """
     result = clean_knowledge(existing)
     for entry in clean_knowledge(additions):
-        known = next((item for item in result if _same_fact(item["text"], entry["text"])), None)
+        known = next((item for item in result
+                      if (not item["knows"] or item["knows"] == entry["knows"]
+                          or not entry["knows"])
+                      and _same_fact(item["text"], entry["text"])), None)
         if known is None:
             result.append(entry)
             continue
         if len(entry["text"]) > len(known["text"]):
             known["text"] = entry["text"]
-        if entry["knows"] and known["knows"]:
-            known["knows"] = sorted(set(known["knows"]) | set(entry["knows"]))
-        else:
-            # Пустой список — «известно всем», он поглощает любой частный список.
+        if not known["round"]:
+            # Раунд остаётся ПЕРВЫЙ, но нулевой раундом не считается: так запись из
+            # старого сейва получает время от первого же пересказа, а не остаётся без него.
+            known["round"] = entry["round"]
+        if not entry["knows"]:
+            # Пустой список — «известно всем», он поглощает частный.
             known["knows"] = []
     dropped = max(0, len(result) - KNOWLEDGE_LIMIT)
     return result[-KNOWLEDGE_LIMIT:], dropped
 
 
 def knowledge_for(knowledge, name):
-    """Факты, которые вправе видеть этот игрок, с признаком тайности.
+    """Записи журнала, которые вправе видеть этот игрок, с признаком тайности.
 
     Признак нужен клиенту: игрок должен понимать, что именно он знает в одиночку, иначе
     смысла в приватности нет — он проговорится, просто не догадавшись, что это тайна.
+    Номер раунда идёт туда же: без него журнал читается как свалка, а не как хроника.
     """
-    return [{"text": entry["text"], "secret": bool(entry["knows"])}
+    return [{"text": entry["text"], "secret": bool(entry["knows"]), "round": entry["round"]}
             for entry in clean_knowledge(knowledge)
             if not entry["knows"] or name in entry["knows"]]
 
@@ -348,6 +520,206 @@ ITEM_DUPLICATE = "duplicate"
 ITEM_SAME_MAX = 4
 
 
+# Характеристики (этап 10). Причины отказа — по тому же правилу, что у предметов
+# и здоровья: коды здесь, формулировки для людей в server.py.
+STATS_LOCKED = "stats_locked"      # раскладка уже сохранена, повторное /stats нельзя
+STATS_NO_OFFER = "stats_no_offer"  # сервер не кидал набор или он уже потрачен
+STATS_BAD_SET = "stats_bad_set"    # раскладка не перестановка выданного набора
+STATS_NOT_SAVED = "stats_not_saved"  # точечная правка хоста до сохранения набора
+STATS_BAD_CODE = "stat_bad_code"   # неизвестный код характеристики
+STATS_BAD_VALUE = "stat_bad_value"  # значение не число или вне разумных пределов
+
+
+def clean_stats(value):
+    """Шесть сохранённых характеристик. Всё-или-ничего: мусор даёт пустой словарь.
+
+    Почему НЕ «мусор заменяем десятками»: непустой stats означает ЗАПЕРТЫЙ набор,
+    и починенные десятки выглядели бы как честно сохранённые — противоречие стало бы
+    неотличимо от нормы, а игрок навсегда лишился бы права раскладывать. Пустой словарь
+    видно сразу: окно предложит бросок заново. Это тот же принцип, что и во всём
+    проекте: код не сочиняет числа, которые никто не бросал.
+
+    bool отвергается явно: True проходит isinstance(int), а это мусор из чужого JSON.
+    Порядок ключей канонический, чтобы сейв не прыгал при пересохранении.
+    """
+    if not isinstance(value, dict) or set(value) != set(rules.STAT_CODES):
+        return {}
+    for code in rules.STAT_CODES:
+        item = value[code]
+        if isinstance(item, bool) or not isinstance(item, int):
+            return {}
+        if not rules.STAT_MIN <= item <= rules.STAT_MAX:
+            return {}
+    return {code: value[code] for code in rules.STAT_CODES}
+
+
+def clean_offer(value):
+    """Предложенный на раскладку набор: ровно шесть чисел в границах или ничего."""
+    if not isinstance(value, list) or len(value) != rules.STAT_SETS:
+        return []
+    for item in value:
+        if isinstance(item, bool) or not isinstance(item, int):
+            return []
+        if not rules.STAT_MIN <= item <= rules.STAT_MAX:
+            return []
+    return sorted(value, reverse=True)
+
+
+def _stat_code(raw):
+    """Опознаёт характеристику в написании игрока: код, полное название, любой регистр.
+
+    Сейв правят руками, а команды набирают люди: «хар», «Харизма» и «ХАР» — одно
+    и то же. Ё и Е сведены, как в сравнении предметов.
+    """
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip().casefold().replace("ё", "е")
+    for code in rules.STAT_CODES:
+        if text == code.casefold():
+            return code
+    for code, title in rules.STAT_TITLES.items():
+        if text == title.casefold().replace("ё", "е"):
+            return code
+    return None
+
+
+def clean_main_stats(value):
+    """Основные характеристики класса: ноль-две, без повторов, только известные коды.
+
+    Неизвестные названия выбрасываются молча, а не роняют сервер: битый сейв не должен
+    стоить игроку карточки. Лишние сверх двух срезаются — порядок в списке значим.
+    """
+    if not isinstance(value, list):
+        return []
+    seen = []
+    for raw in value:
+        code = _stat_code(raw)
+        if code is not None and code not in seen:
+            seen.append(code)
+    return seen[:rules.MAIN_STATS_MAX]
+
+
+def offer_stats(player, rng=None):
+    """Кидает набор на раскладку и кладёт его в карточку.
+
+    Кубик здесь, а не в окне: клиенту нельзя доверять генерацию, которую потом
+    проверяет сервер, иначе проверка живёт в одном месте на словах. Набор хранится
+    в состоянии, поэтому переживает перезапуск сервера и переустановку Windows.
+    """
+    player["stat_offer"] = clean_offer(list(rules.roll_stats(rng)))
+    return player["stat_offer"]
+
+
+def apply_stats(player, layout):
+    """ЕДИНСТВЕННЫЙ путь записи шести характеристик. Возвращает результат с кодом причины.
+
+    Раскладка обязана быть перестановкой выданного набора: ни потерь, ни дублей, ни чисел
+    из воздуха. Это не античит против жадности — сервер кидает кубик именно затем, чтобы
+    бросок что-то значил; проверка страхует от бага клиента, который разложит не то,
+    и от ручной правки команды в чате.
+
+    После сохранения stat_offer стирается: оставшийся лежать набор звал бы к перебросу
+    уже запертого. Повторное /stats даёт STATS_LOCKED — числа переставлять перед каждой
+    проверкой нельзя, иначе характеристики теряют смысл.
+    """
+    if not isinstance(player, dict):
+        return {"ok": False, "reason": STATS_NO_OFFER, "stats": {}}
+    stats = clean_stats(player.get("stats"))
+    if stats:
+        return {"ok": False, "reason": STATS_LOCKED, "stats": stats}
+    offer = clean_offer(player.get("stat_offer"))
+    if not offer:
+        return {"ok": False, "reason": STATS_NO_OFFER, "stats": {}}
+    if not isinstance(layout, dict) or set(layout) != set(rules.STAT_CODES):
+        return {"ok": False, "reason": STATS_BAD_SET, "stats": {}}
+    values = []
+    for code in rules.STAT_CODES:
+        item = layout.get(code)
+        if isinstance(item, bool) or not isinstance(item, int):
+            return {"ok": False, "reason": STATS_BAD_SET, "stats": {}}
+        values.append(item)
+    # Мультисет-сравнение через сортировку ОБОИХ наборов: clean_offer хранит набор
+    # убыванием для окна, раскладка приходит в любом порядке. Наборы короткие,
+    # читаемость важнее скорости.
+    if sorted(values) != sorted(offer):
+        return {"ok": False, "reason": STATS_BAD_SET, "stats": {},
+                "offer": sorted(offer, reverse=True), "got": sorted(values)}
+    result = {}
+    for code, value in zip(rules.STAT_CODES, values):
+        result[code] = value
+    player["stats"] = result
+    player["stat_offer"] = []
+    return {"ok": True, "reason": "", "stats": dict(result)}
+
+
+def set_stat(player, code, value):
+    """Точечная правка одной характеристики хостом. Работает ТОЛЬКО по сохранённому набору.
+
+    До сохранения править нечего и вредно: одна изменённая характеристика сделала бы
+    словарь частичным, а clean_stats отбрасывает частичное целиком — хост бы молча
+    потерял весь набор при следующей загрузке сейва. Поэтому сначала игрок сохраняет
+    (или хост сам раскладывает через apply_stats), потом правит здесь.
+
+    Значение за пределами 1..20 отвергается, а не зажимается: молчаливая правка ввода
+    хуже отказа, хост перешлёт число сам.
+    """
+    real = _stat_code(code)
+    if real is None:
+        return {"ok": False, "reason": STATS_BAD_CODE, "code": code}
+    if isinstance(value, bool) or not isinstance(value, int) \
+            or not rules.STAT_MIN <= value <= rules.STAT_MAX:
+        return {"ok": False, "reason": STATS_BAD_VALUE, "code": real, "value": value}
+    if not isinstance(player, dict) or not clean_stats(player.get("stats")):
+        return {"ok": False, "reason": STATS_NOT_SAVED, "code": real, "value": value}
+    player["stats"][real] = value
+    return {"ok": True, "reason": "", "code": real, "value": value}
+
+
+def apply_main_stats(player, codes, trusted=False):
+    """Основные характеристики класса. Запираются вместе со stats.
+
+    Текст класса можно переписывать сколько угодно — слова ничего не решают. Основная
+    характеристика решает: от неё идёт бонус мастерства к проверкам, и переставлять её
+    перед каждой проверкой — та же болезнь, из-за которой заперты сами числа.
+
+    trusted=True — путь хоста (/setmain): запертый набор им обходится, ровно как /hp
+    обходит машину смерти. Механика не должна оказываться сильнее людей за столом.
+    Проверка кодов при этом остаётся: право человека сильнее замка, но не сильнее схемы.
+
+    Больше двух кодов — отказ, а не тихий срез: окно физически не позволяет третий,
+    значит сюда он попадает только ручной командой, и об опечатке надо сказать.
+    """
+    if not isinstance(player, dict):
+        return {"ok": False, "reason": STATS_BAD_CODE, "main_stats": []}
+    if not trusted and clean_stats(player.get("stats")):
+        return {"ok": False, "reason": STATS_LOCKED,
+                "main_stats": list(player.get("main_stats") or [])}
+    unique = []
+    for raw in codes if isinstance(codes, list) else []:
+        code = _stat_code(raw)
+        if code is None:
+            return {"ok": False, "reason": STATS_BAD_CODE, "main_stats": []}
+        if code not in unique:
+            unique.append(code)
+    if not unique or len(unique) > rules.MAIN_STATS_MAX:
+        return {"ok": False, "reason": STATS_BAD_CODE, "main_stats": []}
+    player["main_stats"] = unique
+    return {"ok": True, "reason": "", "main_stats": list(unique)}
+
+
+def stats_line(player):
+    """«СИЛ 12 ЛОВ 16 ТЕЛ 10 ИНТ 13 МДР 8 ХАР 14» — строка для промпта и /sheet.
+
+    Одна функция на все места вывода: два разных формата одного и того же разъехались бы
+    при первой же правке. Пустая строка, пока набор не сохранён, — пустое поле в промпте
+    не стоит ничего.
+    """
+    stats = clean_stats(player.get("stats")) if isinstance(player, dict) else {}
+    if not stats:
+        return ""
+    return " ".join(f"{code} {stats[code]}" for code in rules.STAT_CODES)
+
+
 def apply_items(inventory, deltas, limit=INVENTORY_LIMIT, trusted=True):
     """Применяет дельты сумки. Возвращает (новый список, список изменений).
 
@@ -421,19 +793,27 @@ def apply_items(inventory, deltas, limit=INVENTORY_LIMIT, trusted=True):
 # Состояния персонажа. Строки, а не набор флагов: состояние надо печатать в промпт,
 # в карточку и в объявление, и три места, каждое со своим «если dead, иначе если...»,
 # разъехались бы при первом же новом состоянии.
+#
+# STABLE больше НЕ СУЩЕСТВУЕТ. Он был единственным состоянием «жив, но не играет», и
+# на живой партии именно оно всё и остановило: три успешных спасброска прекращали броски,
+# но оставляли персонажа на нуле ХП без сознания — а поднять его было нечем, кроме /hp
+# от хоста. Оба игрока так и пролежали до конца сессии, четыре раунда ушли в пустые сцены.
+# Теперь стабилизация — это подъём на 1 ХП, то есть исход, а не новое ожидание.
 ALIVE = "alive"
 DYING = "dying"
-STABLE = "stable"
 DEAD = "dead"
 # Причины отказа изменить здоровье. Как и у предметов — коды, фразы живут в server.py.
 HP_DEAD = "hp_dead"
 HP_TOO_BIG = "hp_too_big"
 HP_NO_CHANGE = "hp_no_change"
 HP_NOT_DYING = "hp_not_dying"
+# На сколько поднимается стабилизированный. Единица, как в 5e при лечении с нуля:
+# персонаж возвращается в игру, но остаётся на грани, и следующий удар снова его уложит.
+STABILIZE_HP = 1
 
 
 def state_of(player):
-    """Состояние по правилам 5e: жив, при смерти, стабилизирован, мёртв.
+    """Состояние по правилам 5e: жив, при смерти, мёртв.
 
     Считается из полей, а не хранится отдельным полем. Отдельное поле пришлось бы
     держать в согласии с hp при каждом изменении, и первое же расхождение («dead, но
@@ -443,9 +823,7 @@ def state_of(player):
         return ALIVE
     if player.get("dead"):
         return DEAD
-    if int(player.get("hp") or 0) > 0:
-        return ALIVE
-    return STABLE if player.get("stable") else DYING
+    return ALIVE if int(player.get("hp") or 0) > 0 else DYING
 
 
 def can_act(player):
@@ -463,7 +841,6 @@ def _reset_death(player):
     (лечение, натуральная 20, /hp хоста, стабилизация) и забыть одно поле было бы легко."""
     player["death_successes"] = 0
     player["death_failures"] = 0
-    player["stable"] = False
     player["dead"] = False
 
 
@@ -544,7 +921,7 @@ def apply_hp(player, delta, trusted=False):
 
     if delta > 0:
         # Лечение. Из нуля поднимает целиком: и мёртвого (только руками хоста),
-        # и стабилизированного, и умирающего.
+        # и умирающего.
         _reset_death(player)
         player["hp"] = min(max_hp, (was if was > 0 else 0) + delta)
         return _result(player, delta=delta, was=was, was_state=was_state)
@@ -556,8 +933,7 @@ def apply_hp(player, delta, trusted=False):
             _reset_death(player)
         return _result(player, delta=delta, was=was, was_state=was_state)
 
-    # Урон по тому, кто уже на нуле. Стабилизация при этом слетает: он снова умирает.
-    player["stable"] = False
+    # Урон по тому, кто уже на нуле — автоматический провал спасброска.
     return _record_death_failure(player, delta=delta, was=was, was_state=was_state,
                                  auto_fail=True)
 
@@ -581,16 +957,21 @@ def apply_death_save(player, roll):
     Разделение нужно для тестов: машину состояний надо проверять на дословных числах
     (20, 1, 10, 9), а не на том, что выдал генератор.
 
-    Правила: 10 и выше — успех, три успеха дают стабилизацию; 9 и ниже — провал, три
-    провала дают смерть; натуральная 20 — персонаж поднимается на 1 ХП немедленно;
-    натуральная 1 — два провала сразу.
+    Правила: 10 и выше — успех, три успеха СТАБИЛИЗИРУЮТ, то есть поднимают персонажа
+    на STABILIZE_HP; 9 и ниже — провал, три провала дают смерть; натуральная 20 — персонаж
+    поднимается немедленно; натуральная 1 — два провала сразу.
+
+    Три успеха и натуральная 20 теперь дают ОДИН И ТОТ ЖЕ исход, и это не упрощение, а
+    исправление: раньше три успеха оставляли персонажа на нуле в состоянии «стабилизирован,
+    без сознания», из которого выхода не было ни у него, ни у отряда. Разница между
+    натуральной 20 и тремя успехами осталась там, где она и должна быть, — в скорости:
+    крит поднимает за один раунд, честный счёт за три.
     """
     if not isinstance(player, dict):
         return _result({}, reason=HP_NOT_DYING)
     was, was_state = int(player.get("hp") or 0), state_of(player)
     if was_state != DYING:
-        # Спасброск кидает только умирающий. Стабилизированный не кидает по правилам,
-        # живому и мёртвому кидать нечего.
+        # Спасброск кидает только умирающий: живому и мёртвому кидать нечего.
         return _result(player, reason=HP_NOT_DYING, was=was, was_state=was_state)
     try:
         roll = int(roll)
@@ -598,39 +979,44 @@ def apply_death_save(player, roll):
         return _result(player, reason=HP_NOT_DYING, was=was, was_state=was_state)
 
     if roll == rules.CRIT_SUCCESS:
-        # Натуральная 20 — не просто успех: персонаж приходит в себя с 1 ХП.
-        _reset_death(player)
-        player["hp"] = min(max(1, int(player.get("max_hp") or 1)), 1)
-        return _result(player, delta=1, was=was, was_state=was_state, roll=roll)
+        # Натуральная 20 — не просто успех: персонаж приходит в себя немедленно.
+        return _raise_from_dying(player, was, was_state, roll=roll)
     if roll == rules.CRIT_FAIL:
         return _record_death_failure(player, count=2, was=was, was_state=was_state, roll=roll)
     if roll >= rules.DEATH_SAVE_DC:
         player["death_successes"] = min(rules.DEATH_SAVES_NEEDED,
                                         int(player.get("death_successes") or 0) + 1)
         if player["death_successes"] >= rules.DEATH_SAVES_NEEDED:
-            # Стабилизация: спасброски прекращаются, счётчики обнуляются. ХП остаётся 0 —
-            # стабилизированный без сознания, пока его не подлечат.
-            _reset_death(player)
-            player["stable"] = True
+            return _raise_from_dying(player, was, was_state, roll=roll)
         return _result(player, was=was, was_state=was_state, roll=roll)
     return _record_death_failure(player, was=was, was_state=was_state, roll=roll)
+
+
+def _raise_from_dying(player, was, was_state, **extra):
+    """Поднимает умирающего на STABILIZE_HP. Единственный путь наружу из «при смерти».
+
+    Одна функция на три повода (три успеха, натуральная 20, удачный /aid) именно потому,
+    что исход у них теперь одинаковый: три места с «hp = 1» разъехались бы при первой же
+    правке правила, а расхождение было бы неотличимо от нормы.
+    """
+    _reset_death(player)
+    player["hp"] = min(max(1, int(player.get("max_hp") or 1)), STABILIZE_HP)
+    return _result(player, delta=player["hp"] - was, was=was, was_state=was_state, **extra)
 
 
 def stabilize(player):
     """Успешная помощь товарища: /aid с прошедшим броском.
 
-    Стабилизирует умирающего и НЕ трогает никого другого. Проверка состояния здесь,
-    а не в server.py, по той же причине, что и всё остальное: правило должно жить
-    в одном месте, иначе появится второй путь в состояние «стабилизирован».
+    Поднимает умирающего на STABILIZE_HP и НЕ трогает никого другого. Проверка состояния
+    здесь, а не в server.py, по той же причине, что и всё остальное: правило должно жить
+    в одном месте, иначе появится второй путь из состояния «при смерти».
     """
     if not isinstance(player, dict):
         return _result({}, reason=HP_NOT_DYING)
     was, was_state = int(player.get("hp") or 0), state_of(player)
     if was_state != DYING:
         return _result(player, reason=HP_NOT_DYING, was=was, was_state=was_state)
-    _reset_death(player)
-    player["stable"] = True
-    return _result(player, was=was, was_state=was_state)
+    return _raise_from_dying(player, was, was_state)
 
 
 def set_hp(player, value, trusted=True):
@@ -660,12 +1046,14 @@ def condition_line(player):
     Одна функция на промпт, карточку и отчёты. Клиент повторяет её текст своей копией:
     импортировать dnd ему запрещено (инвариант 2), а два разных описания одного состояния
     в игре и в окне были бы хуже дубля кода.
+
+    Речь про машину смерти, а не про навязанные эффекты: последние живут в поле conditions
+    и печатаются conditions_line. Два разных смысла в одном имени — наследство этапа 9,
+    и разводить их обратно дороже, чем терпеть похожие названия.
     """
     state = state_of(player)
     if state == DEAD:
         return "мёртв"
-    if state == STABLE:
-        return "стабилизирован, без сознания"
     if state == DYING:
         successes = int(player.get("death_successes") or 0)
         failures = int(player.get("death_failures") or 0)
@@ -723,19 +1111,25 @@ def _normalize_death(player):
     здоровья собраны в функциях здоровья этого модуля, и структурная проверка «нигде мимо
     apply_hp» может проверять это дословно, а не с оговорками.
 
-    Старый сейв четырёх новых полей не содержит вовсе — их достраивает общий цикл по
+    Старый сейв новых полей не содержит вовсе — их достраивает общий цикл по
     PLAYER_DEFAULTS, и достраивает нулями, то есть «жив». Это верно: до этапа 9 нуля
     ХП без смерти не существовало, а персонаж на нуле в старом сейве был просто без
     сознания без всякой механики.
 
-    Здесь чинится другое — ПРОТИВОРЕЧИЯ. Признак «стабилизирован» при 7 ХП или счётчик
-    провалов 5 из 3 не должны быть неотличимы от нормы: state_of по ним посчитает
-    состояние, которого не бывает, и игрок увидит «стабилизирован» у здорового.
+    Здесь чинится другое — ПРОТИВОРЕЧИЯ. Счётчик провалов 5 из 3 или dead при 7 ХП
+    не должны быть неотличимы от нормы: state_of по ним посчитает состояние, которого
+    не бывает.
 
     Правило простое: hp > 0 значит жив, и никакой машины смерти при нём нет. Оно же
     делает /hp хоста бесплатно корректным — поднял руками, и все счётчики ушли.
     Обратное правило (мёртвый лежит на нуле) тоже применяется: dead при 7 ХП значит,
     что кто-то правил сейв руками, и живучесть тут важнее буквы файла — доверяем ХП.
+
+    МИГРАЦИЯ стабилизированных: поле stable из схемы убрано, и персонаж, лежавший на нуле
+    со признаком «стабилизирован», поднимается на STABILIZE_HP. Это ровно тот случай,
+    который сломал живую партию: в сейве два таких персонажа, и после загрузки они обязаны
+    оказаться в игре, а не в состоянии, которого больше не существует. Выбор в пользу
+    подъёма, а не «пусть кидают спасброски заново»: свои три успеха они уже отыграли.
     """
     player["max_hp"] = max(1, player["max_hp"])
     player["hp"] = max(0, min(player["max_hp"], player["hp"]))
@@ -744,29 +1138,29 @@ def _normalize_death(player):
         player[field] = value if isinstance(value, int) and not isinstance(value, bool) else 0
     player["death_successes"] = max(0, min(rules.DEATH_SAVES_NEEDED, player["death_successes"]))
     player["death_failures"] = max(0, min(rules.DEATH_FAILS_NEEDED, player["death_failures"]))
-    player["stable"] = bool(player.get("stable"))
     player["dead"] = bool(player.get("dead"))
+    # Поле старой схемы. Забираем ЗНАЧЕНИЕ и убираем сам ключ: иначе он остался бы в сейве
+    # навсегда и следующая загрузка снова поднимала бы персонажа, которого уже уложили.
+    was_stable = bool(player.pop("stable", False))
     if player["hp"] > 0:
         _reset_death(player)
         return
     if player["dead"]:
-        # Мёртвый не кидает спасбросков и не бывает стабилизированным: чистим, чтобы
-        # condition_line не сообщал про провалы того, кто уже умер.
-        player["stable"] = False
+        # Мёртвый не кидает спасбросков: чистим, чтобы condition_line не сообщал
+        # про провалы того, кто уже умер.
         player["death_successes"] = 0
         player["death_failures"] = rules.DEATH_FAILS_NEEDED
-    elif player["stable"]:
-        player["death_successes"] = 0
-        player["death_failures"] = 0
-    elif player["death_failures"] >= rules.DEATH_FAILS_NEEDED:
-        # Три провала без признака смерти — тот же случай: считаем по счётчику.
+        return
+    if player["death_failures"] >= rules.DEATH_FAILS_NEEDED:
+        # Три провала без признака смерти — считаем по счётчику.
         player["dead"] = True
         player["death_successes"] = 0
-    elif player["death_successes"] >= rules.DEATH_SAVES_NEEDED:
-        # И симметрично: три успеха означают стабилизацию, даже если признак потерялся.
-        player["stable"] = True
-        player["death_successes"] = 0
-        player["death_failures"] = 0
+        return
+    if was_stable or player["death_successes"] >= rules.DEATH_SAVES_NEEDED:
+        # Стабилизация теперь означает подъём, поэтому и старый признак, и добитый до трёх
+        # счётчик успехов дают один результат: персонаж в игре на STABILIZE_HP.
+        _reset_death(player)
+        player["hp"] = min(player["max_hp"], STABILIZE_HP)
 
 
 def normalize(state):
@@ -786,12 +1180,29 @@ def normalize(state):
             continue
         for field, fallback in PLAYER_DEFAULTS.items():
             if not isinstance(player.get(field), type(fallback)):
-                player[field] = list(fallback) if isinstance(fallback, list) else fallback
+                # conditions пропускаем: старый сейв держит там СТРОКУ, и общая проверка
+                # типов выбросила бы залипший эффект вместо того, чтобы его перенести.
+                # Формат чинит clean_conditions ниже — он строку и понимает.
+                if field == "conditions" and isinstance(player.get(field), str):
+                    continue
+                player[field] = _copy_default(fallback)
         for field, limit in PLAYER_TEXT_LIMITS.items():
             player[field] = player[field].strip()[:limit]
+        player["conditions"] = clean_conditions(player.get("conditions"))
         # clean_inventory всегда возвращает НОВЫЙ список: даже если сейв или чужой код
         # отдали двум игрокам один и тот же объект, после загрузки сумки разъедутся.
         player["inventory"] = clean_inventory(player["inventory"])
+        # Характеристики чистятся всё-или-ничего, поэтому частичный или мусорный набор
+        # превращается в пустой — «не разложено», и окно предложит бросок заново.
+        # _copy_default выше обязан отдать СВОЙ словарь каждому игроку, иначе правка
+        # характеристик одного персонажа меняла бы всех.
+        player["stats"] = clean_stats(player.get("stats"))
+        player["stat_offer"] = clean_offer(player.get("stat_offer"))
+        player["main_stats"] = clean_main_stats(player.get("main_stats"))
+        if player["stats"]:
+            # Запертый набор не живёт рядом с предложением на раскладку: это противоречие,
+            # которое зовёт к перебросу уже сохранённого. Чинится стиранием предложения.
+            player["stat_offer"] = []
         # Здоровье и машина смерти чинятся в одном месте: зажим hp живёт там же, где
         # согласование признаков, иначе «единственный путь в поле hp» был бы на словах.
         _normalize_death(player)
@@ -799,7 +1210,10 @@ def normalize(state):
     for turn in state["history"]:
         normalize_turn(turn)
     state["private"] = clean_private(state.get("private"))
-    state["options"] = clean_options(state.get("options"))
+    # options из схемы убраны вместе с блоком ДЕЙСТВИЯ. Старый сейв держит там список —
+    # он просто выпадает при следующем сохранении, терять там нечего: варианты действий
+    # переписывались каждый раунд и смысла вне текущей сцены не имели.
+    state.pop("options", None)
     state["mechanics"] = clean_mechanics(state.get("mechanics"))
     state["knowledge"] = clean_knowledge(state.get("knowledge"))[-KNOWLEDGE_LIMIT:]
     # Миграция идёт после проверки типов: к этому моменту events заведомо список.

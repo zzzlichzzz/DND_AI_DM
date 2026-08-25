@@ -13,13 +13,19 @@ try:
     from .google_backend import (HOST, SceneError, fold_event, generate_scene, list_models,
                                  model_chain, pending_compression, request_text)
     from .config import load_config
-    from .state import (DEAD, DYING, HP_DEAD, HP_NOT_DYING, HP_NO_CHANGE, HP_TOO_BIG,
-                        ITEM_AMBIGUOUS, ITEM_CHARS, ITEM_DUPLICATE, ITEM_FULL, ITEM_MISSING,
-                        ITEM_TOO_MANY, PLAYER_TEXT_LIMITS, EVENT_TITLE_CHARS, INVENTORY_LIMIT,
-                        KNOWLEDGE_LIMIT, STABLE, apply_death_save, apply_hp, apply_items,
-                        can_act, clean_mechanics, clean_options, clean_private, condition_line,
-                        knowledge_for, load_state, merge_knowledge, new_player, save_state,
-                        set_hp, stabilize, state_of, trim_events)
+    from .state import (_stat_code, CONDITION_CHARS, CONDITION_DEFAULT_ROUNDS,
+                        CONDITION_ROUNDS_MAX, CONDITIONS_LIMIT, DEAD, DYING, HP_DEAD,
+                        HP_NOT_DYING, HP_NO_CHANGE,
+                        HP_TOO_BIG, ITEM_AMBIGUOUS, ITEM_CHARS, ITEM_DUPLICATE, ITEM_FULL,
+                        ITEM_MISSING, ITEM_TOO_MANY, PLAYER_TEXT_LIMITS, EVENT_TITLE_CHARS,
+                        INVENTORY_LIMIT, KNOWLEDGE_LIMIT, STATS_BAD_CODE,
+                        STATS_BAD_SET, STATS_BAD_VALUE, STATS_LOCKED, STATS_NO_OFFER,
+                        STATS_NOT_SAVED, add_condition, apply_death_save, apply_hp, apply_items,
+                        apply_main_stats, apply_stats, can_act, clean_conditions,
+                        clean_mechanics, clean_private, condition_line, conditions_line,
+                        knowledge_for, load_state,
+                        merge_knowledge, new_player, offer_stats, rounds_word, save_state, set_hp,
+                        set_stat, stabilize, state_of, stats_line, tick_conditions, trim_events)
 except ImportError:
     # Поддержка прямого запуска файла из каталога dnd.
     import net
@@ -28,39 +34,56 @@ except ImportError:
     from google_backend import (HOST, SceneError, fold_event, generate_scene, list_models,
                                 model_chain, pending_compression, request_text)
     from config import load_config
-    from state import (DEAD, DYING, HP_DEAD, HP_NOT_DYING, HP_NO_CHANGE, HP_TOO_BIG,
-                       ITEM_AMBIGUOUS, ITEM_CHARS, ITEM_DUPLICATE, ITEM_FULL, ITEM_MISSING,
-                       ITEM_TOO_MANY, PLAYER_TEXT_LIMITS, EVENT_TITLE_CHARS, INVENTORY_LIMIT,
-                       KNOWLEDGE_LIMIT, STABLE, apply_death_save, apply_hp, apply_items,
-                       can_act, clean_mechanics, clean_options, clean_private, condition_line,
-                       knowledge_for, load_state, merge_knowledge, new_player, save_state,
-                       set_hp, stabilize, state_of, trim_events)
+    from state import (_stat_code, CONDITION_CHARS, CONDITION_DEFAULT_ROUNDS,
+                       CONDITION_ROUNDS_MAX, CONDITIONS_LIMIT, DEAD, DYING, HP_DEAD,
+                       HP_NOT_DYING, HP_NO_CHANGE,
+                       HP_TOO_BIG, ITEM_AMBIGUOUS, ITEM_CHARS, ITEM_DUPLICATE, ITEM_FULL,
+                       ITEM_MISSING, ITEM_TOO_MANY, PLAYER_TEXT_LIMITS, EVENT_TITLE_CHARS,
+                       INVENTORY_LIMIT, KNOWLEDGE_LIMIT, STATS_BAD_CODE,
+                       STATS_BAD_SET, STATS_BAD_VALUE, STATS_LOCKED, STATS_NO_OFFER,
+                       STATS_NOT_SAVED, add_condition, apply_death_save, apply_hp, apply_items,
+                       apply_main_stats, apply_stats, can_act, clean_conditions,
+                       clean_mechanics, clean_private, condition_line, conditions_line,
+                       knowledge_for, load_state,
+                       merge_knowledge, new_player, offer_stats, rounds_word, save_state, set_hp,
+                       set_stat, stabilize, state_of, stats_line, tick_conditions, trim_events)
 
 LISTEN_HOST = "0.0.0.0"
 PORT = int(os.getenv("DND_PORT", "8765"))
-HELP_TEXT = ("/go завершить раунд, /roll бросить d20, /secret ДЕЙСТВИЕ действие с тайным итогом, "
+HELP_TEXT = ("/go начать раунд, не дожидаясь остальных (обычно он начинается сам, когда "
+             "заявились все), /roll бросить d20, /secret ДЕЙСТВИЕ действие с тайным итогом, "
              "/desc ТЕКСТ описание персонажа, /traits ТЕКСТ характер, /skills ТЕКСТ умения, "
-             "/mood ТЕКСТ настроение, /cond ТЕКСТ состояние, "
-             "/sheet своя карточка, /hp ИМЯ ЧИСЛО, /players, "
+             "/mood ТЕКСТ настроение, /class ТЕКСТ класс персонажа, "
+             "/cond ТЕКСТ навесить эффект себе, /cond нет снять все эффекты, "
+             "/statroll кинуть характеристики заново, /stats СИЛ=12 ... сохранить раскладку, "
+             "/main КОД [КОД] основные характеристики класса, "
+             "/sheet своя карточка, /hp ИМЯ ЧИСЛО, "
+             "/setstat ИМЯ КОД ЧИСЛО и /setmain ИМЯ КОД [КОД] — правка хоста после сохранения, "
+             "/players, "
              "/aid ИМЯ помочь умирающему товарищу, "
              "/give ИМЯ ПРЕДМЕТ выдать предмет, /drop ПРЕДМЕТ выбросить свой, /inv своя сумка, "
-             "/know ТЕКСТ закрепить факт, /knowledge что закреплено, /forget НОМЕР, "
+             "/know ТЕКСТ записать в свой журнал, /knowledge что записано, /forget НОМЕР, "
              "/event НАЗВАНИЕ свернуть законченную арку, /events что уже свёрнуто, "
              "/premise ТЕКСТ задать завязку, /context показать контекст, /help, /quit")
 # Команды, которыми игрок правит собственную карточку. Чужую править нельзя: имя берётся
 # из соединения, а не из аргумента, поэтому подставить чужого персонажа невозможно.
 # mood задаёт только игрок: ROLE запрещает рассказчику решать, что персонаж чувствует.
-# cond рассказчик тоже пишет — эффект навязывают извне, — но игрок может снять залипшее.
+# class_name — обычное текстовое поле карточки: слова ничего не решают, поэтому правится
+# всегда, в отличие от main_stats, которые запираются вместе с характеристиками.
+#
+# /cond здесь БОЛЬШЕ НЕТ: conditions стало списком эффектов со сроками, и общая правка
+# «заменить поле текстом» для него не годится. У команды свой обработчик condition_cmd.
 SHEET_COMMANDS = {"/desc": ("description", "Описание"),
                   "/traits": ("traits", "Характер"),
                   "/skills": ("skills", "Умения"),
                   "/mood": ("mood", "Настроение"),
-                  "/cond": ("conditions", "Состояние")}
+                  "/class": ("class_name", "Класс")}
 # Что разрешено персонажу без сознания. Правка карточки — метаданные о персонаже,
 # а не его поступок: описание и характер игрок вправе дописывать всегда. /roll ничего
 # не меняет и остаётся настольным инструментом. /go разрешён ВСЕМ намеренно: иначе
 # одинокий умирающий игрок не смог бы прокрутить собственные спасброски, и игра встала бы
-# насмерть — механика оказалась бы сильнее людей за столом.
+# насмерть — механика оказалась бы сильнее людей за столом. Автозапуск раунда этого случая
+# не покрывает: заявок у лежащего нет по правилам, значит и «все заявились» не наступит.
 #
 # Запрещены: свободный текст (заявка действия), /secret, /aid и /drop. Первые три —
 # поступки персонажа, а /drop потому, что достать вещь из сумки без сознания нельзя.
@@ -68,12 +91,33 @@ SHEET_COMMANDS = {"/desc": ("description", "Описание"),
 # про персонажа, и отбивать их значило бы наказывать человека за состояние его героя.
 UNCONSCIOUS_ALLOWED = {"/go", "/roll", "/sheet", "/players", "/inv", "/knowledge", "/events",
                        "/context", "/help", "/quit", "/hp", "/know", "/forget", "/event",
-                       "/premise", "/give", *SHEET_COMMANDS}
-# Чем рассказчик снимает состояние: писать пустой блок он не станет, а «нет» напишет.
+                       "/premise", "/give", "/cond",
+                       # Характеристики (этап 10): раскладка и переброс — метаданные о
+                       # персонаже, а не его поступок. Хостовые /setstat и /setmain остаются,
+                       # как и /hp: они про стол, а не про лежащего.
+                       "/statroll", "/stats", "/setstat", "/setmain", *SHEET_COMMANDS}
+# Пределы, которые клиент должен знать до ввода, одним сообщением с числами. Схему полей
+# сервер НЕ присылает — но без чисел клиент разрешит 400 символов, сервер молча обрежет
+# до 120, и игрок потеряет хвост, не поняв почему.
+LIMITS_MESSAGE = {"type": "limits",
+                  "limits": dict(PLAYER_TEXT_LIMITS),
+                  "name_limit": 32,
+                  "stat_min": rules.STAT_MIN,
+                  "stat_max": rules.STAT_MAX,
+                  "stat_sets": rules.STAT_SETS,
+                  "main_max": rules.MAIN_STATS_MAX,
+                  "proficiency": rules.PROFICIENCY_BONUS,
+                  "condition_chars": CONDITION_CHARS,
+                  "conditions_max": CONDITIONS_LIMIT,
+                  "codes": list(rules.STAT_CODES)}
+# Чем игрок обозначает «снять всё»: /cond нет. Рассказчику это больше не нужно — эффекты
+# он только навешивает, снимает их код по истечении срока.
 CONDITION_CLEARED = {"нет", "ничего", "нету", "здоров", "здорова", "норма", "нормально", "-", "—"}
 # Клиенту нужны только эти поля. История и конспект — серверный контекст для модели;
 # рассылать их значит гонять сотни килобайт каждому игроку каждый раунд.
-CLIENT_FIELDS = ("round", "story", "players", "premise", "options")
+# options убраны вместе с блоком ДЕЙСТВИЯ: варианты «что попробовать» модель больше
+# не пишет, а старое поле в сейве отбрасывается при нормализации.
+CLIENT_FIELDS = ("round", "story", "players", "premise")
 
 
 class GameServer:
@@ -172,7 +216,12 @@ class GameServer:
                     self.clients.pop(old, None)
                     self.displaced.add(old)
                 self.clients[writer] = name
-                self.state["players"].setdefault(name, new_player())
+                player = self.state["players"].setdefault(name, new_player())
+                # Набор на раскладку кидается при входе, если персонаж ещё не сохранял
+                # характеристики: окно открывается с готовыми числами, без лишнего круга
+                # по сети. Переброс до сохранения — кнопкой окна (/statroll).
+                if not player.get("stats") and not player.get("stat_offer"):
+                    offer_stats(player)
                 save_state(self.state)
             for old in stale:
                 # Ввод-вывод вне блокировки: закрытие сокета не должно держать остальных.
@@ -186,6 +235,10 @@ class GameServer:
                 await self.close_writer(old)
             await self.send_state(writer)
             await self.system(f"{name} подключился.")
+            # Пределы длины и границы характеристик едут ПОСЛЕ объявления: у рукопожатия
+            # есть контракт «состояние, затем system», на который завязаны наборы проверок.
+            # Клиент принимает limits в любой момент и пересчитывает окно сам.
+            await self.send(writer, LIMITS_MESSAGE)
             while line := await reader.readline():
                 try:
                     message = json.loads(line)
@@ -210,10 +263,51 @@ class GameServer:
             self.clients.pop(writer, None)
             # Вытесненное соединение молчит: игрок под этим именем уже в игре,
             # объявлять его отключение значит врать остальным.
-            if name and writer not in self.displaced:
+            displaced = writer in self.displaced
+            if name and not displaced:
                 await self.system(f"{name} отключился.")
             self.displaced.discard(writer)
             await self.close_writer(writer)
+            # Уход игрока может оказаться последним, чего ждал стол: раунд без кнопки
+            # «Завершить» иначе повис бы до чьей-нибудь новой заявки или ручного /go.
+            # Вытеснение сюда не считается: игрок под этим именем остался за столом.
+            if not displaced:
+                await self.maybe_resolve()
+
+    def pending_names(self):
+        """Кто ещё не заявил действие в этом раунде.
+
+        Считаются только ПОДКЛЮЧЁННЫЕ игроки, которые МОГУТ действовать. Оба условия
+        обязательны, иначе раунд повис бы навсегда: отключившийся не заявит ничего,
+        а лежащему без сознания заявка запрещена правилами.
+
+        Имя берётся из self.clients, а не из state["players"]: в состоянии остаются все,
+        кто когда-либо входил, и ушедший месяц назад игрок блокировал бы стол.
+        """
+        waiting = []
+        for name in dict.fromkeys(self.clients.values()):
+            if not name or name in self.actions:
+                continue
+            if can_act(self.state["players"].get(name, {})):
+                waiting.append(name)
+        return waiting
+
+    async def maybe_resolve(self):
+        """Запускает раунд, когда все, кто мог заявиться, заявились.
+
+        Это замена кнопке «Завершить раунд». Раньше раунд начинался только по /go, и это
+        был лишний шаг: игроки всё равно жали её сразу, как только отправлял последний.
+
+        Условие ровно одно — пустой список ожидающих при непустых заявках. Кубики,
+        спасброски и порядок рассылки не меняются вовсе: вся работа по-прежнему в
+        resolve_round, а здесь только решение «пора».
+
+        Молча ничего не делает, если не пора: это фоновая проверка после каждой заявки,
+        и объявлять «ещё не все» на весь стол значило бы спамить чат.
+        """
+        if self.resolving or not self.actions or self.pending_names():
+            return
+        await self.resolve_round(auto=True)
 
     async def handle(self, writer, name, message):
         command = str(message.get("command", "")).strip()
@@ -233,8 +327,20 @@ class GameServer:
             await self.send_state(writer)
         elif command.partition(" ")[0] in SHEET_COMMANDS:
             await self.edit_sheet(writer, name, command)
+        elif command.partition(" ")[0] == "/cond":
+            await self.condition_cmd(writer, name, command.partition(" ")[2])
         elif command == "/sheet":
             await self.send(writer, {"type": "system", "message": self.sheet_report(name)})
+        elif command == "/statroll":
+            await self.stat_roll(writer, name)
+        elif command.partition(" ")[0] == "/stats":
+            await self.stats_save(writer, name, command.partition(" ")[2])
+        elif command.partition(" ")[0] == "/main":
+            await self.main_stats_cmd(writer, name, command.partition(" ")[2])
+        elif command.partition(" ")[0] == "/setstat":
+            await self.set_stat_cmd(writer, name, command.partition(" ")[2])
+        elif command.partition(" ")[0] == "/setmain":
+            await self.set_main_cmd(writer, name, command.partition(" ")[2])
         elif command.partition(" ")[0] == "/give":
             await self.give_item(writer, name, command.partition(" ")[2])
         elif command.partition(" ")[0] == "/drop":
@@ -251,7 +357,8 @@ class GameServer:
             self.actions[name] = text
             self.secret.add(name)
             # Наружу, как и для обычной заявки, уходит только факт: сам текст никто не видит.
-            await self.system(f"{name} записал тайное действие. /go запускает ход.")
+            await self.system(f"{name} записал тайное действие. {self.waiting_line()}")
+            await self.maybe_resolve()
         elif command.partition(" ")[0] == "/know":
             await self.add_fact(writer, name, command.partition(" ")[2])
         elif command == "/knowledge":
@@ -280,7 +387,22 @@ class GameServer:
             await self.close_writer(writer)
         else:
             self.actions[name] = command
-            await self.system(f"{name} записал действие. /go запускает ход.")
+            await self.system(f"{name} записал действие. {self.waiting_line()}")
+            # Раунд запускается САМ, когда заявились все, кто мог. Проверка идёт после
+            # объявления: игрок должен увидеть, что его заявка принята, даже если сцена
+            # начнёт генерироваться в ту же секунду.
+            await self.maybe_resolve()
+
+    def waiting_line(self):
+        """«Ждём: Борис» или «Раунд пошёл.» — хвост объявления о принятой заявке.
+
+        Нужен, потому что без кнопки «Завершить раунд» игрок иначе не понимает, чего ждёт
+        стол: раньше ответом было «жми /go», теперь — «ждём вот этих людей».
+        """
+        waiting = self.pending_names()
+        if not waiting:
+            return "Раунд пошёл."
+        return "Ждём: " + ", ".join(waiting) + ". Раунд начнётся сам или по /go."
 
     def remember_mechanics(self, text):
         """Кладёт факт для промпта следующей генерации, с предохранителем по числу строк.
@@ -320,12 +442,9 @@ class GameServer:
         if state == DEAD:
             return (f"{name} мёртв и больше не действует. Поднять персонажа может только "
                     f"хост командой /hp ИМЯ ЧИСЛО.")
-        if state == STABLE:
-            return (f"{name} стабилизирован, но без сознания, и действовать не может. "
-                    f"Нужно лечение: /hp ИМЯ ЧИСЛО от хоста или зелье от товарища по сюжету.")
         return (f"{name} при смерти и без сознания — действовать нельзя. Каждый раунд "
-                f"идёт спасброск от смерти: три успеха стабилизируют, три провала убивают. "
-                f"Товарищ может помочь командой /aid {name}.")
+                f"идёт спасброск от смерти: три успеха поднимают на ноги, три провала "
+                f"убивают. Товарищ может помочь командой /aid {name}.")
 
     async def set_health(self, writer, name, command):
         """/hp ИМЯ ЧИСЛО — право хоста, работает ВСЕГДА и перекрывает любое состояние.
@@ -359,6 +478,10 @@ class GameServer:
         save_state(self.state)
         await self.announce_hp(target, result, source="host", actor=name)
         await self.send_state()
+        # /hp меняет СПИСОК ожидающих: уложенный больше не заявится, и если он был
+        # последним, кого ждал стол, раунд должен пойти сам. Обратный случай безопасен —
+        # поднятый добавляется в ожидающих, и maybe_resolve просто ничего не сделает.
+        await self.maybe_resolve()
 
     async def aid(self, writer, name, argument):
         """/aid ИМЯ — попытка стабилизировать умирающего товарища.
@@ -367,9 +490,12 @@ class GameServer:
         «пытаюсь помочь Ане» ушла бы рассказчику, и он описал бы исход сам — то есть решил
         бы за игру, выжил персонаж или нет.
 
-        Бросок идёт через rules.aid_check, то есть через ту же check, где живёт заглушка
-        модификатора. Когда появятся характеристики, этот вызов менять не придётся:
-        Мудрость, бонус мастерства и владение Медициной приедут внутрь modifier().
+        Бросок идёт через rules.aid_check — тот же check, где живёт modifier. С этапа 10
+        она читает карточку помогающего: Мудрость плюс бонус мастерства за основную
+        характеристику класса (у жреца это МДР — он помогает лучше). Карточка передаётся
+        вместо имени именно поэтому: из строки характеристику не достать, а rules про
+        список игроков знать не должен.
+
 
         Провал попытку не сжигает: в следующем раунде можно попробовать снова. Это честнее,
         чем в правилах (там действие тратится), и осознанно: раундов до смерти всего три,
@@ -401,7 +527,7 @@ class GameServer:
             await self.send(writer, {"type": "error",
                                      "message": f"{name} сам без сознания и помочь не может."})
             return
-        check = rules.aid_check(name)
+        check = rules.aid_check(self.state["players"][name])
         if check["ok"]:
             result = stabilize(player)
             save_state(self.state)
@@ -416,10 +542,10 @@ class GameServer:
                                   "failures": player.get("death_failures", 0),
                                   "source": "aid", "actor": name, "roll": check["roll"],
                                   "message": f"Помощь, {target}: {name} бросает "
-                                             f"d20={check['roll']} против {check['dc']} — "
+                                             f"{self.roll_text(check)} против {check['dc']} — "
                                              f"не удалось, можно попробовать снова."})
             self.remember_mechanics(f"{name} пытался стабилизировать {target} и не смог "
-                                    f"(бросок {check['roll']} против {check['dc']}).")
+                                    f"(бросок {self.roll_text(check)} против {check['dc']}).")
         await self.send_state()
 
     def hp_refusal(self, target, result):
@@ -436,6 +562,18 @@ class GameServer:
             return f"{target} не при смерти, спасброски ему не нужны."
         # Новый код причины не должен превращаться в тихое «ничего не произошло».
         return f"изменить здоровье {target} не получилось ({reason})."
+
+    @staticmethod
+    def roll_text(check):
+        """«d20=7» или «d20=7+3=10», когда модификатор ненулевой.
+
+        Игрок должен видеть, откуда взялся итог: молчаливый скачок броска выглядел бы
+        как ошибка. Пока у всех персонажей бонуса нет, строка остаётся прежней, поэтому
+        старые проверки на подстроку «d20=» не ломаются.
+        """
+        roll = (check or {}).get("roll")
+        bonus = (check or {}).get("modifier") or 0
+        return f"d20={roll}" if not bonus else f"d20={roll}+{bonus}={(check or {}).get('total')}"
 
     @staticmethod
     def hp_line(name, result, source="scene", actor="", check=None):
@@ -457,7 +595,7 @@ class GameServer:
             head = (f"Спасброск от смерти, {name}: d20={result.get('roll')} "
                     f"против {rules.DEATH_SAVE_DC}{mark.get(result.get('roll'), '')}")
         elif source == "aid":
-            head = f"Помощь, {name}: {actor} бросает d20={(check or {}).get('roll')} " \
+            head = f"Помощь, {name}: {actor} бросает {GameServer.roll_text(check)} " \
                    f"против {(check or {}).get('dc')} — успех"
         elif source == "host":
             head = f"{actor} задаёт здоровье, {name}: {hp}/{max_hp}"
@@ -475,7 +613,6 @@ class GameServer:
         # останавливается, и словами, а не кодом.
         if state != was_state:
             parts.append({DYING: "падает при смерти, без сознания",
-                          STABLE: "стабилизирован, без сознания",
                           DEAD: "МЁРТВ",
                           "alive": "снова в сознании"}.get(state, state))
         elif state == DYING:
@@ -545,8 +682,245 @@ class GameServer:
         lines = [f"{health} — {dying}" if dying else health]
         for keyword, (field, label) in SHEET_COMMANDS.items():
             lines.append(f"{label}: {player.get(field) or f'не задано, задай через {keyword} ТЕКСТ'}")
+        lines.append(f"Состояние: {conditions_line(player) or 'ничего не висит'}")
+        stats = stats_line(player)
+        if stats:
+            lines.append(f"Характеристики: {stats}")
+            mains = ", ".join(rules.STAT_TITLES.get(code, code)
+                              for code in player.get("main_stats") or [])
+            if mains:
+                lines.append(f"Основные характеристики: {mains} — к ним идёт бонус "
+                             f"мастерства +{rules.PROFICIENCY_BONUS}")
+        elif player.get("stat_offer"):
+            offer = ", ".join(str(value) for value in sorted(player["stat_offer"], reverse=True))
+            lines.append(f"Характеристики не разложены. Предложено: {offer}. "
+                         f"Окно персонажа или /stats СИЛ=12 ЛОВ=16 …")
+        else:
+            lines.append("Характеристики ещё не брошены: перезаход или /statroll.")
         lines.append(f"При себе: {prompt_builder.inventory_line(player.get('inventory')) or 'пусто'}")
         return "\n".join(lines)
+
+    async def stat_roll(self, writer, name):
+        """Переброс набора на раскладку. Разрешён только до сохранения характеристик.
+
+        Кнопку окна обслуживает та же команда: кнопки всегда остаются транспортом,
+        игрок их не набирает. Счётчика попыток нет по решению пользователя — пока набор
+        не заперт, переброс бесплатен; после сохранения числа правит только хост.
+        """
+        player = self.state["players"].get(name)
+        if player is None:
+            await self.send(writer, {"type": "error", "message": "Тебя нет в списке игроков."})
+            return
+        if stats_line(player):
+            await self.send(writer, {"type": "error",
+                                     "message": "Характеристики уже сохранены. Меняет их только "
+                                                f"хост: /setstat ИМЯ КОД ЧИСЛО."})
+            return
+        offer = offer_stats(player)
+        save_state(self.state)
+        shown = ", ".join(str(value) for value in sorted(offer, reverse=True))
+        await self.send(writer, {"type": "system",
+                                 "message": f"Новый набор: {shown}. Разложи значения по шести "
+                                            f"характеристикам и сохрани."})
+        await self.send_state()
+
+    @staticmethod
+    def parse_layout(argument):
+        """«СИЛ=12 ЛОВ=16 …» -> ({код: число}, непонятные куски).
+
+        Регистр и полные названия («Харизма=14») понимаются: команда набирается руками
+        редко, но и редкий набор не должен угадываться молча.
+        """
+        layout, bad = {}, []
+        for token in argument.split():
+            raw_code, sep, raw_value = token.partition("=")
+            code = _stat_code(raw_code) if sep else None
+            value = None
+            if sep and raw_value.lstrip("-+").isdigit():
+                try:
+                    value = int(raw_value)
+                except ValueError:
+                    value = None
+            if code is None or value is None:
+                bad.append(token)
+            else:
+                layout[code] = value
+        return layout, bad
+
+    def stats_refusal(self, result):
+        """Фраза отказа по коду причины. Коды приходят из state, формулировки живут здесь."""
+        reason = result.get("reason")
+        if reason == STATS_LOCKED:
+            return ("Характеристики уже сохранены и меняются только хостом: "
+                    "/setstat ИМЯ КОД ЧИСЛО.")
+        if reason == STATS_NO_OFFER:
+            return ("Сервер не предлагал набор: он кидается при входе или командой /statroll, "
+                    "пока характеристики не сохранены.")
+        if reason == STATS_BAD_SET:
+            offer = ", ".join(str(value) for value in result.get("offer", []))
+            got = ", ".join(str(value) for value in result.get("got", []))
+            return (f"Раскладка обязана быть перестановкой выданного набора. "
+                    f"Выдано: {offer}. Получено: {got}.")
+        if reason == STATS_BAD_CODE:
+            return f"Не понял название характеристики. Коды: {', '.join(rules.STAT_CODES)}."
+        return f"Сохранить раскладку не получилось ({reason})."
+
+    async def stats_save(self, writer, name, argument):
+        """/stats СИЛ=12 ЛОВ=16 … — сохранить раскладку предложенного набора. Один раз.
+
+        Без аргумента показывает текущее, как остальные команды карточки. Отсутствие
+        какой-то из шести характеристик — отказ с перечислением недостающего, а не догадка:
+        молчаливая дописка нулями превратила бы опечатку в персонажа с ХАР=0.
+        """
+        player = self.state["players"].get(name)
+        if player is None:
+            await self.send(writer, {"type": "error", "message": "Тебя нет в списке игроков."})
+            return
+        if not argument.strip():
+            saved = stats_line(player)
+            if saved:
+                await self.send(writer, {"type": "system",
+                                         "message": f"Сохранено: {saved}."})
+            else:
+                offer = sorted(player.get("stat_offer") or [], reverse=True)
+                hint = ", ".join(str(value) for value in offer) or "набор ещё не брошен"
+                await self.send(writer, {"type": "system",
+                                         "message": f"Формат: /stats СИЛ=12 ЛОВ=16 … "
+                                                    f"На раскладку предложено: {hint}."})
+            return
+        layout, bad = self.parse_layout(argument)
+        if bad:
+            await self.send(writer, {"type": "error",
+                                     "message": f"Не понял {', '.join(bad)}. Формат пары: "
+                                                f"КОД=ЧИСЛО, например СИЛ=14."})
+            return
+        missing = [code for code in rules.STAT_CODES if code not in layout]
+        if missing:
+            await self.send(writer, {"type": "error",
+                                     "message": f"Не хватает: {', '.join(missing)}. "
+                                                f"Все шесть: {', '.join(rules.STAT_CODES)}."})
+            return
+        result = apply_stats(player, layout)
+        if not result["ok"]:
+            await self.send(writer, {"type": "error", "message": self.stats_refusal(result)})
+            return
+        save_state(self.state)
+        await self.send(writer, {"type": "system",
+                                 "message": f"Характеристики сохранены: {stats_line(player)}. "
+                                            f"Теперь их меняет только хост."})
+        await self.send_state()
+
+    async def main_stats_cmd(self, writer, name, argument):
+        """/main ХАР [ИНТ] — основные характеристики класса.
+
+        Запираются вместе со stats: от основной идёт бонус мастерства к проверкам, и
+        переставлять её перед каждой проверкой — та же болезнь, что переставлять числа.
+        Поэтому окно отправляет /main ДО /stats, а опоздавшему вручную отказ показывает
+        хостовую /setmain — человек за столом сильнее механики.
+        """
+        player = self.state["players"].get(name)
+        if player is None:
+            await self.send(writer, {"type": "error", "message": "Тебя нет в списке игроков."})
+            return
+        codes = argument.split()
+        if not codes:
+            current = ", ".join(rules.STAT_TITLES.get(code, code)
+                                for code in player.get("main_stats") or []) or "не выбраны"
+            await self.send(writer, {"type": "system",
+                                     "message": f"Основные характеристики сейчас: {current}. "
+                                                f"Формат: /main КОД [КОД], например /main ХАР."})
+            return
+        result = apply_main_stats(player, codes)
+        if not result["ok"]:
+            if result["reason"] == STATS_LOCKED:
+                phrase = ("Характеристики уже сохранены, основная меняется только хостом: "
+                          "/setmain ИМЯ КОД [КОД].")
+            elif result["reason"] == STATS_BAD_CODE:
+                phrase = (f"Не понял «{argument}». Названия: {', '.join(rules.STAT_CODES)} "
+                          f"или полностью («Харизма»). Не больше двух, без повторов.")
+            else:
+                phrase = f"Не получилось ({result['reason']})."
+            await self.send(writer, {"type": "error", "message": phrase})
+            return
+        save_state(self.state)
+        mains = ", ".join(rules.STAT_TITLES[code] for code in result["main_stats"])
+        await self.send(writer, {"type": "system",
+                                 "message": f"Основные характеристики: {mains}. К проверкам "
+                                            f"по ним идёт бонус мастерства "
+                                            f"+{rules.PROFICIENCY_BONUS}."})
+
+    async def set_stat_cmd(self, writer, name, argument):
+        """/setstat ИМЯ КОД ЧИСЛО — точечная правка хоста после сохранения набора.
+
+        Работает только по СОХРАНЁННОМУ набору: правка до сохранения сделала бы словарь
+        частичным, а частичный отбрасывается целиком при следующей загрузке — хост молча
+        потерял бы всё. До сохранения существует ровно один путь: /statroll и раскладка.
+        """
+        parts = argument.split()
+        if len(parts) != 3:
+            await self.send(writer, {"type": "error",
+                                     "message": "Формат: /setstat ИМЯ КОД ЧИСЛО, например "
+                                                "/setstat Аня ХАР 16. После сохранения набора."})
+            return
+        target = parts[0]
+        player = self.state["players"].get(target)
+        if player is None:
+            known = ", ".join(self.state["players"]) or "никого"
+            await self.send(writer, {"type": "error",
+                                     "message": f"Игрока «{target}» нет в списке. Есть: {known}."})
+            return
+        value = int(parts[2]) if parts[2].lstrip("-+").isdigit() else None
+        result = set_stat(player, parts[1], value)
+        if not result["ok"]:
+            reason = result["reason"]
+            if reason == STATS_NOT_SAVED:
+                phrase = (f"у {target} характеристики ещё не сохранены: сначала /statroll "
+                          f"и раскладка.")
+            elif reason == STATS_BAD_CODE:
+                phrase = f"Не понял код. Коды: {', '.join(rules.STAT_CODES)}."
+            elif reason == STATS_BAD_VALUE:
+                phrase = (f"Число должно быть целым от {rules.STAT_MIN} до {rules.STAT_MAX}, "
+                          f"а не «{parts[2]}».")
+            else:
+                phrase = f"Не получилось ({reason})."
+            await self.send(writer, {"type": "error", "message": phrase})
+            return
+        save_state(self.state)
+        await self.system(f"{name} правит характеристики, {target}: {stats_line(player)}.")
+        await self.send_state()
+
+    async def set_main_cmd(self, writer, name, argument):
+        """/setmain ИМЯ КОД [КОД] — правка хостом основных характеристик после запирания.
+
+        Через apply_main_stats с trusted=True: обход запрета для хоста осознанный, тот же
+        приём, что trusted у /hp. Механика не должна оказываться сильнее людей за столом.
+        """
+        parts = argument.split()
+        if len(parts) < 2:
+            await self.send(writer, {"type": "error",
+                                     "message": "Формат: /setmain ИМЯ КОД [КОД], например "
+                                                "/setmain Аня ХАР ИНТ."})
+            return
+        target, codes = parts[0], parts[1:]
+        player = self.state["players"].get(target)
+        if player is None:
+            known = ", ".join(self.state["players"]) or "никого"
+            await self.send(writer, {"type": "error",
+                                     "message": f"Игрока «{target}» нет в списке. Есть: {known}."})
+            return
+        result = apply_main_stats(player, codes, trusted=True)
+        if not result["ok"]:
+            if result["reason"] == STATS_BAD_CODE:
+                phrase = (f"Не понял названия. Коды: {', '.join(rules.STAT_CODES)} или "
+                          f"полностью («Харизма»). Не больше двух, без повторов.")
+            else:
+                phrase = f"Не получилось ({result['reason']})."
+            await self.send(writer, {"type": "error", "message": phrase})
+            return
+        save_state(self.state)
+        mains = ", ".join(rules.STAT_TITLES[code] for code in result["main_stats"])
+        await self.system(f"{name} задаёт основные характеристики {target}: {mains}.")
+        await self.send_state()
 
     async def give_item(self, writer, name, argument):
         """Выдать предмет игроку. Право хоста, а не владельца.
@@ -703,31 +1077,34 @@ class GameServer:
         return f"При себе ({len(player['inventory'])} из {INVENTORY_LIMIT}): {line}"
 
     async def add_fact(self, writer, name, text):
-        """Закрепляет факт, известный всем. Приватные факты приходят от рассказчика."""
+        """Пишет запись в журнал, известную всем. Личные записи приходят из личных блоков сцены."""
         text = " ".join(text.split())
         if not text:
             await self.send(writer, {"type": "error",
-                                     "message": "Формат: /know ТЕКСТ. Факт закрепляется "
-                                                "навсегда и не попадает под сжатие."})
+                                     "message": "Формат: /know ТЕКСТ. Запись остаётся "
+                                                "в журнале и не попадает под сжатие."})
             return
-        knowledge, dropped = merge_knowledge(self.state["knowledge"], [{"text": text, "knows": []}])
+        knowledge, dropped = merge_knowledge(self.state["knowledge"],
+                                             [{"text": text, "knows": [],
+                                               "round": self.state.get("round") or 0}])
         self.state["knowledge"] = knowledge
         save_state(self.state)
-        # Закрепление объявляем всем: так тихо подложить себе «я нашёл легендарный меч»
-        # не получится, а хост всегда может убрать факт через /forget.
-        await self.system(f"{name} закрепил факт: {text}")
+        # Запись объявляем всем: так тихо подложить себе «я нашёл легендарный меч»
+        # не получится, а хост всегда может убрать её через /forget.
+        await self.system(f"{name} записал в журнал: {text}")
         if dropped:
-            print(f"вытеснено закреплённых фактов по лимиту: {dropped}")
+            print(f"вытеснено записей журнала по лимиту: {dropped}")
         await self.send_state()
 
     def knowledge_report(self, name):
         facts = knowledge_for(self.state["knowledge"], name)
         if not facts:
-            return "Закреплённых фактов, известных тебе, нет."
+            return "В журнале пока ничего нет."
         numbered = "\n".join(
-            f"{number}. {entry['text']}" + (" — знаешь только ты" if entry["secret"] else "")
+            f"{number}. " + (f"[раунд {entry['round']}] " if entry["round"] else "")
+            + entry["text"] + (" — знаешь только ты" if entry["secret"] else "")
             for number, entry in enumerate(facts, 1))
-        return f"Тебе известно ({len(facts)}):\n{numbered}"
+        return f"Твой журнал ({len(facts)}):\n{numbered}"
 
     async def forget_fact(self, writer, name, argument):
         """Номер берётся из СВОЕГО списка /knowledge: чужие тайны нумеровать нечем."""
@@ -742,21 +1119,86 @@ class GameServer:
         self.state["knowledge"] = [entry for entry in self.state["knowledge"]
                                    if entry["text"] != target]
         save_state(self.state)
-        await self.system(f"{name} снял закреплённый факт: {target}")
+        await self.system(f"{name} убрал из журнала запись: {target}")
         await self.send_state()
 
     def apply_conditions(self, conditions):
         """Навязанные эффекты от рассказчика. Вызывается под блокировкой из resolve_round.
 
-        Инвариант 1 не нарушен: conditions — свободный текст, из него ничего не считается.
-        Это память о навешенном эффекте, а не механика. ХП по-прежнему меняет только человек.
+        Возвращает [(имя, текст, срок)] по навешенным — сервер объявляет их игрокам.
+        Объявляем намеренно: эффект теперь имеет срок и исчезнет сам, и если про его
+        появление не сказать, игрок увидит только исчезновение и решит, что это сбой.
+
+        Инвариант 1 не нарушен: текст эффекта свободный, из него ничего не считается.
+        Единственное, что код берёт у модели, — СРОК, и он зажат в 1..CONDITION_ROUNDS_MAX
+        (state.clean_conditions). ХП по-прежнему меняет только человек.
         """
-        limit = PLAYER_TEXT_LIMITS["conditions"]
-        for name, text in conditions.items():
+        applied = []
+        for name, entry in (conditions or {}).items():
             player = self.state["players"].get(name)
             if player is None:
                 continue
-            player["conditions"] = "" if text.casefold() in CONDITION_CLEARED else text[:limit]
+            text, rounds = entry if isinstance(entry, tuple) else (entry, None)
+            text = " ".join(str(text).split())
+            if not text or text.casefold() in CONDITION_CLEARED:
+                # Снимать эффекты рассказчик больше не умеет: это делает код по сроку.
+                # Хосту говорим, потому что «нет» в блоке значит, что модель ещё живёт
+                # прежним форматом, и это видно только в консоли.
+                print(f"состояние {name}: «{text}» — снимать эффекты рассказчику нельзя, "
+                      f"срок отслеживает игра")
+                continue
+            rounds = rounds if rounds is not None else CONDITION_DEFAULT_ROUNDS
+            add_condition(player, text[:CONDITION_CHARS], rounds)
+            # Обратно читаем из состояния: clean_conditions мог зажать срок по потолку
+            # или обновить уже висящий эффект, и объявлять надо то, что получилось.
+            final = next((item for item in player["conditions"]
+                          if item["text"].casefold() == text[:CONDITION_CHARS].casefold()), None)
+            applied.append((name, final["text"], final["rounds"]) if final
+                           else (name, text[:CONDITION_CHARS], rounds))
+        return applied
+
+    def expire_conditions(self):
+        """Снимает эффекты, у которых кончился срок. Вызывается под блокировкой раз в раунд.
+
+        Возвращает [(имя, текст)] по снятым. Снимает КОД, а не модель, и это второе
+        исправление того же бага: на живой партии модель навесила «Ранен (стабилизирован)»
+        и больше про эффект не вспомнила — он остался в карточке до конца сессии.
+        """
+        gone = []
+        for name, player in self.state["players"].items():
+            for text in tick_conditions(player):
+                gone.append((name, text))
+        return gone
+
+    async def condition_cmd(self, writer, name, argument):
+        """/cond ТЕКСТ — навесить себе эффект БЕЗ срока. /cond нет — снять все свои.
+
+        Бессрочный, в отличие от эффектов рассказчика: игрок ставит его себе сам и сам
+        же снимает, поэтому залипнуть у него он может только по своей воле. Без аргумента
+        показывает текущие — как остальные команды карточки.
+        """
+        player = self.state["players"].get(name)
+        if player is None:
+            await self.send(writer, {"type": "error", "message": "Тебя нет в списке игроков."})
+            return
+        argument = " ".join(argument.split())
+        if not argument:
+            current = conditions_line(player)
+            await self.send(writer, {"type": "system",
+                                     "message": f"Состояние сейчас: {current or 'ничего не висит'}. "
+                                                f"/cond ТЕКСТ навесить, /cond нет снять всё."})
+            return
+        if argument.casefold() in CONDITION_CLEARED:
+            player["conditions"] = []
+            save_state(self.state)
+            await self.send(writer, {"type": "system", "message": "Все эффекты сняты."})
+            await self.send_state()
+            return
+        add_condition(player, argument[:CONDITION_CHARS], rounds=None)
+        save_state(self.state)
+        await self.send(writer, {"type": "system",
+                                 "message": f"Состояние: {conditions_line(player)}"})
+        await self.send_state()
 
     def roll_death_saves(self):
         """Спасброски всех умирающих. Вызывается под блокировкой ДО сборки промпта.
@@ -774,7 +1216,11 @@ class GameServer:
         for name, player in self.state["players"].items():
             if state_of(player) != DYING:
                 continue
-            check = rules.death_save(name)
+            # Карточка, а не имя: modifier читает характеристики из неё. Спасброску
+            # от смерти бонус не положен по правилам, и DEATH_SAVE отсутствует в таблице
+            # видов проверок — так что содержимое карточки здесь ни на что не влияет,
+            # но шов остаётся единым: actor всегда карточка.
+            check = rules.death_save(player)
             result = apply_death_save(player, check["roll"])
             if result["ok"]:
                 results.append((name, result))
@@ -802,14 +1248,23 @@ class GameServer:
             results.append((name, result))
         return results
 
-    async def resolve_round(self):
+    async def resolve_round(self, auto=False):
+        """Разрешает раунд. auto=True — запуск не по команде, а «все заявились».
+
+        Разница только в молчании: у автозапуска два безобидных повода ничего не сделать
+        (раунд уже идёт, заявок не осталось), и объявлять их на весь стол значило бы
+        спамить чат после каждой заявки. Проверки при этом остаются те же и под той же
+        блокировкой — состояние между быстрой проверкой в maybe_resolve и захватом
+        блокировки могло измениться.
+        """
         async with self.lock:
             if self.resolving:
-                await self.system("Раунд уже обрабатывается, подожди рассказчика.")
+                if not auto:
+                    await self.system("Раунд уже обрабатывается, подожди рассказчика.")
                 return
             # Заявка могла быть подана до того, как персонаж упал: /hp или урон
-            # рассказчика меняют состояние между заявкой и /go. Проверяем ещё раз здесь,
-            # потому что состояние на момент РАЗРЕШЕНИЯ раунда важнее, чем на момент ввода.
+            # рассказчика меняют состояние между заявкой и запуском раунда. Проверяем ещё
+            # раз здесь, потому что состояние на момент РАЗРЕШЕНИЯ важнее, чем на момент ввода.
             refused = [name for name in self.actions
                        if not can_act(self.state["players"].get(name, {}))]
             for name in refused:
@@ -818,7 +1273,8 @@ class GameServer:
             dying = [name for name, player in self.state["players"].items()
                      if state_of(player) == DYING]
             if not self.actions and not dying:
-                await self.system("Нет действий для обработки.")
+                if not auto:
+                    await self.system("Нет действий для обработки.")
                 return
             # Раунд с одними спасбросками — законный раунд, а не пустой: умирающий имеет
             # право прокрутить свои три броска, даже если он в отряде один и заявлять
@@ -860,8 +1316,6 @@ class GameServer:
             # и оставил бы resolving=True навсегда, то есть сервер перестал бы вести раунды.
             public = scene.get("public") or ""
             private = clean_private(scene.get("private"))
-            options = clean_options(scene.get("options"))
-            facts = scene.get("knowledge") or []
             conditions = scene.get("conditions") or {}
             items = scene.get("items") or {}
             health = scene.get("hp") or {}
@@ -870,12 +1324,14 @@ class GameServer:
                 # чтобы заявки вернулись в очередь и раунд не сгорел.
                 error = "рассказчик вернул пустой ответ"
         if error:
-            public, private, options, facts, conditions, items, health = "", {}, [], [], {}, {}, {}
+            public, private, conditions, items, health = "", {}, {}, {}, {}
 
         async with self.lock:
             self.resolving = False
             loot = []
             hurt = []
+            effects = []
+            expired = []
             if error:
                 # Действия возвращаем, чтобы раунд не сгорел. Сцену не портим текстом ошибки.
                 for player_name, action in actions.items():
@@ -886,14 +1342,23 @@ class GameServer:
             else:
                 self.state["story"] = public
                 self.state["private"] = private
-                self.state["options"] = options
-                knowledge, dropped = merge_knowledge(self.state["knowledge"], facts)
+                # Личный блок ложится в журнал игрока. Это замена блока ЗНАНИЕ: раньше
+                # модель отбирала «что запомнить» отдельной строкой, и отбирала плохо —
+                # пересказывала уже записанное и путала, кому что известно. Личный блок
+                # для этого годится лучше по построению: он и есть «то, что узнал только
+                # он», адресат в нём уже указан маркером, а повторы снимает merge_knowledge.
+                journal = [{"text": text, "knows": [player_name], "round": round_number}
+                           for player_name, text in private.items()]
+                knowledge, dropped = merge_knowledge(self.state["knowledge"], journal)
                 self.state["knowledge"] = knowledge
                 if dropped:
-                    print(f"вытеснено закреплённых фактов по лимиту: {dropped}")
-                self.apply_conditions(conditions)
+                    print(f"вытеснено записей журнала по лимиту: {dropped}")
+                effects = self.apply_conditions(conditions)
                 loot = self.apply_scene_items(items)
                 hurt = self.apply_scene_hp(health)
+                # Сроки эффектов тикают ПОСЛЕ навешивания новых: иначе эффект, выданный
+                # в этой же сцене на один раунд, исчез бы, не дожив до следующей.
+                expired = self.expire_conditions()
                 self.state["history"].append({"round": round_number, "actions": actions,
                                               "rolls": rolls, "public": public, "private": private})
                 self.state["round"] = round_number + 1
@@ -918,6 +1383,14 @@ class GameServer:
         # Изменения сумок объявляются отдельно, а не только цифрами в карточке: код применил
         # чужое решение, и это должно быть видно, иначе бред заметят через час.
         await self.announce_items(loot)
+        # Эффекты объявляются по той же причине, и особенно их СНЯТИЕ: снимает их код по
+        # сроку, и без объявления игрок увидел бы, что «отравлен» пропал из карточки сам,
+        # то есть решил бы, что это сбой.
+        for name, text, rounds in effects:
+            await self.system(f"{name} получает состояние: {text}"
+                              + (f", {rounds_word(rounds)}." if rounds else "."))
+        for name, text in expired:
+            await self.system(f"{name} больше не «{text}»: срок эффекта вышел.")
         # Здоровье — после сцены и по той же причине, только цена выше: смерть персонажа
         # не должна быть выводом из прозы, её объявляет игра.
         for name, result in hurt:
@@ -925,6 +1398,15 @@ class GameServer:
         await self.send_state()
         # Сжатие запускаем после рассылки сцены, чтобы игроки не ждали лишний запрос.
         asyncio.create_task(self.maybe_compress())
+        # Пока шла генерация, игроки могли заявить действия на следующий раунд: их вызовы
+        # maybe_resolve отбились по resolving=True, и без этой строки очередь висела бы
+        # до чьей-нибудь новой заявки. Отдельной задачей, а не вызовом: иначе цепочка
+        # заготовленных раундов росла бы стеком вызовов.
+        #
+        # Важно, что это ПОСЛЕ ветки ошибки с её return: при недоступной модели заявки
+        # возвращаются в очередь, ожидающих не остаётся, и автоперезапуск здесь молотил бы
+        # по API в цикле.
+        asyncio.create_task(self.maybe_resolve())
 
     def context_report(self):
         """Что уйдёт в модель на следующем раунде."""
@@ -934,6 +1416,8 @@ class GameServer:
         used = prompt_builder.estimate_tokens(text)
         knowledge = self.state.get("knowledge") or []
         secret_facts = sum(1 for entry in knowledge if entry.get("knows"))
+        # Сколько журнал СТОИЛ БЫ, если вернуть его модели. Сам он в промпт больше не идёт,
+        # но это то число, которое понадобится, когда речь снова зайдёт о памяти рассказчика.
         pinned = prompt_builder.knowledge_block(knowledge)
         timeline = prompt_builder.events_block(self.state.get("events"))
         return (f"Контекст: ~{used} из {self.settings.context_budget_tokens} токенов. "
@@ -941,10 +1425,10 @@ class GameServer:
                 f"Свёрнуто событий {len(self.state.get('events') or [])}, "
                 f"{len(timeline)} из {self.settings.digest_max_chars} симв шкалы, "
                 f"~{prompt_builder.estimate_tokens(timeline)} токенов. "
-                f"Закреплено фактов {len(knowledge)} из {KNOWLEDGE_LIMIT}, из них тайных "
-                f"{secret_facts}, ~{prompt_builder.estimate_tokens(pinned)} токенов, не сжимаются. "
-                f"Личных блоков в сцене {len(self.state.get('private') or {})}, "
-                f"вариантов действий {len(self.state.get('options') or [])}. "
+                f"В журнале записей {len(knowledge)} из {KNOWLEDGE_LIMIT}, из них личных "
+                f"{secret_facts}; в промпт журнал НЕ идёт "
+                f"(стоил бы ~{prompt_builder.estimate_tokens(pinned)} токенов). "
+                f"Личных блоков в сцене {len(self.state.get('private') or {})}. "
                 f"Ждут сжатия {len(overflow)} ходов.")
 
     def events_report(self):

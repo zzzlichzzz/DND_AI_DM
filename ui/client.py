@@ -16,11 +16,83 @@ HINT_OFFLINE = "Подключись, затем опиши персонажа: 
 PRIVATE_HEADER = "Только для тебя"
 # Палитра: основной текст, приглушённый, золотой акцент, светлое золото для личного текста.
 INK, DIM, GOLD, PALE_GOLD = "#f4f1ea", "#aeb6c5", "#d5a85b", "#e8d9b5"
-HINT_NO_SKILLS = ("Умения не заданы — рассказчик не знает, что ты умеешь.   "
-                  "/skills взлом, скрытность, убеждение   •   /desc, /traits, /sheet, /help")
+# Затычка заменена настоящим интерфейсом (этап 10): подсказка ведёт к кнопке окна,
+# а не к набору команд вручную.
+HINT_NO_SKILLS = "Умения не заданы — заполни карточку: кнопка «Персонаж» справа"
 # Порядок и подписи полей карточки в панели игроков. Тот же порядок, что в промпте.
+# conditions здесь НЕТ: это список эффектов со сроками, его печатает conditions_text.
 SHEET_ORDER = (("description", ""), ("traits", "характер"), ("skills", "умения"),
-               ("inventory", "при себе"), ("conditions", "состояние"), ("mood", "настроение"))
+               ("inventory", "при себе"), ("mood", "настроение"))
+
+# Копия dnd/rules.py:STAT_CODES и dnd/server.py:LIMITS_MESSAGE. Клиенту запрещено
+# импортировать dnd (инвариант 2), а живое подключение сверяет числа сообщением limits —
+# копия нужна только чтобы окно работало до его прихода и при мусорном сообщении.
+STAT_CODES = ("СИЛ", "ЛОВ", "ТЕЛ", "ИНТ", "МДР", "ХАР")
+STAT_TITLES = {"СИЛ": "Сила", "ЛОВ": "Ловкость", "ТЕЛ": "Телосложение",
+               "ИНТ": "Интеллект", "МДР": "Мудрость", "ХАР": "Харизма"}
+# Что покрывает характеристика при живом рассказчике. Формулировки про действия,
+# а не про правила: игрок решает, что заявлять, глядя на сильные стороны персонажа.
+# Упоминание /aid у Мудрости — не украшение: modifier читает AID именно отсюда.
+STAT_HINTS = {
+    "СИЛ": "Тяжёлые грузы, взлом грубой силой, удержать дверь, забраться без лестницы.",
+    "ЛОВ": "Скрытность, акробатика, ловушки и западни, стрельба, кто действует первым.",
+    "ТЕЛ": "Выносливость, сопротивление яду и болезни, держать удар, не утонуть.",
+    "ИНТ": "Память и знания, головоломки, древние языки, оценка стоимости редкой вещи.",
+    "МДР": "Внимательность, чутьё на ложь, выживание, первая помощь. "
+           "От Мудрости идёт бросок помощи лежащему (/aid).",
+    "ХАР": "Убеждение, обман, торг, первое впечатление, выступление перед толпой.",
+}
+DEFAULT_LIMITS = {"description": 120, "traits": 60, "skills": 100,
+                  "mood": 60, "class_name": 24,
+                  "stat_min": 1, "stat_max": 20, "main_max": 2,
+                  "condition_chars": 60, "conditions_max": 4}
+
+
+def stat_modifier(value):
+    """Копия dnd/rules.py:stat_modifier — предпросмотр модификатора в окне."""
+    return (int(value) - 10) // 2
+
+
+class Tooltip:
+    """Всплывающая подсказка. В tkinter её нет, поэтому двадцать строк здесь.
+
+    Подсказка привязана к виджету и умирает вместе с ним: строки характеристик
+    пересоздаются при каждом шаге раскладки, и висящие за мёртвыми ярлыками окна
+    превратились бы в мусор на экране.
+    """
+
+    def __init__(self, widget, text):
+        self.widget = widget
+        self.text = text
+        self.tip = None
+        widget.bind("<Enter>", self.show)
+        widget.bind("<Leave>", self.hide)
+        widget.bind("<ButtonPress>", self.hide)
+
+    def show(self, _event=None):
+        if self.tip is not None:
+            return
+        # Чуть ниже виджета, но не дальше края экрана: подсказка у нижней границы
+        # обязана раскрыться НАД виджетом, иначе её саму не видно.
+        self.tip = tk.Toplevel(self.widget)
+        self.tip.wm_overrideredirect(True)
+        label = tk.Label(self.tip, text=self.text, justify="left", bg="#11141a",
+                         fg="#f4f1ea", relief="solid", borderwidth=1, wraplength=280,
+                         padx=8, pady=5, font=("Segoe UI", 9))
+        label.pack()
+        self.tip.update_idletasks()
+        width = self.tip.winfo_reqwidth()
+        height = self.tip.winfo_reqheight()
+        x = self.widget.winfo_rootx() + 14
+        below = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
+        screen_h = self.widget.winfo_screenheight()
+        y = below if below + height < screen_h else self.widget.winfo_rooty() - height - 6
+        self.tip.wm_geometry(f"+{max(0, min(x, self.widget.winfo_screenwidth() - width))}+{y}")
+
+    def hide(self, _event=None):
+        if self.tip is not None:
+            self.tip.destroy()
+            self.tip = None
 
 
 def inventory_line(items):
@@ -45,11 +117,14 @@ DEATH_FAILS_NEEDED = 3
 
 
 def condition_line(player):
-    """Состояние персонажа словами. Копия dnd/state.py:condition_line.
+    """Состояние машины смерти словами. Копия dnd/state.py:condition_line.
 
     Считается на клиенте из полей, а не приходит готовой строкой, потому что состояние
     надо показывать в карточке при КАЖДОЙ перерисовке, а не только в момент изменения:
     игрок, подключившийся посреди боя, обязан увидеть, что его товарищ умирает.
+
+    Состояния «стабилизирован» больше нет: три успешных спасброска поднимают персонажа
+    на ноги, поэтому между «при смерти» и «жив» ничего не осталось.
     """
     player = player if isinstance(player, dict) else {}
     if player.get("dead"):
@@ -60,12 +135,426 @@ def condition_line(player):
         return ""
     if hp > 0:
         return ""
-    if player.get("stable"):
-        return "стабилизирован, без сознания"
     successes = player.get("death_successes") or 0
     failures = player.get("death_failures") or 0
     return (f"при смерти, успехов {successes} из {DEATH_SAVES_NEEDED}, "
             f"провалов {failures} из {DEATH_FAILS_NEEDED}")
+
+
+def rounds_word(count):
+    """«1 раунд», «2 раунда», «5 раундов». Копия dnd/state.py:rounds_word.
+
+    Копия, а не импорт, по тому же правилу, что и остальные: клиенту запрещено
+    импортировать dnd (инвариант 2). Два разных написания одного срока читались бы
+    как разные механики, поэтому наборы сверяют эти функции дословно.
+    """
+    count = abs(int(count))
+    if count % 10 == 1 and count % 100 != 11:
+        return f"{count} раунд"
+    if count % 10 in (2, 3, 4) and count % 100 not in (12, 13, 14):
+        return f"{count} раунда"
+    return f"{count} раундов"
+
+
+def conditions_text(player):
+    """«отравлен (2 раунда), хромает» — копия dnd/state.py:conditions_line.
+
+    Эффекты приходят списком записей со сроком. Мусор от сервера окно не роняет:
+    строка из старого сейва понимается как один бессрочный эффект.
+    """
+    raw = player.get("conditions") if isinstance(player, dict) else None
+    if isinstance(raw, str):
+        return " ".join(raw.split())
+    if not isinstance(raw, list):
+        return ""
+    parts = []
+    for entry in raw:
+        if isinstance(entry, str):
+            entry = {"text": entry, "rounds": None}
+        if not isinstance(entry, dict):
+            continue
+        text = " ".join(str(entry.get("text") or "").split())
+        if not text:
+            continue
+        rounds = entry.get("rounds")
+        if isinstance(rounds, int) and not isinstance(rounds, bool) and rounds > 0:
+            parts.append(f"{text} ({rounds_word(rounds)})")
+        else:
+            parts.append(text)
+    return ", ".join(parts)
+
+
+def stats_text(player):
+    """«СИЛ 12 ЛОВ 16 …» для панели игроков. Копия dnd/state.py:stats_line по той же
+    причине, что и inventory_line: клиенту запрещено импортировать dnd."""
+    stats = player.get("stats") if isinstance(player, dict) else None
+    if not isinstance(stats, dict) or not stats:
+        return ""
+    parts = []
+    for code in STAT_CODES:
+        value = stats.get(code)
+        if isinstance(value, int) and not isinstance(value, bool):
+            parts.append(f"{code} {value}")
+    return " ".join(parts)
+
+
+# Каждому полю карточки — своя команда. Ключи схемы и команды сервера исторически
+# не совпадают (description -> /desc), поэтому соответствие живёт одной таблицей.
+# conditions здесь НЕТ: эффекты навешивает рассказчик со сроком, а /cond игрока — отдельная
+# команда с другим смыслом, и окно её не отправляет.
+FIELD_COMMANDS = {"class_name": "/class", "description": "/desc", "traits": "/traits",
+                  "skills": "/skills", "mood": "/mood"}
+
+
+class CharacterWindow:
+    """Окно создания и правки персонажа (этап 10).
+
+    Вся подача и ввод — здесь; итог уходит на сервер обычными командами, и окно само
+    ничего не пишет в состояние клиента. Кнопки «+»/«−» шагают по ЗНАЧЕНИЯМ выданного
+    набора, а не прибавляют единицу: сервер кинул 4d6 без худшего и проверяет, что
+    раскладка — перестановка его набора, поэтому «+1» создало бы число, которого никто
+    не бросал, и законно её отверг бы.
+    """
+
+    def __init__(self, client):
+        self.client = client
+        self.top = tk.Toplevel(client.root)
+        self.top.title("Персонаж")
+        # Высота стартовая, не финальная: после сборки окно подгоняется под содержимое,
+        # иначе на крупном шрифте нижние характеристики оказываются за нижней кромкой
+        # и игрок узнаёт о них, только растянув окно руками.
+        self.top.geometry("580x680")
+        self.top.configure(bg="#171a21")
+        self.top.transient(client.root)
+        self.fitted_signature = None
+        # Закрытие крестом обязано обнулить ссылку у клиента, иначе кнопка «Персонаж»
+        # считала бы окно открытым и больше никогда его не показала.
+        self.top.protocol("WM_DELETE_WINDOW", self.close)
+        # Поля карточки: (ключ схемы, подпись). Класс первым — он определяет персонажа.
+        # Состояния здесь нет: эффекты навешивает игра со сроком, и поле для ручного
+        # ввода рядом с ними выглядело бы как способ снять чужой эффект, которым оно
+        # не является.
+        self.fields = (("class_name", "Класс"), ("description", "Описание"),
+                       ("traits", "Характер"), ("skills", "Умения"),
+                       ("mood", "Настроение"))
+        self.entries = {}
+        self.counters = {}
+        self.main_vars = {code: tk.IntVar(value=0) for code in STAT_CODES}
+        self.mains_initialized = False
+        # Разложение: код характеристики -> выбранное значение или None.
+        self.assign = {}
+        self.offer_signature = None
+        self.reroll_button = None
+        self.save_button = None
+        self.stats_head = None
+        self.status_label = None
+        self.build()
+        self.refresh()
+        self.fit_height()
+
+    def fit_height(self):
+        """Подгоняет высоту окна под содержимое, не выше экрана.
+
+        Требуемая высота считается самим Tk по настоящим шрифтам и отступам, а не
+        подобрана на глаз: при масштабировании Windows 125-150% вёрстка «на глаз»
+        режет низ. Ручное растягивание пользователем не перетирается: подгонка
+        повторяется только когда сменился предложенный набор — то есть изменилась
+        сама структура, а не значения в уже видимых строках.
+        """
+        try:
+            self.top.update_idletasks()
+            needed = self.top.winfo_reqheight()
+            limit = self.top.winfo_screenheight() - 120
+            self.top.geometry(f"580x{max(420, min(needed, limit))}")
+        except tk.TclError:
+            pass
+
+    def build(self):
+        head = tk.Frame(self.top, bg="#171a21")
+        head.pack(fill="x", padx=14, pady=(12, 4))
+        tk.Label(head, text="Карточка персонажа", fg="#f4f1ea", bg="#171a21",
+                 font=("Segoe UI", 13, "bold")).pack(side="left")
+        tk.Label(head, text="подробности рассказываются в игре, а не здесь",
+                 fg="#6b7280", bg="#171a21", font=("Segoe UI", 8, "italic")).pack(side="right")
+        sheet = tk.Frame(self.top, bg="#20252f", padx=12, pady=10)
+        sheet.pack(fill="x", padx=12)
+        for key, label in self.fields:
+            row = tk.Frame(sheet, bg="#20252f")
+            row.pack(fill="x", pady=2)
+            tk.Label(row, text=label, fg="#aeb6c5", bg="#20252f",
+                     width=11, anchor="w", font=("Segoe UI", 9)).pack(side="left")
+            entry = tk.Entry(row, bg="#2d3440", fg="#f4f1ea", insertbackground="white",
+                             relief="flat", font=("Segoe UI", 10))
+            entry.pack(side="left", fill="x", expand=True, ipady=3)
+            counter = tk.Label(row, text="", width=4, fg="#6b7280", bg="#20252f",
+                               font=("Segoe UI", 8), anchor="e")
+            counter.pack(side="left", padx=(6, 0))
+            entry.bind("<KeyRelease>", lambda _event, key=key: self.update_counter(key))
+            self.entries[key] = entry
+            self.counters[key] = counter
+        mains_note = tk.Label(
+            self.top,
+            text="Основная характеристика класса — к проверкам по ней идёт бонус "
+                 f"мастерства (+{self.client.limits.get('proficiency', 2)}), "
+                 "не больше двух.",
+            fg="#aeb6c5", bg="#171a21", anchor="w", justify="left",
+            wraplength=540, font=("Segoe UI", 9))
+        mains_note.pack(fill="x", padx=14, pady=(10, 2))
+        Tooltip(mains_note,
+                "Бонус мастерства добавляется к броскам d20 по выбранной характеристике. "
+                "Например, жрец с основной Мудростью помогает лежащему лучше: бросок помощи "
+                "идёт от МДР.")
+        mains = tk.Frame(self.top, bg="#171a21")
+        mains.pack(fill="x", padx=14)
+        self.main_checks = {}
+        self.main_hints = {}
+        for code in STAT_CODES:
+            # В подписи только сокращение: шесть подписей вида «Телосложение (ТЕЛ)» не
+            # укладывались в ряд и последние характеристики уезжали за кромку окна.
+            # Полное имя и смысл никуда не делись — они в подсказке по наведению.
+            self.main_checks[code] = tk.Checkbutton(
+                mains, text=code, variable=self.main_vars[code],
+                command=lambda c=code: self.on_main(c), bg="#171a21", fg="#f4f1ea",
+                selectcolor="#2d3440", activebackground="#171a21",
+                activeforeground="#f4f1ea", font=("Segoe UI", 9))
+            self.main_checks[code].pack(side="left", padx=(0, 10))
+            self.main_hints[code] = Tooltip(
+                self.main_checks[code], f"{STAT_TITLES[code]} ({code}). {STAT_HINTS[code]}")
+        self.stats_head = tk.Label(self.top, text="", fg="#d5a85b", bg="#171a21",
+                                   anchor="w", justify="left", wraplength=540,
+                                   font=("Segoe UI", 9))
+        self.stats_head.pack(fill="x", padx=14, pady=(10, 2))
+        self.stats_frame = tk.Frame(self.top, bg="#171a21")
+        self.stats_frame.pack(fill="both", expand=True, padx=14)
+        buttons = tk.Frame(self.top, bg="#171a21")
+        buttons.pack(fill="x", padx=14, pady=(8, 4))
+        self.reroll_button = tk.Button(buttons, text="Бросить заново", command=self.reroll,
+                                       bg="#353d4d", fg="white", relief="flat", padx=10)
+        self.reroll_button.pack(side="left")
+        # Правило переброса видно по наведению, а не объясняется абзацем в интерфейсе:
+        # до сохранения это обычное действие, после — кнопка всё равно выключена.
+        Tooltip(self.reroll_button,
+                "Переброс бесплатен, пока набор не сохранён. После сохранения характеристики "
+                "меняет только хост командой /setstat.")
+        self.save_button = tk.Button(buttons, text="Сохранить", command=self.save,
+                                     bg="#35a370", fg="white", relief="flat", padx=14)
+        self.save_button.pack(side="right")
+        self.status_label = tk.Label(self.top, text="", fg="#d98f6a", bg="#171a21",
+                                     anchor="w", justify="left", wraplength=540,
+                                     font=("Segoe UI", 8))
+        self.status_label.pack(fill="x", padx=14, pady=(0, 10))
+
+    def player(self):
+        players = self.client.state.get("players") if isinstance(self.client.state, dict) else None
+        me = players.get(self.client.name) if isinstance(players, dict) else None
+        return me if isinstance(me, dict) else {}
+
+    def locked(self):
+        """Непустой stats означает сохранённый набор — тот же признак, что на сервере.
+
+        Отдельного флага нет намеренно, как и в dnd/state.py: противоречие «заперто,
+        но значений четыре» невозможно по построению.
+        """
+        stats = self.player().get("stats")
+        return isinstance(stats, dict) and bool(stats)
+
+    def close(self):
+        self.client.char_window = None
+        self.top.destroy()
+
+    def update_counter(self, key):
+        limit = self.client.limits.get(key, 120)
+        left = limit - len(self.entries[key].get())
+        color = "#e0555f" if left < 0 else ("#7fd6a2" if left * 4 < limit else "#6b7280")
+        self.counters[key].configure(text=str(left), fg=color)
+
+    def on_main(self, code):
+        chosen = [c for c in STAT_CODES if self.main_vars[c].get()]
+        max_main = int(self.client.limits.get("main_max", 2) or 2)
+        if len(chosen) > max_main and self.main_vars[code].get():
+            # Третья галочка молча снимается: разрешённых мест два, и это видно сразу,
+            # а не отказом сервера после отправки.
+            self.main_vars[code].set(0)
+
+    def remaining(self):
+        """Свободные значения набора: выданное минус уже разложенное."""
+        offer = list(self.offer_values())
+        for value in (v for v in self.assign.values() if v is not None):
+            if value in offer:
+                offer.remove(value)
+        return sorted(offer)
+
+    def offer_values(self):
+        """Предложенный набор или пусто. Мусор от сервера окно не роняет."""
+        raw = self.player().get("stat_offer")
+        if not isinstance(raw, list) or len(raw) != len(STAT_CODES):
+            return []
+        values = [value for value in raw
+                  if isinstance(value, int) and not isinstance(value, bool)]
+        return values if len(values) == len(raw) else []
+
+    def step(self, code, direction):
+        """«+»/«−» выбирает следующее/предыдущее свободное значение выданного набора.
+
+        Равные значения различаются экземплярами, а не величиной: при наборе 12,12,12
+        вторая «12» назначается кнопкой «+» через возврат к минимуму свободных, когда
+        больших не осталось. Так раскладка физически не может содержать число вне набора
+        или дубли сверх выпавших.
+        """
+        current = self.assign.get(code)
+        pool = self.remaining()
+        if not pool:
+            return
+        if direction > 0:
+            higher = [value for value in pool if current is None or value > current]
+            pick = min(higher) if higher else min(pool)
+        else:
+            lower = [value for value in pool if current is None or value < current]
+            pick = max(lower) if lower else max(pool)
+        self.assign[code] = pick
+        self.rebuild_stats()
+
+    def reroll(self):
+        # Кнопка остаётся транспортом: переброс делает та же команда /statroll.
+        self.client.send("/statroll")
+
+    def save(self):
+        client = self.client
+        if not client.sock:
+            client.status.configure(text="Нет подключения к серверу")
+            return
+        over = [label for key, label in self.fields
+                if len(self.entries[key].get()) > client.limits.get(key, 120)]
+        if over:
+            messagebox.showerror("Слишком длинно", "Сократи поля: " + ", ".join(over))
+            return
+        commands = [f"{FIELD_COMMANDS[key]} {self.entries[key].get().strip()}"
+                    for key, _label in self.fields if self.entries[key].get().strip()]
+        mains = [code for code in STAT_CODES if self.main_vars[code].get()]
+        complete = bool(self.offer_values()) \
+            and all(value is not None for value in self.assign.values()) \
+            and set(self.assign) == set(STAT_CODES)
+        partial = any(value is not None for value in self.assign.values()) and not complete
+        if not self.locked():
+            if mains:
+                commands.append("/main " + " ".join(mains))
+            if complete:
+                pairs = " ".join(f"{code}={self.assign[code]}" for code in STAT_CODES)
+                commands.append("/stats " + pairs)
+            elif partial:
+                answer = messagebox.askyesno(
+                    "Раскладка не полна",
+                    "Не все значения разложены. Сохранить карточку без характеристик?")
+                if not answer:
+                    return
+                self.status_label.configure(
+                    text="Сохранено без характеристик: раскладка не была полной.")
+        for command in commands:
+            client.send(command)
+        # Подтверждением служит ответ сервера и новое состояние: локально числа
+        # «сохранёнными» не объявляются — запертость решает только сервер.
+        if complete and not self.locked():
+            self.status_label.configure(text="Отправлено. Запирание подтвердит сервер.")
+
+    def rebuild_stats(self):
+        for widget in self.stats_frame.winfo_children():
+            widget.destroy()
+        stats = self.player().get("stats")
+        stats = stats if isinstance(stats, dict) else {}
+        offer = self.offer_values()
+        if self.locked():
+            self.stats_head.configure(
+                text="Характеристики сохранены. Дальше их меняет только хост.")
+            for code in STAT_CODES:
+                value = stats.get(code)
+                shown = f"{value} ({stat_modifier(value):+d})" \
+                    if isinstance(value, int) and not isinstance(value, bool) else "—"
+                title = tk.Label(self.stats_frame,
+                                 text=f"{STAT_TITLES[code]}: {shown}",
+                                 fg="#6b7280", bg="#171a21", width=24, anchor="w",
+                                 font=("Segoe UI", 10))
+                title.grid(row=STAT_CODES.index(code), column=0, columnspan=3,
+                           sticky="w", pady=2)
+                Tooltip(title, STAT_HINTS[code])
+            self.reroll_button.configure(state="disabled")
+            return
+        self.reroll_button.configure(state="normal")
+        if offer:
+            signature = tuple(sorted(offer))
+            if signature != self.offer_signature:
+                # Новый бросок — новое разложение. Старый выбор стирается только здесь:
+                # обновления состояния по чужим поводам не должны сносить ввод.
+                self.offer_signature = signature
+                self.assign = {code: None for code in STAT_CODES}
+                # Структура изменилась (появились шесть строк) — окно обязано показать
+                # их целиком, а не ждать, пока игрок догадается растянуть рамку.
+                self.fit_height()
+            self.stats_head.configure(
+                text=f"Разложи предложенный набор по характеристикам: "
+                     f"{', '.join(str(v) for v in sorted(offer, reverse=True))}")
+            for code in STAT_CODES:
+                row = STAT_CODES.index(code)
+                current = self.assign.get(code)
+                mark = f"{current} ({stat_modifier(current):+d})" if current is not None else "—"
+                title = tk.Label(self.stats_frame, text=STAT_TITLES[code],
+                                 fg="#f4f1ea", bg="#171a21",
+                                 width=12, anchor="w", font=("Segoe UI", 10))
+                title.grid(row=row, column=0, sticky="w", pady=1)
+                Tooltip(title, STAT_HINTS[code])
+                tk.Label(self.stats_frame, text=mark, fg="#d5a85b", bg="#171a21",
+                         width=8, anchor="center", font=("Segoe UI", 10, "bold")).grid(
+                    row=row, column=1)
+                tk.Button(self.stats_frame, text="−", command=lambda c=code: self.step(c, -1),
+                          bg="#353d4d", fg="white", relief="flat", width=3).grid(row=row,
+                                                                                 column=2)
+                tk.Button(self.stats_frame, text="+", command=lambda c=code: self.step(c, 1),
+                          bg="#353d4d", fg="white", relief="flat", width=3).grid(row=row,
+                                                                                 column=3,
+                                                                                 padx=(6, 0),
+                                                                                 pady=1)
+            free = sorted(offer)
+            for value in (v for v in self.assign.values() if v is not None):
+                if value in free:
+                    free.remove(value)
+            tail = ", ".join(str(value) for value in free) or "всё разложено"
+            tk.Label(self.stats_frame, text=f"Осталось разложить: {tail}",
+                     fg="#aeb6c5", bg="#171a21", anchor="w",
+                     font=("Segoe UI", 9, "italic")).grid(row=len(STAT_CODES), column=0,
+                                                          columnspan=4, sticky="w", pady=(8, 0))
+        else:
+            self.assign = {}
+            self.offer_signature = None
+            self.stats_head.configure(
+                text="Набор ещё не брошен. Нажми «Бросить заново» — кубик кидает сервер.")
+
+    def refresh(self):
+        """Синхронизация окна с последним состоянием сервера.
+
+        Текстовые поля перезаписываются, только если в них сейчас не печатают: иначе
+        каждое чужое действие стирало бы ввод посередине слова. Галочки основных
+        характеристик берутся из состояния один раз, дальше их ведёт игрок — иначе
+        сервер затирал бы выбор между кликами.
+        """
+        me = self.player()
+        for key, _label in self.fields:
+            fresh = me.get(key) if isinstance(me.get(key), str) else ""
+            entry = self.entries[key]
+            if entry.get() != fresh and getattr(entry, "focus_get", lambda: None)() != entry:
+                entry.delete(0, "end")
+                entry.insert(0, fresh)
+                self.update_counter(key)
+        if not self.mains_initialized:
+            mains = me.get("main_stats") if isinstance(me.get("main_stats"), list) else []
+            for code in STAT_CODES:
+                self.main_vars[code].set(1 if code in mains else 0)
+            self.mains_initialized = True
+        # Запертый набор запирает и основные характеристики: сервер бы отказал, значит
+        # и интерфейс не должен делать вид, что выбор возможен.
+        locked = self.locked()
+        checkbox_state = "disabled" if locked else "normal"
+        for code in STAT_CODES:
+            self.main_checks[code].configure(state=checkbox_state)
+        self.rebuild_stats()
 
 
 def settings_path():
@@ -125,6 +614,11 @@ class DndClient:
         # личный текст подряд, и без этого каждая запись двоилась бы.
         self.mirrored_private = ""
         self.settings = load_settings()
+        # Пределы полей и границы характеристик. Стартуют копией DEFAULT_LIMITS и
+        # перезаписываются сообщением limits от сервера: числа должны совпадать,
+        # иначе клиент разрешит больше, чем сервер примет, а хвост молча обрежется.
+        self.limits = dict(DEFAULT_LIMITS)
+        self.char_window = None
         self.inbox = queue.Queue()
         self.build()
         self.root.after(50, self.pump)
@@ -173,10 +667,6 @@ class DndClient:
         # Смерть и переход в «при смерти» красим отдельно от обычной убыли: строка
         # «Аня МЁРТВА» не должна выглядеть так же, как потеря факела.
         self.log.tag_configure("mortal", foreground="#e0555f", font=("Segoe UI", 9, "bold"))
-        # Варианты от рассказчика: клик подставляет текст в поле, но не отправляет —
-        # игрок должен иметь возможность его переписать.
-        self.options = tk.Frame(left, bg="#171a21")
-        self.options.pack(fill="x")
         # Подсказка живёт прямо над полем ввода: именно здесь игрок решает, что писать.
         self.hint = tk.Label(left, text=HINT_OFFLINE, fg="#d5a85b", bg="#171a21", anchor="w",
                              justify="left", font=("Segoe UI", 9))
@@ -187,14 +677,26 @@ class DndClient:
         self.action.pack(side="left", fill="x", expand=True, ipady=9)
         self.action.bind("<Return>", lambda _: self.send_action())
         tk.Button(action, text="Отправить действие", command=self.send_action, bg="#35a370", fg="white", relief="flat", padx=12).pack(side="left", padx=(8, 0))
-        tk.Button(action, text="Завершить раунд", command=lambda: self.send("/go"), bg="#b86b32", fg="white", relief="flat", padx=12).pack(side="left", padx=(8, 0))
-        tk.Button(right, text="Бросить d20", command=lambda: self.send("/roll"), bg="#353d4d", fg="white", relief="flat", pady=8).pack(fill="x")
+        # Кнопки «Завершить раунд» здесь БОЛЬШЕ НЕТ: раунд начинается сам, когда заявились
+        # все, кто мог. Она была лишним шагом — игроки всё равно жали её сразу после
+        # последней заявки. Команда /go на сервере осталась: ею хост запускает раунд
+        # досрочно, когда кто-то отошёл от компьютера, а стол ждать не хочет.
+        tk.Button(right, text="Персонаж", command=self.open_character, bg="#4d7cfe",
+                  fg="white", relief="flat", pady=8).pack(fill="x")
+        tk.Button(right, text="Бросить d20", command=lambda: self.send("/roll"), bg="#353d4d", fg="white", relief="flat", pady=8).pack(fill="x", pady=(6, 0))
+        # Досрочный запуск: не «Завершить раунд», а именно «начать без опоздавших».
+        # Живёт справа, среди настольных инструментов, а не под полем ввода — там она
+        # соблазняла нажать её вместо ожидания товарища.
+        tk.Button(right, text="Начать раунд без остальных", command=lambda: self.send("/go"),
+                  bg="#b86b32", fg="white", relief="flat", pady=6,
+                  font=("Segoe UI", 8)).pack(fill="x", pady=(6, 0))
         self.round_label = tk.Label(right, text="Раунд 1", fg="#d5a85b", bg="#20252f", font=("Segoe UI", 15, "bold"), anchor="w")
         self.round_label.pack(fill="x", pady=(18, 0))
         tk.Label(right, text="Игроки", fg="#f4f1ea", bg="#20252f", font=("Segoe UI", 13, "bold"), anchor="w").pack(fill="x", pady=(18, 8))
         self.players = tk.Frame(right, bg="#20252f")
         self.players.pack(fill="both", expand=True)
-        tk.Label(right, text="Что ты знаешь", fg="#f4f1ea", bg="#20252f", font=("Segoe UI", 13, "bold"), anchor="w").pack(fill="x", pady=(14, 6))
+        tk.Label(right, text="Мой журнал", fg="#f4f1ea", bg="#20252f",
+                 font=("Segoe UI", 13, "bold"), anchor="w").pack(fill="x", pady=(14, 6))
         self.knowledge = scrolledtext.ScrolledText(right, height=8, wrap="word", bg="#11141a",
                                                   fg=DIM, relief="flat", state="disabled",
                                                   font=("Segoe UI", 9), padx=6, pady=6)
@@ -239,6 +741,47 @@ class DndClient:
         self.connect_button.configure(state="normal", text="Подключиться")
         self.status.configure(text=reason)
         self.update_hint()
+
+    def open_character(self):
+        """Открывает окно персонажа. Окно одно: повторный клик выводит существующее вперёд.
+
+        Доступно всегда, а не только при первом входе: описание и характер игрок дописывает
+        по ходу игры. Офлайн окно тоже откроется, а «Сохранить» честно скажет про отсутствие
+        подключения — так интерфейс один и тот же в обоих состояниях.
+        """
+        if self.char_window is not None:
+            try:
+                self.char_window.top.lift()
+                self.char_window.top.focus_set()
+                return
+            except tk.TclError:
+                # Окно уже разрушено Tk, ссылка осталась висеть — заводим новую.
+                self.char_window = None
+        self.char_window = CharacterWindow(self)
+
+    def refresh_character(self):
+        if self.char_window is not None:
+            try:
+                self.char_window.refresh()
+            except tk.TclError:
+                self.char_window = None
+
+    def apply_limits(self, message):
+        """Числа из сообщения limits перезаписывают копию дефолтов.
+
+        Мусорные поля пропускаются по одному: битое значение предела не должно
+        обнулять остальные числа, без которых окно резало бы ввод зря.
+        """
+        numbers = {}
+        limits = message.get("limits")
+        if isinstance(limits, dict):
+            numbers.update(limits)
+        for key in ("name_limit", "stat_min", "stat_max", "stat_sets",
+                    "main_max", "proficiency"):
+            numbers[key] = message.get(key)
+        for key, value in numbers.items():
+            if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                self.limits[key] = value
 
     def send_json(self, message):
         self.sock.sendall((json.dumps(message, ensure_ascii=False) + "\n").encode())
@@ -316,6 +859,12 @@ class DndClient:
             self.add_log(f"[{PRIVATE_HEADER}] {private}")
 
     def render_knowledge(self, knowledge):
+        """Журнал игрока: что он узнал и в каком раунде.
+
+        Личное красится золотом, общее приглушённым — как и раньше. Номер раунда стоит
+        впереди: журнал наполняется личными блоками сцены каждый раунд, и без времени
+        десяток записей читается как свалка.
+        """
         self.knowledge.configure(state="normal")
         self.knowledge.delete("1.0", "end")
         shown = 0
@@ -326,10 +875,12 @@ class DndClient:
             if not text:
                 continue
             shown += 1
-            self.knowledge.insert("end", f"• {text}\n",
+            number = entry.get("round")
+            head = f"[{number}] " if isinstance(number, int) and number > 0 else ""
+            self.knowledge.insert("end", f"• {head}{text}\n",
                                   "secret" if entry.get("secret") else "common")
         if not shown:
-            self.knowledge.insert("end", "пока ничего не закреплено", "nothing")
+            self.knowledge.insert("end", "пока ничего не записано", "nothing")
         self.knowledge.configure(state="disabled")
 
     def render_players(self, players):
@@ -342,14 +893,31 @@ class DndClient:
             mine = "  (ты)" if name == self.name else ""
             hp, max_hp = player.get("hp", "?"), player.get("max_hp", "?")
             dying = condition_line(player)
+            # Класс вписывается в шапку карточки: он определяет персонажа и должен
+            # читаться раньше описаний. Пустой не печатается — панель игроков обязана
+            # выглядеть как до этапа 10, пока классом никто не занялся.
+            klass = str(player.get("class_name") or "").strip()
+            title = f"{name}{mine} — {klass}" if klass else f"{name}{mine}"
             # Цифры здоровья краснеют вместе с состоянием: «0 / 10 HP» само по себе
             # не говорит, что персонаж ещё жив и его можно спасти.
-            tk.Label(card, text=f"{name}{mine}   {hp} / {max_hp} HP", justify="left", anchor="w",
+            tk.Label(card, text=f"{title}   {hp} / {max_hp} HP", justify="left", anchor="w",
                      fg="#e0555f" if dying else "#f4f1ea", bg="#20252f",
                      font=("Segoe UI", 10, "bold")).pack(fill="x")
             if dying:
                 tk.Label(card, text=dying, justify="left", anchor="w", wraplength=200,
                          fg="#e0555f", bg="#20252f", font=("Segoe UI", 8, "bold")).pack(fill="x")
+            stats = stats_text(player)
+            if stats:
+                tk.Label(card, text=stats, justify="left", anchor="w", wraplength=200,
+                         fg=GOLD, bg="#20252f", font=("Segoe UI", 8)).pack(fill="x")
+            # Навязанные эффекты со сроками. Отдельной строкой и своим цветом, а не в общем
+            # списке полей карточки: срок тикает каждый раунд, и это единственное, что
+            # в карточке меняется само.
+            effects = conditions_text(player)
+            if effects:
+                tk.Label(card, text=f"состояние: {effects}", justify="left", anchor="w",
+                         wraplength=200, fg="#d98f6a", bg="#20252f",
+                         font=("Segoe UI", 8)).pack(fill="x")
             for field, label in SHEET_ORDER:
                 value = (inventory_line(player.get(field)) if field == "inventory"
                          else str(player.get(field) or "").strip())
@@ -358,27 +926,6 @@ class DndClient:
                 tk.Label(card, text=f"{label}: {value}" if label else value, justify="left",
                          anchor="w", wraplength=200, fg="#aeb6c5", bg="#20252f",
                          font=("Segoe UI", 8)).pack(fill="x")
-
-    def propose(self, text):
-        self.action.delete(0, "end")
-        self.action.insert(0, text)
-        self.action.focus_set()
-
-    def render_options(self, options):
-        for widget in self.options.winfo_children():
-            widget.destroy()
-        options = [str(text) for text in options if str(text).strip()] if isinstance(options, list) else []
-        if not options:
-            return
-        tk.Label(self.options, text="Можно попробовать:", fg="#aeb6c5", bg="#171a21",
-                 anchor="w", font=("Segoe UI", 9)).pack(fill="x", pady=(0, 3))
-        row = tk.Frame(self.options, bg="#171a21")
-        row.pack(fill="x", pady=(0, 6))
-        for text in options:
-            tk.Button(row, text=text[:60], command=lambda t=text: self.propose(t),
-                      bg="#2d3440", fg="#f4f1ea", relief="flat", padx=8, pady=3,
-                      font=("Segoe UI", 9), wraplength=180, justify="left"
-                      ).pack(side="left", padx=(0, 6))
 
     def update_hint(self):
         """Показывает свои умения, а пока их нет — как их задать."""
@@ -402,9 +949,12 @@ class DndClient:
             self.round_label.configure(text=f"Раунд {state.get('round', 1)}")
             self.set_story(str(state.get("story", "")), str(state.get("private") or ""))
             self.render_players(state.get("players"))
-            self.render_options(state.get("options"))
             self.render_knowledge(state.get("knowledge"))
             self.update_hint()
+            self.refresh_character()
+        elif kind == "limits":
+            self.apply_limits(message)
+            self.refresh_character()
         elif kind == "scene":
             self.set_story(str(message.get("story", "")), str(message.get("private") or ""))
             model = message.get("model")
@@ -438,13 +988,13 @@ class DndClient:
         не произошло», хотя это самое важное сообщение раунда.
         """
         state, was = message.get("state"), message.get("was_state")
-        if state in ("dead", "dying") or (state == "stable" and was == "dying"):
+        if state in ("dead", "dying"):
             return "mortal"
         try:
             delta = int(message.get("delta") or 0)
         except (TypeError, ValueError):
             delta = 0
-        if delta > 0 or state == "alive" and was in ("dying", "stable", "dead"):
+        if delta > 0 or state == "alive" and was in ("dying", "dead"):
             return "gain"
         return "loss" if delta < 0 else None
 
