@@ -25,14 +25,15 @@ try:
                         apply_items,
                         apply_main_stats, apply_stats, can_act, clean_conditions, clean_gear, clean_place,
                         clean_mechanics, cast_spell, clean_private, class_profile,
-                        condition_line, conditions_line,
+                        ability_mod, apply_move, condition_line, conditions_line,
                         correct_scene_type,
                         find_gear_template, gear_line, same_place,
                         knowledge_for, load_state,
-                        merge_knowledge, new_player, offer_stats, rounds_word, save_state, SCENE_TYPES,
+                        merge_knowledge, new_player, offer_stats, rounds_word, save_state,                         mana_max_for_level, SCENE_TYPES, clean_battle, default_battle,
                         set_hp,
                         set_stat, stabilize, state_of, stats_line, tick_conditions,
-                        trim_events, use_gear)
+                        trim_events, use_gear, apply_move, default_battle,
+                        validate_move)
 except ImportError:
     # Поддержка прямого запуска файла из каталога dnd.
     import net
@@ -59,7 +60,8 @@ except ImportError:
                        merge_knowledge, new_player, offer_stats, rounds_word, save_state, SCENE_TYPES,
                        set_hp,
                        set_stat, stabilize, state_of, stats_line, tick_conditions,
-                       trim_events, use_gear)
+                        trim_events, use_gear, apply_move, default_battle,
+                        validate_move)
 
 LISTEN_HOST = "0.0.0.0"
 PORT = int(os.getenv("DND_PORT", "8765"))
@@ -79,6 +81,8 @@ HELP_TEXT = ("/go начать раунд, не дожидаясь осталь�
              "/givegear ИМЯ ПРЕДМЕТ [N] выдать снаряжение (хост), "
              "/difficulty НИЗКАЯ|СРЕДНЯЯ|ВЫСОКАЯ порог успеха d20 для всех проверок, "
              "/cast ЗАКЛИНАНИЕ применить заклинание, /xp ЧИСЛО [ИМЯ] дать опыт, "
+             "/think ЧИСЛО уровень рассуждений модели (0=выкл, 512=средне), "
+             "/battle start|end|move ИМЯ X Y — тактическая карта, "
              "/тип (/type) БОЙ|ТОРГОВЛЯ|ПОКОЙ тип сцены вручную (обычно её ставит рассказчик), "
              "/know ТЕКСТ записать в свой журнал, /knowledge что записано, /forget НОМЕР, "
              "/event НАЗВАНИЕ свернуть законченную арку, /events что уже свёрнуто, "
@@ -158,6 +162,8 @@ COMMAND_META = {
     "/premise": True, "/context": True, "/difficulty": True,
     "/тип": True, "/type": True,
     "/cast Заклинание": False, "/xp ЧИСЛО [ИМЯ]": True,
+    "/think ЧИСЛО": True,
+    "/battle start|end|move ИМЯ X Y": True,
     "/help": True, "/quit": True,
 }
 KNOWN_COMMANDS = tuple(COMMAND_META)
@@ -219,6 +225,9 @@ class GameServer:
         # включая безлимитную верёвку. Живёт в памяти, как и заявки: раунд без /go-истории
         # перезапуска не переживает, и это нормально.
         self.gear_used = {}
+        # Юниты, переместившиеся в текущем раунде: {имя: [x, y]}.
+        # Один ход перемещения за раунд, без исключений. Сбрасывается началом раунда.
+        self.moved_this_round = {}
 
     async def send(self, writer, message):
         writer.write((json.dumps(message, ensure_ascii=False) + "\n").encode())
@@ -471,10 +480,16 @@ class GameServer:
             await self.send_state()
         elif command.partition(" ")[0] == "/context":
             await self.send(writer, {"type": "system", "message": self.context_report()})
+        elif command.partition(" ")[0] == "/think":
+            await self.set_thinking(writer, name, command.partition(" ")[2])
+        elif command.partition(" ")[0] == "/think":
+            await self.set_thinking(writer, name, command.partition(" ")[2])
         elif command.partition(" ")[0] == "/difficulty":
             await self.set_difficulty(writer, name, command.partition(" ")[2])
         elif command.partition(" ")[0] in ("/тип", "/type"):
             await self.set_scene_type(writer, name, command.partition(" ")[2])
+        elif command.partition(" ")[0] == "/battle":
+            await self.battle_cmd(writer, name, command.partition(" ")[2])
         elif command.partition(" ")[0] == "/cast":
             await self.cast_spell_cmd(writer, name, command.partition(" ")[2])
         elif command.partition(" ")[0] == "/xp":
@@ -519,6 +534,24 @@ class GameServer:
         и на «высокой» кто-то продолжит проходить с десяткой."""
         word = str(self.state.get("difficulty") or "").strip().lower().replace("ё", "е")
         return int(rules.DIFFICULTIES.get(word, rules.DEATH_SAVE_DC))
+
+    async def set_thinking(self, writer, name, argument):
+        """/think ЧИСЛО — установить thinking-бюджет модели (0 = без размышлений).
+
+        Больше размышлений = точнее тактика и геометрия на карте, но дороже по токенам.
+        Хост управляет этим через настройки.
+        """
+        word = argument.strip()
+        if not word.lstrip("-").isdigit():
+            await self.send(writer, {"type": "error",
+                                     "message": "Формат: /think ЧИСЛО (0, 256, 512, 1024)."})
+            return
+        budget = max(0, int(word))
+        self.state["thinking_budget"] = budget
+        save_state(self.state)
+        label = "выключены" if budget == 0 else f"бюджет {budget}"
+        await self.system(f"{name} установил рассуждения: {label}.")
+        await self.send_state()
 
     async def set_difficulty(self, writer, name, argument):
         """/difficulty НИЗКАЯ|СРЕДНЯЯ|ВЫСОКАЯ — порог успеха d20 для всей партии.
@@ -1363,7 +1396,7 @@ class GameServer:
                 # отдельно (это не здоровье, а константа уровня), но текущее hp
                 # прибавляется через машину состояний.
                 player["max_hp"] = int(player.get("max_hp") or 1) + max(1, hp_gain)
-                result = S.set_hp(player, min(int(player.get("max_hp") or 1),
+                result = set_hp(player, min(int(player.get("max_hp") or 1),
                                               int(player.get("hp") or 0) + max(1, hp_gain)))
             player["level"] = new_level
             save_state(self.state)
@@ -1374,6 +1407,58 @@ class GameServer:
             save_state(self.state)
             await self.system(f"{name} даёт {target} {amount} опыта.")
         await self.send_state()
+
+    async def battle_cmd(self, writer, name, argument):
+        """/battle start|end|move ИМЯ X Y — управление тактической картой.
+
+        start: активирует карту (модель получает снимок в промпте).
+        end: деактивирует.
+        move: /battle move ИМЯ X Y — валидирует и перемещает юнита.
+        """
+        parts = argument.split()
+        sub = parts[0] if parts else ""
+        if sub == "start":
+            srv_battle = self.state.setdefault("battle", default_battle())
+            srv_battle["active"] = True
+            save_state(self.state)
+            await self.system(f"{name} начал бой на карте "
+                              f"{srv_battle['width']}×{srv_battle['height']}.")
+        elif sub == "end":
+            self.state["battle"]["active"] = False
+            save_state(self.state)
+            await self.system(f"{name} завершил бой на карте.")
+        elif sub == "move" and len(parts) >= 4:
+            unit_name = parts[1]
+            try:
+                tx, ty = int(parts[2]), int(parts[3])
+            except ValueError:
+                await self.send(writer, {"type": "error",
+                                         "message": "Формат: /battle move ИМЯ X Y"})
+                return
+            # Один ход перемещения за раунд (решение пользователя).
+            if unit_name in self.moved_this_round:
+                await self.send(writer, {"type": "error",
+                                         "message": f"{unit_name} уже переместился "
+                                                    f"в этом раунде на "
+                                                    f"[{self.moved_this_round[unit_name][0]},"
+                                                    f"{self.moved_this_round[unit_name][1]}]."})
+                return
+            battle = self.state.get("battle", {})
+            dash = "dash" in argument.lower()
+            ok, reason = validate_move(battle, unit_name, [tx, ty], dash=dash)
+            if not ok:
+                await self.send(writer, {"type": "error",
+                                         "message": f"Ход отклонён: {reason}."})
+                return
+            apply_move(battle, unit_name, [tx, ty])
+            self.moved_this_round[unit_name] = [tx, ty]
+            save_state(self.state)
+            await self.system(f"{unit_name} перемещается на [{tx}, {ty}].")
+            await self.send_state()
+        else:
+            await self.send(writer, {"type": "error",
+                                     "message": "Формат: /battle start|end|"
+                                                "move ИМЯ X Y [dash]"})
 
     async def cast_spell_cmd(self, writer, name, argument):
         """/cast Заклинание [цель] — применить заклинание. Кнопка пула шлёт её же.
@@ -1684,6 +1769,7 @@ class GameServer:
             # здесь же, под блокировкой, чтобы между снятием и стартом генерации никто
             # не успел использовать второй предмет «в старом» раунде.
             self.gear_used.clear()
+            self.moved_this_round.clear()
             self.resolving = True
             round_number = self.state["round"]
             saves = self.roll_death_saves()
@@ -1712,7 +1798,15 @@ class GameServer:
         mechanics = list(self.state.get("mechanics") or [])
         # Запрос к модели идёт без удержания блокировки: иначе новые игроки не смогут войти.
         try:
-            scene, error, model = await generate_scene(self.state, actions, rolls, self.model, secret, roll_details)
+            # Thinking-бюджет: из состояния (хост может переопределить через настройки).
+            # По умолчанию medium в бою для тактических расчётов, 0 в покое и торговле.
+            scene_type_now = self.state.get("scene_type") or "покой"
+            host_override = self.state.get("thinking_budget")
+            thinking = int(host_override) if isinstance(host_override, int) and host_override > 0 \
+                else (512 if scene_type_now == "бой" else 0)
+            scene, error, model = await generate_scene(
+                self.state, actions, rolls, self.model, secret,
+                roll_details=roll_details, thinking_budget=thinking)
         except Exception as failure:
             # Иначе resolving остался бы True и сервер навсегда перестал бы вести раунды.
             scene, error, model = None, f"неожиданная ошибка ({type(failure).__name__}): {failure}", None
@@ -1767,6 +1861,13 @@ class GameServer:
                     elif canonical != previous_type:
                         self.state["scene_type"] = canonical
                         type_changed = canonical
+                    # Бой автоматически активирует тактическую карту.
+                    if canonical == "бой" and not self.state.get("battle", {}).get("active"):
+                        self.state["battle"]["active"] = True
+                        for pname in self.state["players"]:
+                            if pname not in self.state["battle"]["units"]:
+                                self.state["battle"]["units"][pname] = {
+                                    "pos": [0, 0], "speed": 6, "is_player": True}
                 # Место: чистит clean_place; смена объявляется один раз. Это фундамент
                 # торговцев (привязка к городу) и памяти мест.
                 new_place = clean_place(scene.get("place"))

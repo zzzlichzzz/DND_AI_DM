@@ -22,7 +22,7 @@ state_mod.STATE_FILE = tmp
 SLOW = 6.0
 
 
-async def slow_scene(state, actions, rolls, model=None, secret=(), roll_details=None):
+async def slow_scene(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0):
     # Этап 3: сцена приходит разобранной, плюс параметр secret.
     await asyncio.sleep(SLOW)
     return parse_scene("медленная сцена", list(state["players"])), None, "test"

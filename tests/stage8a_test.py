@@ -365,7 +365,7 @@ async def scenario():
     module = __import__("dnd.server", fromlist=["generate_scene"])
     saved = module.generate_scene
 
-    async def fake(state, actions, rolls, model=None, secret=(), roll_details=None):
+    async def fake(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0):
         text = ("### ВСЕМ\nПаутина вспыхивает. Ты подбираешь меч гоблина, факел прогорел.\n"
                 "### ЗНАНИЕ: Аня\nу Ани теперь меч гоблина\n"
                 "### СОСТОЯНИЕ: Аня\nобожжена, 3 раунда")

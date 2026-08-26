@@ -250,7 +250,7 @@ async def scenario():
     server_module = __import__("dnd.server", fromlist=["generate_scene"])
     saved = server_module.generate_scene
 
-    async def with_private(state, actions, rolls, model=None, secret=(), roll_details=None):
+    async def with_private(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0):
         return parse_scene("### ВСЕМ\nсцена\n"
                            "### ТОЛЬКО: Аня\nты заметила, что амулет проклят\n"
                            "### ТОЛЬКО: Борис\nтебе послышался шёпот в стене",

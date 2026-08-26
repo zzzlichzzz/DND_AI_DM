@@ -652,6 +652,7 @@ class DndClient:
         # просто ничего не делает.
         self.settings_window = None
         self.diff_buttons = {}
+        self.think_buttons = {}
         self.inbox = queue.Queue()
         self.build()
         self.root.after(50, self.pump)
@@ -674,6 +675,9 @@ class DndClient:
             setattr(self, attr, entry)
         self.connect_button = tk.Button(top, text="Подключиться", command=self.connect, bg="#4d7cfe", fg="white", relief="flat", padx=12)
         self.connect_button.pack(side="right")
+        tk.Button(top, text="Настройки", command=self.open_settings,
+                  bg="#353d4d", fg="white", relief="flat", padx=10,
+                  font=("Segoe UI", 9)).pack(side="right", padx=(0, 8))
         body = tk.PanedWindow(self.root, orient="horizontal", bg="#171a21", sashwidth=5)
         body.pack(fill="both", expand=True, padx=12, pady=12)
         left = tk.Frame(body, bg="#171a21")
@@ -723,9 +727,9 @@ class DndClient:
         tk.Button(right, text="Начать раунд без остальных", command=lambda: self.send("/go"),
                   bg="#b86b32", fg="white", relief="flat", pady=6,
                   font=("Segoe UI", 8)).pack(fill="x", pady=(6, 0))
-        tk.Button(right, text="Настройки", command=self.open_settings,
-                  bg="#353d4d", fg="white", relief="flat", pady=6,
-                  font=("Segoe UI", 8)).pack(fill="x", pady=(6, 0))
+        # Кнопка «Настройки» теперь в ВЕРХНЕЙ панели рядом с «Подключиться».
+        self.battle_canvas = None
+        self._unit_anims = {}
         self.round_label = tk.Label(right, text="Раунд 1", fg="#d5a85b", bg="#20252f", font=("Segoe UI", 15, "bold"), anchor="w")
         self.round_label.pack(fill="x", pady=(18, 0))
         tk.Label(right, text="Игроки", fg="#f4f1ea", bg="#20252f", font=("Segoe UI", 13, "bold"), anchor="w").pack(fill="x", pady=(18, 8))
@@ -778,6 +782,211 @@ class DndClient:
         self.status.configure(text=reason)
         self.update_hint()
 
+    def draw_battle_map(self, battle):
+        """Рисует тактическую сетку с ПЛАВНОЙ интерполяцией юнитов.
+
+        Статика (сетка, стены, местность) рисуется один раз. Юниты — анимированные
+        объекты, которые плавно двигаются от старой позиции к новой за 300 мс.
+        Карта живёт до конца боя: не удаляется при перерисовке.
+        """
+        width = battle.get("width", 20)
+        height = battle.get("height", 20)
+        cell = max(8, min(28, 560 // width))
+        canvas_w = width * cell
+        canvas_h = height * cell
+
+        if self.battle_canvas is None:
+            self.battle_canvas = tk.Canvas(self.root, bg="#11141a",
+                                           highlightthickness=0)
+            self.battle_canvas.bind("<Button-1>", self._on_canvas_click)
+            self.battle_canvas.pack(fill="both", expand=True, padx=4, pady=2,
+                                    before=self.status)
+            self._battle_cell = cell
+            self._battle_w = width
+            self._battle_h = height
+            self._unit_anims = {}
+
+        cv = self.battle_canvas
+
+        # Если размер карты сменился — полная пересборка.
+        if cell != getattr(self, "_battle_cell", 0) or \
+                width != getattr(self, "_battle_w", 0) or \
+                height != getattr(self, "_battle_h", 0):
+            cv.delete("all")
+            self._unit_anims = {}
+            self._battle_cell = cell
+            self._battle_w = width
+            self._battle_h = height
+
+        # Статика: сетка + стены + местность (рисуются каждый раз поверх,
+        # но это дёшево — несколько сотен прямоугольников).
+        cv.delete("grid_layer")
+        for x in range(width):
+            cv.create_line(x * cell, 0, x * cell, canvas_h,
+                           fill="#1a1e26", tags="grid_layer")
+        for y in range(height):
+            cv.create_line(0, y * cell, canvas_w, y * cell,
+                           fill="#1a1e26", tags="grid_layer")
+        for wall in battle.get("walls", []):
+            x, y = wall[0], wall[1]
+            cv.create_rectangle(x * cell, y * cell, (x + 1) * cell, (y + 1) * cell,
+                                fill="#4a4a5a", outline="#6a6a7a",
+                                tags="grid_layer")
+        colors = {"болото": "#3d3520", "вода": "#20304a", "огонь": "#4a2010"}
+        for zone_name, cells in (battle.get("terrain") or {}).items():
+            color = colors.get(zone_name.lower(), "#3d3520")
+            for c in cells:
+                x, y = c[0], c[1]
+                cv.create_rectangle(x * cell + 1, y * cell + 1,
+                                    (x + 1) * cell - 1, (y + 1) * cell - 1,
+                                    fill=color, outline="", tags="grid_layer")
+        cv.tag_lower("grid_layer")
+
+        # Юниты: интерполция позиции от старой к новой за 300 мс.
+        units = battle.get("units") or {}
+        anim_duration_ms = 300
+        steps = 12
+        interval_ms = anim_duration_ms // steps
+
+        for name, unit in units.items():
+            tx, ty = unit["pos"][0], unit["pos"][1]
+            target_px = tx * cell + cell // 2
+            target_py = ty * cell + cell // 2
+            is_player = unit.get("is_player", False)
+            color = "#4d7cfe" if is_player else "#e0555f"
+            r = max(4, cell // 3)
+
+            key = name
+            prev = self._unit_anims.get(key)
+
+            if prev is not None:
+                old_canvas_id = prev["oval_id"]
+                old_text_id = prev["text_id"]
+                start_px = prev["from_x"]
+                start_py = prev["from_y"]
+            else:
+                # Новый юнит появляется на месте без анимации.
+                start_px, start_py = target_px, target_py
+                old_canvas_id = None
+                old_text_id = None
+
+            if start_px == target_px and start_py == target_py:
+                # Уже на месте — просто рисуем финальную позицию.
+                if old_canvas_id:
+                    cv.coords(old_canvas_id,
+                              target_px - r, target_py - r,
+                              target_px + r, target_py + r)
+                    cv.coords(old_text_id, target_px, target_py + r + 8)
+                else:
+                    oval_id = cv.create_oval(
+                        target_px - r, target_py - r,
+                        target_px + r, target_py + r,
+                        fill=color, outline="white", width=1)
+                    text_id = cv.create_text(
+                        target_px, target_py + r + 8, text=name[:8],
+                        fill="#f4f1ea", font=("Segoe UI", max(6, cell // 4)))
+                    self._unit_anims[key] = {"oval_id": oval_id, "text_id": text_id,
+                                             "from_x": target_px, "from_y": target_py}
+                continue
+
+            # Анимация: плавное движение от старой позиции к новой.
+            if old_canvas_id:
+                cv.delete(old_canvas_id)
+                cv.delete(old_text_id)
+            oval_id = cv.create_oval(
+                start_px - r, start_py - r, start_px + r, start_py + r,
+                fill=color, outline="white", width=1)
+            text_id = cv.create_text(start_px, start_py, text=name[:8],
+                                     fill="#f4f1ea",
+                                     font=("Segoe UI", max(6, cell // 4)))
+
+            def animate(step, oid=oval_id, tid=text_id, sx=start_px, sy=start_py,
+                        ex=target_px, ey=target_py, nm=key):
+                t = step / steps
+                cx = sx + (ex - sx) * t
+                cy = sy + (ey - sy) * t
+                cv.coords(oid, cx - r, cy - r, cx + r, cy + r)
+                cv.coords(tid, cx, cy + r + 8)
+                if step < steps:
+                    root.after(interval_ms, lambda s=step + 1: animate(s))
+                else:
+                    self._unit_anims[nm] = {"oval_id": oid, "text_id": tid,
+                                            "from_x": ex, "from_y": ey}
+
+            animate(0)
+
+            label_id = cv.create_text(target_px, target_py - r - 10,
+                                      text="", font=("Segoe UI", 1))
+            cv.delete(label_id)  # заглушка для GC
+
+        # Подсветка радиуса движения для СВОЕГО персонажа.
+        my_name = self.name
+        my_unit = units.get(my_name)
+        if my_unit and not used_move:
+            self._highlight_movement_radius(cv, battle, my_unit, cell)
+
+        # Чистим анимации исчезнувших юнитов.
+        active_names = set(units.keys())
+        gone = [nm for nm in self._unit_anims if nm not in active_names]
+        for nm in gone:
+            info = self._unit_anims.pop(nm)
+            cv.delete(info["oval_id"])
+            cv.delete(info["text_id"])
+
+    def _highlight_movement_radius(self, cv, battle, unit, cell):
+        """Подсвечивает клетки, достижимые за один ход, синим оттенком.
+
+        Клиентский BFS — подсказка игроку, не авторизация: сервер всё равно
+        валидирует финальную позицию при получении /battle move.
+        """
+        width = battle.get("width", 20)
+        height = battle.get("height", 20)
+        walls = set((w[0], w[1]) for w in battle.get("walls", []))
+        pos = unit.get("pos", [0, 0])
+        speed = unit.get("speed", 6)
+
+        # BFS от позиции юнита
+        from collections import deque
+        visited = {(pos[0], pos[1])}
+        queue = deque([(pos[0], pos[1], 0)])
+        while queue:
+            cx, cy, dist = queue.popleft()
+            if dist >= speed:
+                continue
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    if dx == 0 and dy == 0:
+                        continue
+                    nx, ny = cx + dx, cy + dy
+                    if (nx, ny) in visited or not (0 <= nx < width and 0 <= ny < height):
+                        continue
+                    if any(w[0] == nx and w[1] == ny for w in battle.get("walls", [])):
+                        continue
+                    visited.add((nx, ny))
+                    queue.append((nx, ny, dist + 1))
+
+        # Подсветка достижимых клеток (не включая текущую позицию)
+        for x, y in visited:
+            if (x, y) != (pos[0], pos[1]):
+                cv.create_rectangle(
+                    x * cell + 2, y * cell + 2,
+                    (x + 1) * cell - 2, (y + 1) * cell - 2,
+                    outline="#4d7cfe", width=1, fill="#4d7cfe15",
+                    tags="move_radius")
+
+    def _on_canvas_click(self, event):
+        """Клик по Canvas → вычислить координаты клетки → отправить /battle move."""
+        if self.battle_canvas is None or not self.state:
+            return
+        battle = self.state.get("battle") or {}
+        if not battle.get("active"):
+            return
+        cell = getattr(self, "_battle_cell", 16)
+        gx, gy = event.x // cell, event.y // cell
+        if not (0 <= gx < battle.get("width", 20) and 0 <= gy < battle.get("height", 20)):
+            return
+        self.send(f"/battle move {self.name} {gx} {gy}")
+
     def open_settings(self):
         """Окно настроек партии. Пока здесь только сложность, окно заводится с запасом:
         следующие кандидаты — приватность сумки, темп пополнения торговцев.
@@ -801,22 +1010,39 @@ class DndClient:
         win.protocol("WM_DELETE_WINDOW", self.close_settings)
         tk.Label(win, text="Настройки партии", fg="#f4f1ea", bg="#171a21",
                  font=("Segoe UI", 12, "bold")).pack(anchor="w", padx=16, pady=(14, 2))
-        tk.Label(win, text="Сложность — порог успеха d20 для всех проверок кода:",
-                 fg="#aeb6c5", bg="#171a21", justify="left", wraplength=300,
-                 font=("Segoe UI", 9)).pack(anchor="w", padx=16, pady=(4, 8))
+        # Сложность
+        tk.Label(win, text="Сложность — порог успеха d20:", fg="#aeb6c5", bg="#171a21",
+                 font=("Segoe UI", 9)).pack(anchor="w", padx=16, pady=(8, 2))
         self.diff_buttons = {}
         for label, threshold in (("Низкая", "7+"), ("Средняя", "10+"), ("Высокая", "14+")):
             key = label.lower()
             button = tk.Button(
                 win, text=f"{label} — успех с {threshold}",
                 command=lambda k=key: self.send(f"/difficulty {k}"),
-                bg="#353d4d", fg="white", relief="flat", pady=6,
+                bg="#353d4d", fg="white", relief="flat", pady=4,
                 font=("Segoe UI", 9), anchor="w", padx=12)
-            button.pack(fill="x", padx=16, pady=3)
+            button.pack(fill="x", padx=16, pady=2)
             self.diff_buttons[key] = button
+        # Уровень рассуждений (thinking budget) — влияет на расход токенов
+        tk.Label(win, text="Рассуждения модели (расход токенов):",
+                 fg="#aeb6c5", bg="#171a21",
+                 font=("Segoe UI", 9)).pack(anchor="w", padx=16, pady=(12, 2))
+        tk.Label(win, text="Больше рассуждений = точнее тактика, но дороже.",
+                 fg="#6b7280", bg="#171a21",
+                 font=("Segoe UI", 8)).pack(anchor="w", padx=16)
+        self.think_buttons = {}
+        think_options = (("Быстро (0)", 0), ("Средне (~512)", 512), ("Глубоко (~1024)", 1024))
+        for label, budget in think_options:
+            key = str(budget)
+            button = tk.Button(
+                win, text=label,
+                command=lambda b=budget: self.send(f"/think {b}"),
+                bg="#353d4d", fg="white", relief="flat", pady=4,
+                font=("Segoe UI", 9), anchor="w", padx=12)
+            button.pack(fill="x", padx=16, pady=2)
+            self.think_buttons[key] = button
         self.refresh_diff_buttons()
-        # Высота по содержимому, а не на глаз: на крупном шрифте фиксированные пиксели
-        # резали нижние кнопки (тот же урок, что и у окна персонажа).
+        # Высота по содержимому
         win.update_idletasks()
         win.geometry(f"340x{max(200, min(win.winfo_reqheight(), win.winfo_screenheight() - 120))}")
         self.settings_window = win
@@ -830,13 +1056,14 @@ class DndClient:
             self.settings_window = None
 
     def refresh_diff_buttons(self):
-        """Подсветка активной сложности по присланным данным.
-
-        Неизвестное слово от сервера ничего не ломает: горит только точное совпадение.
-        """
+        """Подсветка активной сложности и уровня рассуждений по присланным данным."""
         diff = str((self.state or {}).get("difficulty") or "").lower().replace("ё", "е")
         for key, button in (self.diff_buttons or {}).items():
             active = key == diff
+            button.configure(bg="#4d7cfe" if active else "#353d4d")
+        thinking = str((self.state or {}).get("thinking_budget") or "0")
+        for key, button in (self.think_buttons or {}).items():
+            active = key == thinking
             button.configure(bg="#4d7cfe" if active else "#353d4d")
 
     def open_character(self):
@@ -1110,6 +1337,13 @@ class DndClient:
             # Подсветка активной сложности в окне настроек: сервер прислал слово — красим
             # его кнопку. Окно может быть закрыто — метод просто не найдёт кнопок.
             self.refresh_diff_buttons()
+            # Тактическая карта: перерисовываем если активна.
+            battle = state.get("battle")
+            if isinstance(battle, dict) and battle.get("active"):
+                self.draw_battle_map(battle)
+            elif self.battle_canvas is not None:
+                self.battle_canvas.destroy()
+                self.battle_canvas = None
             self.set_story(str(state.get("story", "")), str(state.get("private") or ""))
             self.render_players(state.get("players"))
             self.render_knowledge(state.get("knowledge"))

@@ -38,7 +38,7 @@ COMPRESS_RESULT = {"event": {"title": "Печать добыта",
                    "error": None}
 
 
-async def fake_scene(state, actions, rolls, model=None, secret=(), roll_details=None):
+async def fake_scene(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0):
     EVENTS.append("scene:start")
     await asyncio.sleep(SCENE_DELAY["v"])
     EVENTS.append("scene:done")

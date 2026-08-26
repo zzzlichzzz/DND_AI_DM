@@ -11,7 +11,9 @@ except ImportError:
 REQUIRED = {"round": 1, "story": "Приключение начинается.", "players": {}, "history": [],
             "events": [], "premise": "", "private": {}, "knowledge": [],
             "mechanics": [], "difficulty": rules.DEFAULT_DIFFICULTY,
-            "scene_type": "покой", "place": ""}
+            "scene_type": "покой", "place": "", "thinking_budget": 0,
+            "battle": {"active": False, "width": 20, "height": 20,
+                       "walls": [], "terrain": {}, "units": {}}}
 # description, traits и skills задаёт игрок, mood тоже: рассказчику запрещено решать,
 # что персонаж чувствует. conditions пишут оба, но по-разному: рассказчик навешивает
 # ВРЕМЕННЫЙ эффект со сроком в раундах, а игрок ставит свой бессрочный и снимает всё.
@@ -78,7 +80,9 @@ def default_state():
     return {"round": 1, "story": "Приключение начинается.", "players": {}, "history": [],
             "events": [], "premise": "", "private": {}, "knowledge": [],
             "mechanics": [], "difficulty": rules.DEFAULT_DIFFICULTY,
-            "scene_type": "покой", "place": ""}
+            "scene_type": "покой", "place": "", "thinking_budget": 0,
+            "battle": {"active": False, "width": 20, "height": 20,
+                       "walls": [], "terrain": {}, "units": {}}}
 
 
 # Текущее место сцены: «Город, точка» одной строкой (МЕСТО-маркер). Фундамент для
@@ -1036,6 +1040,215 @@ def armor_class(player):
     return 10 + ability_mod(player, "ЛОВ") + (2 if bonus_shield else 0)
 
 
+# Тактическая карта (этап 18). Координаты [x, y], начало [0, 0].
+BATTLE_DEFAULT_SPEED = 6
+BATTLE_MAX_SIZE = 50
+
+
+def default_battle():
+    """Пустая карта боя. Активируется типом события «бой»."""
+    return {"active": False, "width": 20, "height": 20,
+            "walls": [], "terrain": {},
+            "units": {}}
+
+
+def clean_battle(value):
+    """Валидирует состояние карты боя.
+
+    Стены и юниты списками координат; юниты с позициями внутри сетки.
+    Мусор молча отбрасывается — битая карта хуже отсутствующей.
+    """
+    if not isinstance(value, dict):
+        return default_battle()
+    width = value.get("width")
+    height = value.get("height")
+    if not isinstance(width, int) or not isinstance(height, int) or \
+            width < 5 or height < 5 or width > BATTLE_MAX_SIZE or height > BATTLE_MAX_SIZE:
+        width, height = 20, 20
+    walls = []
+    seen = set()
+    for entry in value.get("walls") if isinstance(value.get("walls"), list) else []:
+        if isinstance(entry, (list, tuple)) and len(entry) == 2:
+            x, y = entry[0], entry[1]
+            if isinstance(x, int) and isinstance(y, int) and 0 <= x < width and 0 <= y < height:
+                key = (x, y)
+                if key not in seen:
+                    seen.add(key)
+                    walls.append([x, y])
+    terrain = {}
+    raw_terrain = value.get("terrain")
+    if isinstance(raw_terrain, dict):
+        for zone_name, cells in raw_terrain.items():
+            if not isinstance(zone_name, str) or not zone_name.strip():
+                continue
+            valid = []
+            if isinstance(cells, list):
+                for entry in cells:
+                    if isinstance(entry, (list, tuple)) and len(entry) == 2:
+                        x, y = entry[0], entry[1]
+                        if isinstance(x, int) and isinstance(y, int) and \
+                                0 <= x < width and 0 <= y < height:
+                            valid.append([x, y])
+            if valid:
+                terrain[zone_name.strip()[:20]] = valid
+    units = {}
+    raw_units = value.get("units")
+    if isinstance(raw_units, dict):
+        for name, unit in raw_units.items():
+            if not isinstance(name, str) or not name.strip():
+                continue
+            if not isinstance(unit, dict):
+                continue
+            pos = unit.get("pos")
+            if not (isinstance(pos, (list, tuple)) and len(pos) == 2 and
+                    isinstance(pos[0], int) and isinstance(pos[1], int)):
+                continue
+            speed = unit.get("speed")
+            speed = speed if isinstance(speed, int) and speed > 0 else BATTLE_DEFAULT_SPEED
+            units[name.strip()[:32]] = {
+                "pos": [pos[0], pos[1]],
+                "speed": speed,
+                "is_player": bool(unit.get("is_player")),
+            }
+    active = bool(value.get("active"))
+    return {"active": active, "width": width, "height": height,
+            "walls": walls, "terrain": terrain, "units": units}
+
+
+def _cell_key(pos):
+    return f"{pos[0]},{pos[1]}"
+
+
+def is_wall(battle, pos):
+    """Стена ли эта клетка."""
+    return any(w[0] == pos[0] and w[1] == pos[1] for w in battle.get("walls", []))
+
+
+def _chebyshev(a, b):
+    """Расстояние Чебышёва: диагональ считается как 1 клетка (правила DnD 5e)."""
+    return max(abs(a[0] - b[0]), abs(a[1] - b[1]))
+
+
+def validate_move(battle, unit_name, target_pos, dash=False):
+    """Проверяет ход юнита на карте. Возвращает (ok, причина).
+
+    Правила: целевая клетка внутри сетки, не стена, не занята другим юнитом,
+    дистанция ≤ скорости (×2 при Dash).
+    """
+    units = battle.get("units", {})
+    unit = units.get(unit_name)
+    if unit is None:
+        return False, "юнит не найден"
+    tx, ty = target_pos[0], target_pos[1]
+    width, height = battle["width"], battle["height"]
+    if not (0 <= tx < width and 0 <= ty < height):
+        return False, "вне карты"
+    if is_wall(battle, [tx, ty]):
+        return False, "стена"
+    for other_name, other in units.items():
+        if other_name != unit_name and other["pos"][0] == tx and other["pos"][1] == ty:
+            return False, "клетка занята"
+    max_range = unit["speed"] * (2 if dash else 1)
+    dist = _chebyshev(unit["pos"], [tx, ty])
+    if dist > max_range:
+        return False, f"слишком далеко ({dist} > {max_range})"
+    return True, ""
+
+
+def apply_move(battle, unit_name, target_pos):
+    """Перемещает юнита после валидации. Позиция хранится как [x, y]."""
+    units = battle.get("units", {})
+    if unit_name in units:
+        units[unit_name]["pos"] = [target_pos[0], target_pos[1]]
+
+
+def move_cost(battle, path):
+    """Стоимость маршрута с учётом местности (болото ×2).
+
+    path — список клеток от текущей до целевой. Каждая клетка в зоне труднопроходимой
+    местности стоит 2 очка вместо 1.
+    """
+    terrain = battle.get("terrain", {})
+    swamp_cells = set(_cell_key(c) for c in terrain.get("болото", []))
+    cost = 0
+    for cell in path:
+        key = _cell_key(cell)
+        cost += 2 if key in swamp_cells else 1
+    return cost
+
+
+def _terrain_set(battle):
+    """Множество клеток труднопроходимой местности."""
+    result = set()
+    for cells in (battle.get("terrain") or {}).values():
+        for c in cells if isinstance(cells, list) else []:
+            result.add((c[0], c[1]))
+    return result
+
+
+def _occupied_set(battle, exclude_name=""):
+    """Множество занятых юнитами клеток (кроме исключённого юнита)."""
+    result = set()
+    for name, unit in (battle.get("units") or {}).items():
+        if name == exclude_name:
+            continue
+        pos = unit.get("pos")
+        if isinstance(pos, (list, tuple)) and len(pos) >= 2:
+            result.add((pos[0], pos[1]))
+    return result
+
+
+def bfs_path(battle, start, goal, exclude_name=""):
+    """BFS-поиск кратчайшего пути между двумя точками карты.
+
+    Возвращает список клеток пути (включая старт и цель) или None если путь не существует.
+    Стены блокируют, занятые клетки — проходимы (обойти можно рядом).
+    Диагональные шаги разрешены как в DnD 5e.
+    """
+    width = battle.get("width", 20)
+    height = battle.get("height", 20)
+    walls = set((w[0], w[1]) for w in battle.get("walls", []))
+    occupied = _occupied_set(battle, exclude_name)
+    terrain = _terrain_set(battle)
+
+    start_t = (start[0], start[1])
+    goal_t = (goal[0], goal[1])
+    if start_t == goal_t:
+        return [list(start)]
+    if start_t in walls or goal_t in walls:
+        return None
+
+    # 8 направлений (диагонали тоже, как в DnD 5e)
+    directions = [(dx, dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)
+                  if (dx, dy) != (0, 0)]
+
+    visited = {start_t}
+    queue = [(start_t, [start_t])]
+    while queue:
+        (cx, cy), path = queue.pop(0)
+        for dx, dy in directions:
+            nx, ny = cx + dx, cy + dy
+            next_cell = (nx, ny)
+            if next_cell in visited or next_cell in walls:
+                continue
+            if not (0 <= nx < width and 0 <= ny < height):
+                continue
+            # Целевая клетка может быть занята другим юнитом — встать рядом нельзя,
+            # но пройти через неё можно (для поиска пути это не стена).
+            new_path = path + [next_cell]
+            if next_cell == goal_t:
+                return [list(p) for p in new_path]
+            # Не можем встать на клетку, занятую другим юнитом (проходным).
+            if next_cell in occupied:
+                continue
+            visited.add(next_cell)
+            queue.append((next_cell, new_path))
+    return None
+    bonus_shield = any(str(entry.get("text") or "").lower().startswith("щит")
+                       for entry in clean_conditions((player or {}).get("conditions")))
+    return 10 + ability_mod(player, "ЛОВ") + (2 if bonus_shield else 0)
+
+
 # Манна (этап 17): универсальная валюта способностей. Пул = аутентичная конверсия
 # ячеек полного заклинателя DnD по уровням, где круг I стоит 1 манну, II — 2, III — 4…
 # Таблица одна для всех классов: алиас отображения снимает вопрос «чей ресурс».
@@ -1669,10 +1882,11 @@ def normalize(state):
     state["history"] = [item for item in state["history"] if isinstance(item, dict)][-HISTORY_LIMIT:]
     for turn in state["history"]:
         normalize_turn(turn)
-    state["private"] = clean_private(state.get("private"))
-    # Тип сцены: при ЗАГРУЗКЕ мусор означает порчу сейва, а не ошибку модели (та коррекция
-    # живёт на свежем ответе в correct_scene_type), поэтому откат к покою безжалостный.
+    # Тактическая карта: если нет или битая — создаём пустую.
+    raw_battle = state.get("battle")
+    state["battle"] = clean_battle(raw_battle)
     state["scene_type"] = correct_scene_type(state.get("scene_type")) or DEFAULT_SCENE_TYPE
+    state["place"] = clean_place(state.get("place"))
     # Текущее место сцены (МЕСТО-маркер). Фундамент торговцев, памяти мест и дорог.
     state["place"] = clean_place(state.get("place"))
     # Сложность — слово из таблицы правил. Мусор и чужие слова откатывают к средней:

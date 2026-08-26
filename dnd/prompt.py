@@ -242,6 +242,39 @@ def players_block(players):
     return "Игроки:\n" + "\n".join(lines) if lines else "Игроки: пока никого"
 
 
+def battle_map_block(battle):
+    """Снимок тактической карты для промпта: сетка, юниты, местность.
+
+    Только ТЕКУЩЕЕ состояние — ни истории перемещений, ни старых раундов.
+    Модель решает куда идти, глядя на снимок; прошлые координаты ей не нужны
+    и даже вредны (устаревшие позиции провоцируют ошибки).
+    """
+    if not isinstance(battle, dict) or not battle.get("active"):
+        return ""
+    lines = [f"Тактическая карта {battle['width']}×{battle['height']} "
+             f"(координаты [x, y] от [0, 0])."]
+    walls = battle.get("walls") or []
+    if walls:
+        coords = ", ".join(f"[{w[0]},{w[1]}]" for w in walls[:30])
+        more = f" и ещё {len(walls)-30}" if len(walls) > 30 else ""
+        lines.append(f"Стены (непроходимы): {coords}{more}")
+    for zone_name, cells in (battle.get("terrain") or {}).items():
+        if cells:
+            coords = ", ".join(f"[{c[0]},{c[1]}]" for c in cells[:20])
+            more = f" и ещё {len(cells)-20}" if len(cells) > 20 else ""
+            lines.append(f"Местность «{zone_name}» (труднопроходимо): {coords}{more}")
+    units = battle.get("units") or {}
+    if units:
+        unit_lines = []
+        for name, u in units.items():
+            speed = u.get("speed", 6)
+            unit_lines.append(f"  {name}: позиция [{u['pos'][0]},{u['pos'][1]}], "
+                              f"скорость {speed}")
+        lines.append("Юниты на карте:\n" + "\n".join(unit_lines))
+    lines.append("При перемещении учитывай стены, местность и занятые клетки.")
+    return "\n".join(lines)
+
+
 def mechanics_block(events):
     """Что уже решил код к моменту генерации: спасброски от смерти, помощь товарища.
 
@@ -418,6 +451,7 @@ def build(state, actions, rolls, budget=16000, max_turns=40, secret=(), roll_det
         # Механика лежит в несжимаемом низу рядом с заявками: это факты текущего раунда,
         # и выпасть из промпта по бюджету они не имеют права — иначе сцена разойдётся
         # с числами, которые игроки уже увидели в чате.
+        battle_map_block(state.get("battle")),
         mechanics_block(state.get("mechanics")),
         actions_block(actions, rolls, secret, roll_details),
     ]

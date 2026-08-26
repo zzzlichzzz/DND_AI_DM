@@ -27,7 +27,7 @@ def check(n, c, e=""):
     print(("  ok   " if c else "  FAIL ") + n + (f" -> {e}" if e else ""))
 
 
-async def scene(state, actions, rolls, model=None, secret=(), roll_details=None):
+async def scene(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0):
     # Этап 3: сервер ждёт разобранную сцену и передаёт secret.
     return parse_scene("сцена", list(state["players"])), None, "test"
 

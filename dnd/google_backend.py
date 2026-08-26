@@ -78,19 +78,20 @@ def _extract_text(data):
     raise SceneError(f"модель вернула пустой текст (finishReason={finish})", retryable=True)
 
 
-def _request_one(settings, model, prompt):
+def _request_one(settings, model, prompt, thinking_budget=0):
     payload = {"contents": [{"parts": [{"text": prompt}]}]}
     path = f"/v1beta/models/{quote(model, safe='')}:generateContent?key={quote(settings.api_key, safe='')}"
-    # thinkingBudget=0 нужен моделям, которые иначе тратят весь лимит на размышления.
-    # Часть моделей его отвергает, причём безликим "Request contains an invalid argument",
-    # поэтому на любую 400 с thinkingConfig повторяем запрос без него.
+    # thinkingBudget управляет рассуждениями: 0 = мгновенный ответ,
+    # больше 0 = модель думает перед ответом (нужно для тактики на карте).
+    # Часть моделей отвергает thinkingConfig безликим 400 — повторяем без него.
     for thinking in (True, False):
         payload["generationConfig"] = {
             "temperature": settings.temperature,
             "maxOutputTokens": settings.max_output_tokens,
         }
         if thinking:
-            payload["generationConfig"]["thinkingConfig"] = {"thinkingBudget": 0}
+            payload["generationConfig"]["thinkingConfig"] = {
+                "thinkingBudget": int(thinking_budget)}
         status, data, raw = net.request_json(HOST, path, payload,
                                              doh_endpoint=settings.doh_endpoint)
         if status == 400 and thinking:
@@ -110,7 +111,7 @@ def model_chain(settings):
     return chain
 
 
-def request_text(settings, prompt):
+def request_text(settings, prompt, thinking_budget=0):
     """Возвращает (текст сцены, имя ответившей модели). Поднимает SceneError/NetError.
 
     Бесплатный тир даёт 20 запросов в сутки НА КАЖДУЮ модель, причём неудачные ответы
@@ -126,7 +127,7 @@ def request_text(settings, prompt):
     chain = model_chain(settings)
     for index, model in enumerate(chain):
         try:
-            return _request_one(settings, model, prompt), model
+            return _request_one(settings, model, prompt, thinking_budget), model
         except SceneError as error:
             problems.append(f"{model}: {error}")
             if not error.retryable or index == len(chain) - 1:
@@ -207,7 +208,7 @@ def local_scene(actions, rolls, state=None):
 
 
 async def generate_scene(state, actions, rolls, model_override=None, secret=(),
-                         roll_details=None):
+                         roll_details=None, thinking_budget=0):
     """Возвращает (разобранная сцена, текст ошибки, имя модели).
 
     Ровно одно из первых двух не None. Разбор делает parse_scene и он не бросает
@@ -227,7 +228,8 @@ async def generate_scene(state, actions, rolls, model_override=None, secret=(),
                                            max_turns=settings.history_turns, secret=secret,
                                            roll_details=roll_details)
     try:
-        raw, model = await asyncio.to_thread(request_text, settings, text)
+        raw, model = await asyncio.to_thread(
+            request_text, settings, text, thinking_budget)
         return parse_scene(raw, names), None, model
     except (SceneError, net.NetError) as error:
         return None, str(error), None
