@@ -61,6 +61,10 @@ ITEMS = "ПРЕДМЕТЫ"
 HP = "ХП"
 TYPE = "ТИП"
 PLACE = "МЕСТО"
+# КАРТА просится РОВНО ОДИН РАЗ — в первом раунде боя, когда сетки ещё нет. Дальше
+# инструкция уходит из промпта, а маркер продолжает разбираться: модель, повторившая
+# его по инерции, не должна засорять прозу координатами.
+MAP = "КАРТА"
 # Блоки, которые у модели БОЛЬШЕ НЕ ПРОСЯТ, но продолжают разбирать. Содержимое такого
 # блока молча отбрасывается, и это главное: сам маркер обязан остаться узнаваемым.
 # Если убрать слово из разбора совсем, «### ДЕЙСТВИЯ» превратится в неизвестный блок и
@@ -82,7 +86,7 @@ DROPPED = (OPTIONS, KNOWLEDGE)
 # Лишний запрет на букву сразу за словом нужен именно из-за ХП: слово короткое, и без
 # него «### ХПОСЛЕДСТВИЯ» разбиралось бы как блок ХП для персонажа «ОСЛЕДСТВИЯ».
 _MARKER = re.compile(
-    r"^(?P<fence>[\s#*_>]*)(?P<word>ВСЕМ|ТОЛЬКО|ДЕЙСТВИЯ|ЗНАНИЕ|СОСТОЯНИЕ|ПРЕДМЕТЫ|ХП|HP|ТИП|МЕСТО)"
+    r"^(?P<fence>[\s#*_>]*)(?P<word>ВСЕМ|ТОЛЬКО|ДЕЙСТВИЯ|ЗНАНИЕ|СОСТОЯНИЕ|ПРЕДМЕТЫ|ХП|HP|ТИП|МЕСТО|КАРТА)"
     r"(?![А-ЯЁA-Zа-яёa-z])"
     r"[ \t]*[:：\-—]?[ \t]*(?P<rest>.*?)[ \t]*[*_#]*[ \t]*$",
     re.IGNORECASE)
@@ -149,6 +153,9 @@ def _classify(line):
     if upper == PLACE:
         # Место сцены: «Город, точка». Канонизация — в state.clean_place; здесь доставка.
         return (PLACE, rest.strip(" \t:：-—*_#")[:60])
+    if upper == MAP:
+        # Аргумент — размер сетки («20x15»), тело блока разбирает parse_map_block.
+        return (MAP, rest.strip(" \t:：-—*_#")[:20])
     if upper in (PUBLIC, OPTIONS):
         if _PUNCT_ONLY.match(rest):
             return (upper, "")
@@ -444,7 +451,7 @@ def parse_scene(text, names):
     """
     warnings = []
     empty = {"public": str(text or "").strip(), "private": {}, "scene_type": None,
-             "place": None,
+             "place": None, "map": None,
              "conditions": {}, "items": {}, "hp": {}, "dropped": [], "warnings": warnings}
     try:
         return _parse(str(text or ""), list(names or []), warnings)
@@ -452,6 +459,252 @@ def parse_scene(text, names):
         # Сюда попасть не должно, но раунд важнее чистоты: отдаём текст как общий.
         warnings.append(f"парсер упал ({type(error).__name__}: {error}), весь ответ стал общим")
         return empty
+
+
+# Пара координат ищется РЕГУЛЯРКОЙ, а не разбором токенов по пробелам. Разбор по
+# токенам требовал, чтобы пара была слитной («3,4»), и терял всё остальное: «3, 4»
+# отдавало ноль пар, а «(3,4) (3,5)» — тоже ноль, потому что скобка прилипала к числу.
+# Регулярка про пробелы и обёртку не знает вовсе, поэтому такие случаи перестают
+# существовать, а не лечатся списком исключений.
+_COORD_PAIR = re.compile(r"(\d{1,3})\s*,\s*(\d{1,3})")
+_COORD_NUMBER = re.compile(r"\d{1,3}")
+# Цепочка чисел, связанных ЗАПЯТЫМИ: «1, 15, 10» — одна цепочка из трёх, а «5,5 5,6» —
+# две по два (между 5 и 5 запятой нет). Нужна строке врага: цепочка нечётной длины
+# значит, что первое число — часть имени, а не координата. См. _parse_enemy_line.
+_COORD_CHAIN = re.compile(r"\d{1,3}(?:\s*,\s*\d{1,3})+")
+COORD_LIMIT = 200
+
+
+def _in_range(x, y):
+    return 0 <= x < COORD_LIMIT and 0 <= y < COORD_LIMIT
+
+
+def _coord_pairs(text, limit, loose=True):
+    """Пары координат из строки «3,4 3,5 10,2». Мусор молча пропускается.
+
+    Формат нарочно не JSON: по калибровке из prompt.py русский JSON стоит на треть
+    дороже прозы, а пары через запятую модель пишет ровнее, чем вложенные списки.
+
+    Читаются, кроме основного вида, ещё три:
+      «3, 4 5, 6»      — пробел после запятой;
+      «(3,4) [3,5]»    — пары в скобках;
+      «0 0 0 1 0 2»    — вообще без запятых, числа по два подряд.
+
+    Последний вид добавлен по замеру бюджета размышлений: на бюджетах 1024 и 4096
+    модель написала координаты именно так, парсер не нашёл ни одной пары, и раунд
+    ушёл на повторное построение поля. Просить формат ещё строже бесполезно — это
+    ровно тот случай, когда правку надо делать кодом.
+
+    Числа, не вошедшие ни в одну пару с запятой, дочитываются по два подряд ТАМ ЖЕ:
+    строка «5,5 5,6 5 7» — это четвёртая стена с потерянной запятой, а не мусор.
+    Непарный хвост отбрасывается, потому что достроить его нечем.
+
+    loose=False отключает разбор без запятых целиком. Нужен для строк-продолжений,
+    где нет ключа: там «20x15» — это размер сетки, а не стена в клетке [20, 15].
+    """
+    raw = str(text or "").replace(";", " ")
+    result = []
+    spans = []
+    for match in _COORD_PAIR.finditer(raw):
+        spans.append(match.span())
+        x, y = int(match.group(1)), int(match.group(2))
+        if _in_range(x, y):
+            result.append([x, y])
+        if len(result) >= limit:
+            return result
+    if not loose:
+        return result
+    # Числа из уже разобранных пар вырезаем пробелами, чтобы не прочитать их второй раз.
+    tail = raw
+    for start, end in reversed(spans):
+        tail = tail[:start] + " " * (end - start) + tail[end:]
+    numbers = [int(found) for found in _COORD_NUMBER.findall(tail)]
+    for index in range(0, len(numbers) - 1, 2):
+        x, y = numbers[index], numbers[index + 1]
+        if _in_range(x, y):
+            result.append([x, y])
+        if len(result) >= limit:
+            break
+    return result
+
+
+# Пределы блока КАРТА. Стен хватает на комнату с колоннами, врагов — на серьёзную
+# стычку; всё сверх этого — признак, что модель сочиняет, а не размечает поле.
+MAP_WALLS_MAX = 120
+MAP_TERRAIN_MAX = 60
+MAP_ENEMIES_MAX = 12
+# «20x15», «20х15», «20*15» и «20 на 15»: русское «на» модель пишет ровно так же часто,
+# как латинскую x, и без него размер сетки терялся целиком — поле получало умолчание
+# 20×20 независимо от того, что модель описала в прозе.
+_MAP_SIZE = re.compile(r"(\d{1,2})\s*(?:[x×хX*]|на)\s*(\d{1,2})")
+_MAP_TERRAIN_WORDS = ("болото", "вода", "огонь")
+
+
+def _clean_enemy_name(text, ordinal):
+    # Пробел в наборе обрезаемых знаков обязателен: без него «Скелет — 7,3» оставляло
+    # имя «Скелет » с висячим пробелом, а «; Орк 6,11» — « Орк». Имя уходит в ключ
+    # словаря юнитов, и такой пробел разводил бы тёзок, которые тёзками не являются.
+    name = " ".join(str(text or "").split()).strip(" ,;:.-—([{")
+    return (name or f"Враг {ordinal}")[:32]
+
+
+def _split_odd_chains(text):
+    """«Скелет 1, 15, 10» → «Скелет 1 15,10»: отрывает номер в имени от координат.
+
+    Модель нумерует противников и перечисляет всё одной запятой подряд, из-за чего
+    строка «ВРАГ: Скелет 1, 15, 10» читалась как враг «Скелет» в клетке [1, 15]:
+    имя теряло номер, а фигура вставала не туда. Живой ответ gemini-3.1-flash-lite,
+    сцена «библиотека» замера форматов карты.
+
+    Разделить можно по чётности: координата — это ПАРА, поэтому цепочка чисел через
+    запятые нечётной длины содержит лишнее число впереди, и оно относится к имени.
+    Заменяем первую запятую такой цепочки пробелом; остальное дочитает _COORD_PAIR.
+    Цепочки чётной длины не трогаем — там гадать не о чем.
+    """
+    result = []
+    end = 0
+    for match in _COORD_CHAIN.finditer(str(text or "")):
+        chunk = match.group(0)
+        if len(_COORD_NUMBER.findall(chunk)) % 2 == 0:
+            continue
+        head, comma, tail = chunk.partition(",")
+        if not comma:
+            continue
+        result.append(text[end:match.start()] + head + " " + tail)
+        end = match.end()
+    if not result:
+        return str(text or "")
+    result.append(text[end:])
+    return "".join(result)
+
+
+def _parse_enemy_line(tail, ordinal):
+    """Строка «Гоблин-лучник 15,3» → список из {"name", "pos"}. Пустой список — не строка врага.
+
+    Список, а не одна запись: модель регулярно кладёт нескольких противников в одну
+    строку («ВРАГ: Гоблин 5,10; Орк 6,11»), и прежний разбор молча оставлял первого.
+    Имя каждого — текст ПЕРЕД его парой координат, то есть между концом предыдущей
+    пары и началом этой. Так «Гоблин 2 15,3» сохраняет номер в имени, а «Утопленник 5, 10»
+    не утаскивает координату в имя из-за пробела после запятой.
+
+    Безымянная пара после первой ПРОПУСКАЕТСЯ: «ВРАГ: Гоблин 5,5 5,6» — это скорее
+    вторая клетка того же противника, чем новый враг без имени. Безымянная ПЕРВАЯ пара
+    («ВРАГ: 7,12») именуется по порядку — противник тут явно один, и терять его хуже.
+
+    Без запятых («Утопленник1 5 10» — так модель писала на замере бюджета размышлений)
+    координатой считаются ДВА ПОСЛЕДНИХ числа строки, а не первое встреченное: иначе
+    «Гоблин 2 5 10» отдал бы позицию [2, 5] и потерял номер из имени. Разделить на
+    несколько врагов такую строку нечем, поэтому противник ровно один.
+
+    «Скелет 1, 15, 10» — номер в имени, слитый с координатами одной запятой, —
+    расшивается заранее в _split_odd_chains по чётности цепочки.
+    """
+    text = _split_odd_chains(str(tail or ""))
+    entries = []
+    end = 0
+    for match in _COORD_PAIR.finditer(text):
+        x, y = int(match.group(1)), int(match.group(2))
+        head = text[end:match.start()]
+        end = match.end()
+        if not _in_range(x, y):
+            continue
+        bare = not " ".join(head.split()).strip(",;:.-—([{")
+        if bare and entries:
+            continue
+        entries.append({"name": _clean_enemy_name(head, ordinal + len(entries)),
+                        "pos": [x, y]})
+    if entries:
+        return entries
+    numbers = _COORD_NUMBER.findall(text)
+    if len(numbers) < 2:
+        return []
+    x, y = int(numbers[-2]), int(numbers[-1])
+    if not _in_range(x, y):
+        return []
+    # Обрезаем имя по позиции предпоследнего числа именно с конца строки: имя может
+    # содержать цифры, и резать надо по координатам, а не по первой цифре.
+    cut = text.rindex(numbers[-2], 0, text.rindex(numbers[-1]))
+    return [{"name": _clean_enemy_name(text[:cut], ordinal), "pos": [x, y]}]
+
+
+def parse_map_block(argument, lines):
+    """Разбирает тело блока КАРТА в описание сетки.
+
+    Возвращает {"width", "height", "walls", "terrain", "enemies"} или None,
+    если ничего осмысленного не нашлось. Сервер отвечает за валидацию: здесь
+    только форма, потому что о размерах сетки и занятых клетках знает состояние,
+    а не парсер.
+
+    Строки тела:
+        СТЕНЫ: 3,4 3,5 3,6
+        БОЛОТО: 7,7 7,8
+        ВРАГ: Гоблин-лучник 15,3
+
+    Ключ, встреченный дважды, ДОПОЛНЯЕТ набор, а не заменяет его. Раньше вторая строка
+    СТЕНЫ стирала первую: модель, разбившая длинный список на две строки, теряла половину
+    геометрии молча. По той же причине строка без ключа считается продолжением предыдущего
+    списка — модель переносит длинный перечень координат на новую строку постоянно.
+    """
+    size = _MAP_SIZE.search(str(argument or ""))
+    result = {"width": None, "height": None, "walls": [], "terrain": {}, "enemies": []}
+    if size:
+        result["width"] = int(size.group(1))
+        result["height"] = int(size.group(2))
+    found = bool(size)
+    carry = None  # куда дописывать строку-продолжение: ("walls",) или ("terrain", зона)
+    for raw in lines:
+        line = _BULLET.sub("", str(raw or "").strip().strip("*_#"))
+        if not line:
+            continue
+        head, sep, tail = line.partition(":")
+        if not sep:
+            head, sep, tail = line.partition("—")
+        key = head.strip().lower().replace("ё", "е")
+        if not sep:
+            # Строка без ключа: сперва размер сетки «20x15» отдельной строкой, иначе
+            # продолжение предыдущего списка координат. Разбор без запятых здесь
+            # ЗАПРЕЩЁН намеренно: «20 15» в такой строке — это размер, а не стена.
+            loose_size = _MAP_SIZE.search(line)
+            if loose_size and result["width"] is None:
+                result["width"] = int(loose_size.group(1))
+                result["height"] = int(loose_size.group(2))
+                found = True
+                continue
+            if carry == ("walls",):
+                more = _coord_pairs(line, MAP_WALLS_MAX - len(result["walls"]), loose=False)
+                result["walls"].extend(more)
+                found = found or bool(more)
+            elif carry and carry[0] == "terrain":
+                zone = carry[1]
+                cells = result["terrain"].setdefault(zone, [])
+                cells.extend(_coord_pairs(line, MAP_TERRAIN_MAX - len(cells), loose=False))
+            continue
+        if key.startswith("стен"):
+            result["walls"].extend(_coord_pairs(tail, MAP_WALLS_MAX - len(result["walls"])))
+            found = found or bool(result["walls"])
+            carry = ("walls",)
+        elif key.startswith("враг") or key.startswith("противник"):
+            for entry in _parse_enemy_line(tail, len(result["enemies"]) + 1):
+                result["enemies"].append(entry)
+                found = True
+            carry = None
+        else:
+            zone = next((word for word in _MAP_TERRAIN_WORDS if key.startswith(word)), None)
+            if zone:
+                cells = result["terrain"].setdefault(zone, [])
+                cells.extend(_coord_pairs(tail, MAP_TERRAIN_MAX - len(cells)))
+                if cells:
+                    found = True
+                    carry = ("terrain", zone)
+                else:
+                    result["terrain"].pop(zone, None)
+                    carry = None
+            else:
+                carry = None
+    if not found:
+        return None
+    result["enemies"] = result["enemies"][:MAP_ENEMIES_MAX]
+    return result
 
 
 def _parse(text, names, warnings):
@@ -475,6 +728,7 @@ def _parse(text, names, warnings):
     dropped = []
     type_words = []
     place_words = []
+    map_blocks = []
     conditions = {}
     items = {}
     hp = {}
@@ -491,6 +745,13 @@ def _parse(text, names, warnings):
         if kind == PLACE:
             if argument:
                 place_words.append(argument)
+            continue
+        if kind == MAP:
+            # Тело блока — строки СТЕНЫ/БОЛОТО/ВРАГ. Валидацию координат делает
+            # сервер (сетка, границы, пересечения): здесь только разбор формы.
+            parsed_map = parse_map_block(argument, lines)
+            if parsed_map:
+                map_blocks.append(parsed_map)
             continue
         if not body:
             # Пустой блок. Обычно это просто «модель написала маркер и ничего под ним» —
@@ -617,6 +878,7 @@ def _parse(text, names, warnings):
             "private": private,
             "scene_type": type_words[-1] if type_words else None,
             "place": place_words[-1] if place_words else None,
+            "map": map_blocks[-1] if map_blocks else None,
             "conditions": conditions,
             "items": items,
             "hp": hp,

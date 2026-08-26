@@ -78,6 +78,37 @@ def _extract_text(data):
     raise SceneError(f"модель вернула пустой текст (finishReason={finish})", retryable=True)
 
 
+# Проза сцены стоила 435-544 токена на всех замеренных бюджетах размышлений и от бюджета
+# не зависела (см. MEASUREMENTS, раздел про бюджет размышлений). Резерв взят с запасом.
+PROSE_RESERVE = 900
+# Расход мыслей бюджетом не задаётся: при потолке 4096 модель потратила 776 токенов, при
+# 2048 — 1198, при −1 (динамический) — 2073. Для непредсказуемых режимов берём худшее
+# виденное число с запасом, а не потолок: иначе на «−1» лимит был бы бесконечным.
+THINKING_UNKNOWN = 2600
+
+
+def output_limit(settings, thinking_budget=0):
+    """Сколько токенов вывода просить у модели при этом бюджете размышлений.
+
+    Мысли и проза делят один maxOutputTokens: при исчерпании модель возвращает пустой
+    текст с finishReason=MAX_TOKENS и раунд уходит в повтор. Поэтому лимит не константа,
+    а «резерв на прозу + сколько может уйти в мысли». Настройка из secrets.json остаётся
+    полом: она задана хостом осознанно, и опускать её ниже нельзя.
+    """
+    base = int(getattr(settings, "max_output_tokens", 0) or 0)
+    try:
+        budget = int(thinking_budget)
+    except (TypeError, ValueError):
+        budget = 0
+    if budget == 0:
+        need = PROSE_RESERVE
+    elif budget < 0:
+        need = PROSE_RESERVE + THINKING_UNKNOWN
+    else:
+        need = PROSE_RESERVE + budget
+    return max(base, need)
+
+
 def _request_one(settings, model, prompt, thinking_budget=0):
     payload = {"contents": [{"parts": [{"text": prompt}]}]}
     path = f"/v1beta/models/{quote(model, safe='')}:generateContent?key={quote(settings.api_key, safe='')}"
@@ -87,7 +118,7 @@ def _request_one(settings, model, prompt, thinking_budget=0):
     for thinking in (True, False):
         payload["generationConfig"] = {
             "temperature": settings.temperature,
-            "maxOutputTokens": settings.max_output_tokens,
+            "maxOutputTokens": output_limit(settings, thinking_budget if thinking else 0),
         }
         if thinking:
             payload["generationConfig"]["thinkingConfig"] = {

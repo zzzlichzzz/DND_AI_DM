@@ -3,6 +3,8 @@ save.json
 save.broken.json
 save.tmp
 client.json
+thinking_probe.json
+map_format_probe.json
 __pycache__/
 dist/
 build/

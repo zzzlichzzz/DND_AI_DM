@@ -1,5 +1,7 @@
+import heapq
 import json
 import os
+import random
 
 try:
     from . import config
@@ -940,6 +942,13 @@ def apply_stats(player, layout):
         result[code] = value
     player["stats"] = result
     player["stat_offer"] = []
+    # Персонаж выходит в приключение на ПОЛНОМ здоровье и с ПОЛНЫМ пулом манны.
+    # Без этого бонус Телосложения приезжал только в максимум (карточка показывала
+    # «10/12» — свежесозданный персонаж уже ранен на два очка, которых не получал),
+    # а манна стояла «0 из 4»: колдовать нечем с первого раунда. Здоровье двигается
+    # через set_hp — единственный путь в поле hp обязан оставаться единственным.
+    sync_derived(player, refill=True)
+    set_hp(player, effective_max_hp(player))
     return {"ok": True, "reason": "", "stats": dict(result)}
 
 
@@ -962,7 +971,21 @@ def set_stat(player, code, value):
         return {"ok": False, "reason": STATS_BAD_VALUE, "code": real, "value": value}
     if not isinstance(player, dict) or not clean_stats(player.get("stats")):
         return {"ok": False, "reason": STATS_NOT_SAVED, "code": real, "value": value}
+    before_max = effective_max_hp(player)
     player["stats"][real] = value
+    # Правка Телосложения двигает и ТЕКУЩЕЕ здоровье на ту же величину — как в DnD,
+    # где рост живучести задним числом добавляет очки за все уровни. Иначе усиленный
+    # хостом персонаж оставался бы «раненым» на разницу, которую никто не наносил;
+    # а ослабленный получал бы hp больше нового максимума, и его пришлось бы зажимать
+    # отдельной проверкой в другом месте.
+    if real == "ТЕЛ":
+        after_max = effective_max_hp(player)
+        delta = after_max - before_max
+        if delta and state_of(player) == ALIVE:
+            # Через apply_hp: правка живучести — такое же изменение здоровья, как
+            # лечение, и обходить машину состояний ей незачем.
+            apply_hp(player, delta)
+    sync_derived(player)
     return {"ok": True, "reason": "", "code": real, "value": value}
 
 
@@ -1043,11 +1066,163 @@ def armor_class(player):
 # Тактическая карта (этап 18). Координаты [x, y], начало [0, 0].
 BATTLE_DEFAULT_SPEED = 6
 BATTLE_MAX_SIZE = 50
+# Столбец, в котором встаёт отряд. Тот же, что в player_start_cells: нулевой край
+# упирал фигуру в две стены и отрезал половину радиуса хода.
+BATTLE_START_X = 1
+# Ближе этого врагов не ставим при построении поля: модель охотно кладёт их вплотную
+# к игрокам, и первый раунд боя превращается в свалку без единого хода. Дистанция
+# в 4 клетки при скорости 6 оставляет выбор: сближаться или бить издалека.
+BATTLE_MIN_ENEMY_GAP = 4
+# И дальше этого тоже не ставим. Замер форматов карты: инструкцию «5-10 клеток» модель
+# выполнила в 3 случаях из 6, промахиваясь в ОБЕ стороны — разбойников по углам сетки
+# (18 клеток от игрока) она считала честной расстановкой. Такой бой начинается тремя
+# ходами по пустому полю. Дистанцию теперь держит код, а не просьба в промпте.
+BATTLE_MAX_ENEMY_GAP = 10
+# Пределы сетки, которую сервер выбирает сам (см. suggest_grid). Раньше размер просили
+# у модели «15-25 под сцену» — замер дал 20×20 во всех шести ответах, потому что ровно
+# это число она видела в снимке карты выше. Просить выбор, который заведомо не делается,
+# незачем: размер выводится из отряда и скорости, а сцену модель выражает стенами.
+BATTLE_GRID_MIN = 15
+BATTLE_GRID_MAX = 25
+# Доля сетки, которую разрешено занять стенами. Замер живой модели: на прозу
+# «затопленный склеп» она выдала 120 стен, залив прямоугольник 12×10 — то есть
+# половину карты, где отряд оказался в тупике. Это не препятствия, а заливка
+# области, и такой набор целиком отбрасывается: пустое поле играбельно, запертое нет.
+#
+# Доля считается от ВНУТРЕННЕЙ площади и без стен на внешнем ободе — см. apply_map_block.
+MAP_WALL_SHARE_MAX = 0.18
+# Сколько раундов подряд просить у модели карту, если она присылает пустой блок.
+# Без предела промпт просил бы построение вечно, съедая ~190 токенов каждый раунд.
+MAP_BUILD_ATTEMPTS = 3
+
+
+def units_connected(battle, units=None):
+    """Все юниты в одной связной области? Флуд-фил по проходимым клеткам.
+
+    Нужно потому, что модель охотно рисует стены поперёк карты и запирает отряд
+    в углу: бой, в котором до противника физически не дойти, хуже боя на пустом поле.
+    Занятые клетки проходимы — иначе своя же фигурка считалась бы преградой.
+    """
+    units = units if units is not None else (battle.get("units") or {})
+    spots = [(u["pos"][0], u["pos"][1]) for u in units.values()
+             if isinstance(u.get("pos"), (list, tuple)) and len(u["pos"]) >= 2]
+    if len(spots) < 2:
+        return True
+    width, height = battle.get("width", 20), battle.get("height", 20)
+    walls = {(w[0], w[1]) for w in battle.get("walls") or []}
+    start = spots[0]
+    seen = {start}
+    stack = [start]
+    while stack:
+        cx, cy = stack.pop()
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                if dx == 0 and dy == 0:
+                    continue
+                cell = (cx + dx, cy + dy)
+                if cell in seen or cell in walls:
+                    continue
+                if not (0 <= cell[0] < width and 0 <= cell[1] < height):
+                    continue
+                seen.add(cell)
+                stack.append(cell)
+    return all(spot in seen for spot in spots)
+
+
+def player_start_cells(battle, count):
+    """Стартовые клетки отряда: столбец у левого края, по центру высоты.
+
+    Угол [0,0] выглядел как «меня забыли на карте» и упирал игрока в две стены,
+    отрезая половину радиуса хода. Центр по вертикали даёт полный круг движения.
+    """
+    height = battle.get("height", 20)
+    middle = height // 2
+    cells = []
+    for index in range(max(0, count)):
+        # Раскладываем от центра вверх-вниз: 0, +1, -1, +2, -2…
+        step = (index + 1) // 2
+        offset = step if index % 2 == 0 else -step
+        y = max(0, min(height - 1, middle + offset))
+        cells.append([BATTLE_START_X if battle.get("width", 20) > 2 else 0, y])
+    return cells
+
+
+def suggest_grid(players, speed=BATTLE_DEFAULT_SPEED):
+    """Размер сетки боя: считает СЕРВЕР, а не модель.
+
+    Замер форматов карты (MEASUREMENTS): на просьбу «разумный размер 15-25, выбери под
+    сцену» модель ответила 20×20 во всех шести случаях — узкий склеп получил то же поле,
+    что рыночная площадь. Причина видна в промпте: там одновременно стоят снимок
+    «Тактическая карта 20×20» и просьба выбрать размер, и модель повторяет то, что видит.
+    Просить решение, которое заведомо не принимается, — шум в инструкции.
+
+    Размер выводится из того, что серверу известно точно: отряд встаёт столбцом слева,
+    враги должны оказаться не дальше BATTLE_MAX_ENEMY_GAP, и после сближения нужно место
+    для манёвра — примерно один ход скорости в запас. Высота растёт от размера отряда,
+    чтобы столбец игроков не занимал всю левую стену.
+
+    Сцену модель по-прежнему выражает СТЕНАМИ, и это не потеря: узкий коридор — это стены
+    по бокам на поле любого размера.
+    """
+    count = max(1, int(players) if isinstance(players, int) else len(players or ()))
+    step = speed if isinstance(speed, int) and speed > 0 else BATTLE_DEFAULT_SPEED
+    # Ширина: столбец отряда + предельная дистанция до врага + ход на манёвр за ним.
+    width = BATTLE_START_X + BATTLE_MAX_ENEMY_GAP + step
+    # Высота: отряду нужен столбец, врагам — фронт, плюс поля сверху и снизу.
+    height = max(count, 3) + step + 4
+    clamp = lambda value: max(BATTLE_GRID_MIN, min(BATTLE_GRID_MAX, value))  # noqa: E731
+    return clamp(width), clamp(height)
+
+
+def _free_cell_away(battle, wanted, blocked, min_gap, players, max_gap=None):
+    """Ближайшая к wanted свободная клетка на законной дистанции от игроков.
+
+    Возвращает None, если такой не нашлось: тогда врага честно не ставим, а не
+    впихиваем вплотную. Спираль по расстоянию — чтобы враг остался примерно там,
+    куда его задумала модель.
+
+    max_gap задаёт и верхнюю границу: враг за пределом дальности подтягивается ближе.
+    Замер показал, что модель промахивается дистанцией в обе стороны, а бой, начинающийся
+    тремя ходами по пустому полю, ничем не лучше свалки вплотную.
+    """
+    width, height = battle.get("width", 20), battle.get("height", 20)
+
+    def far_enough(cell):
+        gaps = [max(abs(cell[0] - p[0]), abs(cell[1] - p[1])) for p in players]
+        if not gaps:
+            return True
+        if min(gaps) < min_gap:
+            return False
+        # Верхняя граница считается по БЛИЖАЙШЕМУ игроку: враг обязан быть в пределах
+        # дальности хотя бы от кого-то из отряда, иначе на растянутой партии он всегда
+        # оказывался бы «слишком далеко» от дальнего края строя.
+        return max_gap is None or min(gaps) <= max_gap
+
+    if wanted not in blocked and far_enough(wanted) and \
+            0 <= wanted[0] < width and 0 <= wanted[1] < height:
+        return wanted
+    for radius in range(1, max(width, height)):
+        for dx in range(-radius, radius + 1):
+            for dy in range(-radius, radius + 1):
+                if max(abs(dx), abs(dy)) != radius:
+                    continue
+                cell = (wanted[0] + dx, wanted[1] + dy)
+                if not (0 <= cell[0] < width and 0 <= cell[1] < height):
+                    continue
+                if cell in blocked or not far_enough(cell):
+                    continue
+                return cell
+    return None
 
 
 def default_battle():
-    """Пустая карта боя. Активируется типом события «бой»."""
-    return {"active": False, "width": 20, "height": 20,
+    """Пустая карта боя. Активируется типом события «бой».
+
+    ready — построена ли сетка. Пока False, промпт просит модель выдать блок КАРТА;
+    как только она это сделала, инструкция построения уходит из промпта навсегда
+    (до следующего боя), и остаётся только чтение снимка.
+    """
+    return {"active": False, "ready": False, "width": 20, "height": 20,
             "walls": [], "terrain": {},
             "units": {}}
 
@@ -1111,8 +1286,185 @@ def clean_battle(value):
                 "is_player": bool(unit.get("is_player")),
             }
     active = bool(value.get("active"))
-    return {"active": active, "width": width, "height": height,
+    return {"active": active, "ready": bool(value.get("ready")),
+            "width": width, "height": height,
             "walls": walls, "terrain": terrain, "units": units}
+
+
+def apply_map_block(battle, proposal, keep_players=True, allow_resize=False):
+    """Строит сетку по предложению модели. Возвращает отчёт о том, что принято.
+
+    Инвариант «модель предлагает, код решает», распространённый на пространство:
+    модель присылает стены, местность и врагов, а сервер решает, что из этого законно.
+    Отвергается молча и поштучно, а не блоком целиком: одна стена за краем сетки
+    не повод остаться без поля.
+
+    keep_players — сохранить уже стоящих на карте игроков. Их позиции ставит игра,
+    и перестройка поля не должна их сбрасывать; но если игрок оказался в стене,
+    которую модель только что нарисовала, стена уступает — фигурка уже там стоит.
+
+    allow_resize — принять размер сетки из предложения. По умолчанию НЕТ: размер выбирает
+    сервер (`suggest_grid`) при активации боя, потому что замер показал, что модель на
+    просьбу «выбери размер» повторяет то число, которое видит в снимке карты, — 20×20 во
+    всех шести ответах. Флаг оставлен для хоста и тестов, которым нужна конкретная сетка.
+    """
+    report = {"width": 0, "height": 0, "walls": 0, "terrain": 0, "enemies": 0,
+              "rejected": 0, "moved": 0}
+    if not isinstance(battle, dict) or not isinstance(proposal, dict):
+        return report
+    width = proposal.get("width")
+    height = proposal.get("height")
+    if isinstance(width, int) and isinstance(height, int) and \
+            5 <= width <= BATTLE_MAX_SIZE and 5 <= height <= BATTLE_MAX_SIZE:
+        if allow_resize:
+            battle["width"], battle["height"] = width, height
+        elif (width, height) != (battle["width"], battle["height"]):
+            # Не ошибка и не повод браковать блок: размер модель пишет по привычке,
+            # а стены в нём законны. Хосту это видно в отчёте.
+            report["size_ignored"] = [width, height]
+    report["width"], report["height"] = battle["width"], battle["height"]
+
+    players = {name: unit for name, unit in (battle.get("units") or {}).items()
+               if unit.get("is_player")} if keep_players else {}
+    # Сетка могла УМЕНЬШИТЬСЯ: игроки расставлены до построения поля (столбец у левого
+    # края по центру высоты 20), а модель вправе прислать «КАРТА: 15x10». Тогда фигура
+    # с y=10 оказывалась ЗА краем: карта её рисует вне поля, а reachable_cells честно
+    # считает ходы из несуществующей клетки. Возвращаем внутрь по ближайшей границе,
+    # а не отбрасываем: игрок в бою есть, вопрос только где он стоит.
+    #
+    # Прижатие к границе сводит соседние фигуры в одну клетку (y=10 и y=11 оба станут 9),
+    # поэтому занятая клетка разводится поиском ближайшей свободной — тем же, которым
+    # расставляются враги, только без требования дистанции.
+    taken = set()
+    for unit in players.values():
+        pos = unit.get("pos")
+        if not (isinstance(pos, (list, tuple)) and len(pos) >= 2):
+            continue
+        spot = (max(0, min(battle["width"] - 1, pos[0])),
+                max(0, min(battle["height"] - 1, pos[1])))
+        if spot in taken:
+            spot = _free_cell_away(battle, spot, taken, 0, []) or spot
+        unit["pos"] = [spot[0], spot[1]]
+        taken.add(spot)
+
+    walls = []
+    seen = set()
+    for entry in proposal.get("walls") or []:
+        if not (isinstance(entry, (list, tuple)) and len(entry) == 2):
+            continue
+        x, y = entry[0], entry[1]
+        if not (isinstance(x, int) and isinstance(y, int)
+                and 0 <= x < battle["width"] and 0 <= y < battle["height"]):
+            report["rejected"] += 1
+            continue
+        if (x, y) in taken or (x, y) in seen:
+            report["rejected"] += 1
+            continue
+        seen.add((x, y))
+        walls.append([x, y])
+    # Слишком много стен — это не препятствия, а заливка области: замер живой модели
+    # дал 120 стен подряд, запечатавших половину карты вместе с отрядом. Отбрасываем
+    # весь набор, а не подрезаем: половина заливки — стена посреди пустоты,
+    # то есть бессмысленная геометрия вместо честного «стен нет».
+    #
+    # Считается только ВНУТРЕННЯЯ часть набора. Стена на внешнем ободе сетки (x=0,
+    # y=0, x=w-1, y=h-1) — это обвод комнаты: за край и так не ходят, такая стена лишь
+    # сужает арену на клетку. На сетке 20×20 обод стоит 76 клеток из 400, то есть 19%
+    # — он один переваливал порог и уносил с собой всю осмысленную геометрию.
+    # Замер форматов карты: на трёх сценах из шести стены отбрасывались целиком
+    # именно из-за обода, при десятке настоящих препятствий внутри.
+    inner = [w for w in walls
+             if 0 < w[0] < battle["width"] - 1 and 0 < w[1] < battle["height"] - 1]
+    inner_area = max(1, (battle["width"] - 2) * (battle["height"] - 2))
+    if len(inner) > int(inner_area * MAP_WALL_SHARE_MAX):
+        report["rejected"] += len(walls)
+        report["walls_dropped"] = len(walls)
+        walls = []
+        seen = set()
+    battle["walls"] = walls
+    report["walls"] = len(walls)
+
+    terrain = {}
+    for zone, cells in (proposal.get("terrain") or {}).items():
+        valid = [[c[0], c[1]] for c in cells or []
+                 if isinstance(c, (list, tuple)) and len(c) == 2
+                 and isinstance(c[0], int) and isinstance(c[1], int)
+                 and 0 <= c[0] < battle["width"] and 0 <= c[1] < battle["height"]
+                 and (c[0], c[1]) not in seen]
+        if valid:
+            terrain[str(zone)[:20]] = valid
+            report["terrain"] += len(valid)
+    battle["terrain"] = terrain
+
+    units = dict(players)
+    player_cells = [(u["pos"][0], u["pos"][1]) for u in players.values()]
+    for enemy in proposal.get("enemies") or []:
+        if not isinstance(enemy, dict):
+            continue
+        pos = enemy.get("pos")
+        name = str(enemy.get("name") or "").strip()[:32]
+        if not name or not (isinstance(pos, (list, tuple)) and len(pos) == 2):
+            report["rejected"] += 1
+            continue
+        x, y = pos[0], pos[1]
+        if not (isinstance(x, int) and isinstance(y, int)):
+            report["rejected"] += 1
+            continue
+        # Клетка за краем сетки — теперь чаще НАША вина, а не ошибка модели: размер поля
+        # выбирает сервер, а модель размера не знает наверняка и мыслит привычными 20×20.
+        # Поэтому прижимаем внутрь, как игроков при уменьшении сетки, а не отбрасываем:
+        # врага, названного в прозе, терять нельзя — без него бой не начнётся.
+        if not (0 <= x < battle["width"] and 0 <= y < battle["height"]):
+            report["clamped"] = report.get("clamped", 0) + 1
+            x = max(0, min(battle["width"] - 1, x))
+            y = max(0, min(battle["height"] - 1, y))
+        # Тёзка уже на карте. Раньше такого врага отбрасывали, и это стоило боя:
+        # в живом замере модель назвала всех трёх противников «Утопленник», из троих
+        # на поле остался один. Имена нужны только для адресации, поэтому код их
+        # разводит сам — это то же «модель предлагает, код решает», что и с клетками.
+        if name in units:
+            base = name[:28]
+            suffix = 2
+            while f"{base} {suffix}" in units and suffix < 20:
+                suffix += 1
+            candidate = f"{base} {suffix}"
+            if candidate in units:
+                report["rejected"] += 1
+                continue
+            name = candidate
+        # Модель промахивается дистанцией в ОБЕ стороны: кладёт вплотную (бой начинается
+        # свалкой) или по углам сетки (бой начинается тремя ходами по пустому полю).
+        # Подтягиваем к ближайшей законной клетке, а не отвергаем: место расстановки
+        # она выбрала осмысленно, ошиблась только дальностью.
+        spot = _free_cell_away(battle, (x, y), seen | taken,
+                               BATTLE_MIN_ENEMY_GAP, player_cells,
+                               max_gap=BATTLE_MAX_ENEMY_GAP)
+        if spot is None:
+            report["rejected"] += 1
+            continue
+        if spot != (x, y):
+            report["moved"] += 1
+        taken.add(spot)
+        units[name] = {"pos": [spot[0], spot[1]], "speed": BATTLE_DEFAULT_SPEED,
+                       "is_player": False}
+        report["enemies"] += 1
+    battle["units"] = units
+    # Стены не должны запирать отряд отдельно от противников: если после расстановки
+    # кто-то недосягаем, стены снимаются целиком. Проверка стоит ПОСЛЕ расстановки,
+    # потому что до неё неизвестно, где встанут враги.
+    if walls and not units_connected(battle):
+        report["walls_dropped"] = report.get("walls_dropped", 0) + len(walls)
+        report["rejected"] += len(walls)
+        report["walls"] = 0
+        battle["walls"] = []
+    # Поле считается построенным только если на нём есть с кем драться. Пустой блок
+    # КАРТА (модель прислала маркер без врагов) оставляет ready=False, и следующий
+    # раунд попросит построение снова — иначе игроки стояли бы на пустой сетке
+    # до конца боя.
+    has_enemies = any(not u.get("is_player") for u in units.values())
+    battle["ready"] = bool(has_enemies)
+    report["ready"] = battle["ready"]
+    return report
 
 
 def _cell_key(pos):
@@ -1124,16 +1476,96 @@ def is_wall(battle, pos):
     return any(w[0] == pos[0] and w[1] == pos[1] for w in battle.get("walls", []))
 
 
-def _chebyshev(a, b):
-    """Расстояние Чебышёва: диагональ считается как 1 клетка (правила DnD 5e)."""
-    return max(abs(a[0] - b[0]), abs(a[1] - b[1]))
+def reachable_cells(battle, unit_name, dash=False, origin=None):
+    """Клетки, достижимые юнитом за один ход, с ценой пути до каждой.
+
+    Возвращает {(x, y): цена}. Клетка отсчёта в результат НЕ входит.
+
+    origin — откуда считать бюджет. По умолчанию текущая позиция юнита, но сервер
+    передаёт сюда ЯКОРЬ начала раунда: игрок переставляет маркер сколько угодно раз,
+    и если бы бюджет отсчитывался от последней примерки, повторные клики уносили бы
+    его через всю карту шагами по шесть клеток.
+
+    Правила стоимости (вариант DMG «1-2-1-2», решение пользователя вместо
+    упрощения PHB): ортогональный шаг стоит 1, диагональный — попеременно 1 и 2
+    (первая диагональ 1, вторая 2, третья 1…). Без этого правила диагональ
+    бесплатна, и радиус движения по диагонали оказывается в 1.41 раза дальше,
+    чем по прямой, — на глаз это выглядит как ошибка, потому что ею и является.
+
+    Клетка труднопроходимой местности УДВАИВАЕТ цену входа (болото ×2).
+
+    Дейкстра по расширенному состоянию (клетка, чётность использованных
+    диагоналей): цена диагонали зависит от истории пути, поэтому чётность —
+    часть состояния поиска, а не свойство клетки. Иначе жадный обход давал бы
+    неоптимальные цены на картах со смесью прямых и диагональных участков.
+
+    Стены непроходимы. Занятые клетки нельзя ЗАНЯТЬ, но можно пройти мимо:
+    отряд не должен запирать сам себя в коридоре.
+    """
+    units = battle.get("units") or {}
+    unit = units.get(unit_name)
+    if not isinstance(unit, dict):
+        return {}
+    pos = origin if origin is not None else (unit.get("pos") or [0, 0])
+    speed = unit.get("speed")
+    speed = speed if isinstance(speed, int) and speed > 0 else BATTLE_DEFAULT_SPEED
+    budget = speed * (2 if dash else 1)
+    width = battle.get("width", 20)
+    height = battle.get("height", 20)
+    walls = set((w[0], w[1]) for w in battle.get("walls") or [])
+    rough = _terrain_set(battle)
+    occupied = _occupied_set(battle, unit_name)
+
+    start = (pos[0], pos[1])
+    # best[(cell, parity)] — минимальная цена достижения с такой чётностью диагоналей.
+    best = {(start, 0): 0}
+    heap = [(0, start, 0)]
+    reached = {}
+    while heap:
+        cost, cell, parity = heapq.heappop(heap)
+        if cost > best.get((cell, parity), float("inf")):
+            continue
+        if cell != start:
+            # Клетка достижима; храним минимум по обеим чётностям.
+            if cost < reached.get(cell, float("inf")):
+                reached[cell] = cost
+        if cost >= budget:
+            continue
+        cx, cy = cell
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                if dx == 0 and dy == 0:
+                    continue
+                nx, ny = cx + dx, cy + dy
+                if not (0 <= nx < width and 0 <= ny < height):
+                    continue
+                if (nx, ny) in walls:
+                    continue
+                diagonal = dx != 0 and dy != 0
+                # Вторая диагональ в пути стоит 2 — отсюда попеременность.
+                step = (2 if parity else 1) if diagonal else 1
+                if (nx, ny) in rough:
+                    step *= 2
+                new_cost = cost + step
+                if new_cost > budget:
+                    continue
+                new_parity = (1 - parity) if diagonal else parity
+                key = ((nx, ny), new_parity)
+                if new_cost < best.get(key, float("inf")):
+                    best[key] = new_cost
+                    heapq.heappush(heap, (new_cost, (nx, ny), new_parity))
+    # Занятые клетки достижимы транзитом, но встать в них нельзя.
+    return {cell: cost for cell, cost in reached.items() if cell not in occupied}
 
 
-def validate_move(battle, unit_name, target_pos, dash=False):
+def validate_move(battle, unit_name, target_pos, dash=False, origin=None):
     """Проверяет ход юнита на карте. Возвращает (ok, причина).
 
-    Правила: целевая клетка внутри сетки, не стена, не занята другим юнитом,
-    дистанция ≤ скорости (×2 при Dash).
+    Дальность считается тем же аппаратом, что рисует подсветку у клиента
+    (reachable_cells): если бы валидация и подсветка считали по-разному, игрок
+    видел бы доступную клетку и получал отказ по ней. Один источник геометрии.
+
+    origin — якорь начала раунда, см. reachable_cells.
     """
     units = battle.get("units", {})
     unit = units.get(unit_name)
@@ -1148,10 +1580,13 @@ def validate_move(battle, unit_name, target_pos, dash=False):
     for other_name, other in units.items():
         if other_name != unit_name and other["pos"][0] == tx and other["pos"][1] == ty:
             return False, "клетка занята"
-    max_range = unit["speed"] * (2 if dash else 1)
-    dist = _chebyshev(unit["pos"], [tx, ty])
-    if dist > max_range:
-        return False, f"слишком далеко ({dist} > {max_range})"
+    anchor = origin if origin is not None else (unit.get("pos") or [0, 0])
+    if [tx, ty] == [anchor[0], anchor[1]]:
+        return True, ""
+    reach = reachable_cells(battle, unit_name, dash=dash, origin=anchor)
+    if (tx, ty) not in reach:
+        budget = (unit.get("speed") or BATTLE_DEFAULT_SPEED) * (2 if dash else 1)
+        return False, f"слишком далеко или путь перекрыт (бюджет {budget})"
     return True, ""
 
 
@@ -1160,21 +1595,6 @@ def apply_move(battle, unit_name, target_pos):
     units = battle.get("units", {})
     if unit_name in units:
         units[unit_name]["pos"] = [target_pos[0], target_pos[1]]
-
-
-def move_cost(battle, path):
-    """Стоимость маршрута с учётом местности (болото ×2).
-
-    path — список клеток от текущей до целевой. Каждая клетка в зоне труднопроходимой
-    местности стоит 2 очка вместо 1.
-    """
-    terrain = battle.get("terrain", {})
-    swamp_cells = set(_cell_key(c) for c in terrain.get("болото", []))
-    cost = 0
-    for cell in path:
-        key = _cell_key(cell)
-        cost += 2 if key in swamp_cells else 1
-    return cost
 
 
 def _terrain_set(battle):
@@ -1276,6 +1696,37 @@ def mana_max_for_level(level):
     return sum(count * cost for count, cost in zip(slots, CIRCLE_COST))
 
 
+def sync_derived(player, refill=False):
+    """Пересчитывает производные статы от класса и уровня. Вызывается из normalize
+    и при смене класса, чтобы манна/алиас/заклинания всегда соответствовали профилю.
+
+    Пул манны: базовая таблица уровня + модификатор профильной характеристики.
+    У воина (без заклинаний) пул тоже есть — это «выносливость» для приёмов.
+    Заклинания выдаются один раз при первом распознавании класса; смена на другой
+    класс их не отбирает — игрок мог уже их использовать.
+
+    refill=True — залить пул доверху. Так делается ровно в двух случаях: персонаж
+    только что собран (запер характеристики) и сейв не знал про манну вовсе.
+    По умолчанию False, иначе каждая загрузка сейва восстанавливала бы истраченное,
+    и манна перестала бы быть ресурсом.
+    """
+    profile = class_profile(player.get("class_name"))
+    level = max(1, int(player.get("level") or 1))
+    player["mana_alias"] = profile["alias"]
+    player["spell_stat"] = profile["stat"]
+    pool = mana_max_for_level(level) + ability_mod(player, profile["stat"])
+    player["mana_max"] = max(0, pool)
+    if refill:
+        player["mana"] = player["mana_max"]
+    # Манна не выше пула (после снижения характеристики, например).
+    if clean_mana(player.get("mana")) > player["mana_max"]:
+        player["mana"] = player["mana_max"]
+    # Стартовые заклинания профиля, если ещё не выданы.
+    if profile.get("spells") and not player.get("spells"):
+        player["spells"] = list(profile["spells"])
+    return player
+
+
 def clean_mana(value):
     """Текущая манна: целое ≥ 0. Мусор честно превращается в ноль."""
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
@@ -1286,18 +1737,43 @@ def clean_mana(value):
 # Каталог заклинаний v1 (два класса — волшебник и воин; у воина заклинаний нет).
 # effect: что делает КОД при касте. "fact" — только факт для рассказчика,
 # "shield" — эффект «щит» на 1 раунд (+2 КД через armor_class).
+# damage: формула урона для броска сервером. None — заклинание без урона.
+# Модель НЕ видит этот каталог: она получает готовый факт применения с уже
+# посчитанным уроном, потому что бросок кубика — работа кода, а не рассказчика.
 SPELLBOOK = {
-    "Свет": {"circle": 0, "type": "action", "effect": "fact",
+    "Свет": {"circle": 0, "type": "action", "effect": "fact", "damage": None,
              "description": "палочка вспыхивает мягким светом, освещая проход"},
     "Мистический снаряд": {"circle": 1, "type": "action", "effect": "fact",
+                           "damage": "3d4", "damage_kind": "силовой",
                            "description": "три дротика чистой силы несутся к цели, "
                                           "не зная промаха"},
-    "Щит": {"circle": 1, "type": "reaction", "effect": "shield",
+    "Щит": {"circle": 1, "type": "reaction", "effect": "shield", "damage": None,
             "description": "мерцающий барьер встаёт между вами и опасностью"},
     "Огненный шар": {"circle": 3, "type": "action", "effect": "fact",
+                     "damage": "8d6", "damage_kind": "огненный",
                      "description": "сгусток пламени срывается с пальцев и взрывается "
                                     "вспышкой, опаляя всё вокруг"},
 }
+
+
+def roll_damage(formula, roller=None):
+    """Бросает урон по формуле NdM. Возвращает (сумма, список кубиков).
+
+    Кубик кидает СЕРВЕР, а не модель: иначе урон был бы литературным приёмом,
+    а не механикой, и «критический удар» случался бы там, где интереснее сюжету.
+    """
+    if not isinstance(formula, str) or "d" not in formula:
+        return 0, []
+    head, _, tail = formula.partition("d")
+    try:
+        count, sides = int(head), int(tail)
+    except ValueError:
+        return 0, []
+    count = max(1, min(count, 40))
+    sides = max(2, min(sides, 100))
+    roll = roller or (lambda n: random.randint(1, n))
+    dice = [roll(sides) for _ in range(count)]
+    return sum(dice), dice
 
 
 def spell_info(name):
@@ -1314,12 +1790,13 @@ def circle_unlock_level(circle):
     return {0: 1, 1: 1, 2: 3, 3: 5, 4: 7, 5: 9}.get(int(circle or 0), 99)
 
 
-def cast_spell(player, name, round_number=0):
+def cast_spell(player, name, round_number=0, roller=None):
     """Кастует заклинание из изученных. Единственный путь применения.
 
     Проверяет известность, открытость круга уровнем и манну (стоимость = 2^(круг−1)).
     Эффект применяет здесь же: fact — ничего кроме записи, shield — эффект со сроком
-    один раунд (+2 КД через armor_class). Возвращает разложенный результат.
+    один раунд (+2 КД через armor_class). Урон бросает сервер, а не модель.
+    Возвращает разложенный результат.
     """
     if not isinstance(player, dict):
         return {"ok": False, "reason": "no_spell"}
@@ -1338,6 +1815,12 @@ def cast_spell(player, name, round_number=0):
     result = {"ok": True, "spell": info["name"], "circle": info["circle"],
               "cost": cost, "type": info["type"], "description": info["description"],
               "mana_left": player.get("mana", 0)}
+    if info.get("damage"):
+        total, dice = roll_damage(info["damage"], roller)
+        result["damage"] = total
+        result["damage_dice"] = dice
+        result["damage_formula"] = info["damage"]
+        result["damage_kind"] = info.get("damage_kind") or ""
     if info["effect"] == "shield":
         add_condition(player, "щит (+2 КД)", rounds=1)
         result["shield"] = True
@@ -1840,6 +2323,10 @@ def normalize(state):
         # миграция сделана навсегда.
         if "gear" not in player:
             player["gear"] = starter_gear()
+        # Признак «сейв не знал про манну» снимаем ДО цикла дефолтов: он допишет
+        # mana_max нулём, и после него отсутствие ключа неотличимо от истраченного
+        # пула. Та же логика, что у снаряжения выше, и по той же причине.
+        mana_unknown = "mana_max" not in player
         for field, fallback in PLAYER_DEFAULTS.items():
             if not isinstance(player.get(field), type(fallback)):
                 # conditions пропускаем: старый сейв держит там СТРОКУ, и общая проверка
@@ -1858,8 +2345,12 @@ def normalize(state):
             and 1 <= level <= MAX_LEVEL else 1
         player["xp"] = clean_gold(player.get("xp"))
         # Манна: текущая не выше пула уровня; профиль класса пересчитывается из текста
-        # карточки при каждом изменении класса (server.edit_sheet вызывает apply_profile).
+        # карточки при каждой загрузке. Сейв, который про манну не знал вовсе (нет
+        # ключа mana_max), заливается доверху: это миграция, а не восстановление
+        # истраченного — иначе старые персонажи навсегда остались бы с нулём.
+        fresh = mana_unknown
         player["mana"] = clean_mana(player.get("mana"))
+        sync_derived(player, refill=fresh)
         player.setdefault("spells", [])
         player["conditions"] = clean_conditions(player.get("conditions"))
         # clean_inventory всегда возвращает НОВЫЙ список: даже если сейв или чужой код

@@ -134,8 +134,8 @@ check("модификатор предсказан рядом со значен�
 
 print("\n=== «Сохранить» отправляет команды и НЕ пишет состояние")
 entry = window.entries["class_name"]
-entry.delete(0, "end")
-entry.insert(0, "плут")
+# Класс теперь Combobox (readonly): значение выбирается set(), а не insert().
+entry.set("плут")
 window.entries["description"].insert(0, "гном-плут")
 window.main_vars["ХАР"].set(1)
 clear_sent()

@@ -13,6 +13,11 @@ KEY = "AIzaFAKEKEYforAuditTest_0123456789abc"
 
 client = next(t for t in B.TARGETS if t["name"] == "DND-client")
 server = next(t for t in B.TARGETS if t["name"] == "DND-server")
+# Позитивные маркеры берём из самого build.py, а не списком вручную: в present уже
+# дважды добавлялись новые модули (justwoker_backend, diag), и записанный руками
+# набор молча превращал половину пунктов в ложные провалы «проверка ослепла».
+CLIENT_PRESENT = "".join(client["present"])
+SERVER_PRESENT = "".join(server["present"])
 # Пункт 9 подменяет B.read_key заглушкой, поэтому настоящую функцию держим отдельно:
 # иначе проверки пункта 13 измеряли бы заглушку и проходили по ложной причине.
 REAL_READ_KEY = B.read_key
@@ -30,22 +35,22 @@ def make(name, text):
 
 
 print("\n1) честный клиент -> чисто")
-make("DND-client", "мусор" * 100 + "ui.client" + "ещё мусор")
+make("DND-client", "мусор" * 100 + CLIENT_PRESENT + "ещё мусор")
 check("проблем нет", B.audit(client, KEY) == [])
 
 print("\n2) в клиенте появился dnd.config -> ловится")
-make("DND-client", "ui.client" + "x" * 50 + "dnd.config")
+make("DND-client", CLIENT_PRESENT + "x" * 50 + "dnd.config")
 p = B.audit(client, KEY)
 check("одна проблема", len(p) == 1, p)
 check("сказано что именно найдено", "dnd.config" in p[0], p)
 
 print("\n3) --add-data secrets.json -> ловится по имени в оглавлении")
-make("DND-client", "ui.client" + "secrets.json")
+make("DND-client", CLIENT_PRESENT + "secrets.json")
 p = B.audit(client, KEY)
 check("secrets.json найден", any("secrets.json" in x for x in p), p)
 
 print("\n4) ключ запечён в бинарник -> ловится")
-make("DND-client", "ui.client" + KEY)
+make("DND-client", CLIENT_PRESENT + KEY)
 p = B.audit(client, KEY)
 check("сказано про КЛЮЧ", any("КЛЮЧ" in x for x in p), p)
 
@@ -57,7 +62,10 @@ check("проверка сообщила что ослепла", any("ослеп
 print("\n6) сразу несколько проблем -> сообщаются все")
 make("DND-client", "dnd.server" + "secrets.json" + KEY)
 p = B.audit(client, KEY)
-check("четыре: ослепла + dnd.server + secrets.json + ключ", len(p) == 4, p)
+# Ослепших маркеров столько же, сколько позитивных: каждый ненайденный — своя строка.
+expected = len(client["present"]) + 3
+check("все проблемы разом: ослепшие маркеры + dnd.server + secrets.json + ключ",
+      len(p) == expected, (len(p), expected, p))
 
 print("\n7) exe не собран -> внятное сообщение, не исключение")
 os.remove(TMP / "DND-client.exe")
@@ -65,18 +73,14 @@ p = B.audit(client, KEY)
 check("сообщение про несобранный exe", len(p) == 1 and "не собран" in p[0], p)
 
 print("\n8) серверу dnd.* разрешён, secrets.json нет")
-# Имена модулей берём из самого build.py, а не списком вручную: в present уже дважды
-# добавлялись новые модули (justwoker_backend), и вручную записанный набор молча
-# превращал этот пункт в проверку «ослепла ли проверка», то есть в ложный провал.
-SERVER_PRESENT = "".join(server["present"])
 make("DND-server", SERVER_PRESENT + "dnd.config" + "dnd.server")
 check("сервер чист", B.audit(server, KEY) == [])
 make("DND-server", SERVER_PRESENT + "secrets.json")
 check("secrets.json и в сервере запрещён", B.audit(server, KEY) != [])
 
 print("\n9) audit_all падает с SystemExit, а не просто печатает")
-make("DND-client", "ui.client" + KEY)
-make("DND-server", "dnd.google_backend")
+make("DND-client", CLIENT_PRESENT + KEY)
+make("DND-server", SERVER_PRESENT)
 B.read_key = lambda: KEY
 try:
     B.audit_all()
@@ -86,16 +90,16 @@ except SystemExit as e:
 
 print("\n10) ключ с кириллицей находится — поиск идёт в байтах, а не в latin-1")
 cyrillic = "ключ-достаточной-длины-для-поиска"
-make("DND-client", "ui.client" + cyrillic)
+make("DND-client", CLIENT_PRESENT + cyrillic)
 p = B.audit(client, cyrillic)
 check("неASCII-ключ найден", any("КЛЮЧ" in x for x in p), p)
 
 print("\n11) короткий ключ не ищется, чтобы не падать на случайном совпадении")
-make("DND-client", "ui.client" + "test")
+make("DND-client", CLIENT_PRESENT + "test")
 check("ключ 'test' проигнорирован", B.audit(client, "test") == [])
 
 print("\n12) без ключа проверка имён всё равно работает")
-make("DND-client", "ui.client" + "dnd.config")
+make("DND-client", CLIENT_PRESENT + "dnd.config")
 p = B.audit(client, "")
 check("dnd.config ловится и без ключа", any("dnd.config" in x for x in p), p)
 

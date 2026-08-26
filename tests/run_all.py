@@ -23,10 +23,10 @@ OFFLINE = [
     "stage0_test", "stage1_test", "stage2_test", "stage3_test", "stage4_test",
     "stage5_test", "stage6_test", "stage7_test", "stage8_test", "stage8a_test",
     "stage9_test", "stage10_test", "stage11_test", "stage12_test",
-    "stage13_test", "stage14_test", "stage15_test",
+    "stage13_test", "stage14_test", "stage15_test", "stage18_test",
     "test_compress",
 ]
-GUI = ["stage8_gui", "stage9_gui", "stage10_gui", "test_gui"]
+GUI = ["stage8_gui", "stage9_gui", "stage10_gui", "stage18_gui", "test_gui"]
 E2E = ["test_e2e", "test_e2e2", "stage8_e2e", "stage9_e2e", "stage10_e2e"]
 LIVE = ["stage0_live", "stage1_live", "stage2_live", "stage3_live", "stage4_live",
         "stage7_live", "stage8_live", "stage8a_live", "stage8_live2",

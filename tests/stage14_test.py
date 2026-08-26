@@ -94,12 +94,21 @@ base_state = {"players": {"Аня": player()}, "story": "сцена", "history":
               "premise": "", "events": [], "knowledge": [], "private": {},
               "mechanics": [], "round": 3}
 default = P.build(dict(base_state, scene_type="покой"), {}, {})[0]
-battle = P.build(dict(base_state, scene_type="бой"), {}, {})[0]
+# У боя две фазы: без готовой карты промпт просит её построить, с готовой — ведёт бой.
+battle_setup = P.build(dict(base_state, scene_type="бой"), {}, {})[0]
+ready_battle = {"active": True, "ready": True, "width": 20, "height": 20,
+                "walls": [], "terrain": {}, "units": {}}
+battle = P.build(dict(base_state, scene_type="бой", battle=ready_battle), {}, {})[0]
 trade = P.build(dict(base_state, scene_type="торговля"), {}, {})[0]
 check("покой: полный формат, без надстроек",
       P.FORMAT in default and "БОЙ." not in default and "ТОРГОВЛЯ" not in default)
 check("бой: полный формат плюс надстройка",
       P.FORMAT in battle and "Текущая сцена — БОЙ." in battle)
+check("первый раунд боя просит построить карту",
+      "НАЧАЛО БОЯ" in battle_setup and "КАРТА" in battle_setup
+      and "Текущая сцена — БОЙ." not in battle_setup)
+check("с готовой картой инструкция построения УХОДИТ из промпта",
+      "НАЧАЛО БОЯ" not in battle and "СТЕНЫ:" not in battle)
 check("торговля: надстройка на месте", "ТОРГОВЛЯ" in trade)
 check("торговля: БЕЗ блока ПРЕДМЕТЫ", "### ПРЕДМЕТЫ: Имя" not in trade)
 check("торговля: БЕЗ блока ХП", "### ХП: Имя" not in trade)

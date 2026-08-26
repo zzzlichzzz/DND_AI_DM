@@ -5,7 +5,36 @@ import socket
 import sys
 import threading
 import tkinter as tk
-from tkinter import messagebox, scrolledtext
+from tkinter import messagebox, scrolledtext, ttk
+
+try:
+    import diag
+except ImportError:
+    # Клиент обязан запускаться даже без модуля журнала: заглушка молча съедает вызовы.
+    class _NoDiag:
+        @staticmethod
+        def setup(*_a, **_k):
+            return None
+
+        @staticmethod
+        def path():
+            return None
+
+        @staticmethod
+        def info(*_a):
+            pass
+
+        warn = error = info
+
+        @staticmethod
+        def exception(*_a):
+            pass
+
+        @staticmethod
+        def install_hooks(*_a):
+            pass
+
+    diag = _NoDiag()
 
 SETTINGS_FILE = "client.json"
 DEFAULT_HOST = "127.0.0.1"
@@ -27,6 +56,12 @@ HINT_NO_SKILLS = "Умения не заданы — заполни карточ
 # conditions здесь НЕТ: это список эффектов со сроками, его печатает conditions_text.
 SHEET_ORDER = (("description", ""), ("traits", "характер"), ("skills", "умения"),
                ("inventory", "при себе"), ("mood", "настроение"))
+# Высота панели боя по умолчанию и ширина-заглушка для подбора клетки до первого
+# показа. Прежняя карта влезала целиком в 260px по высоте — теперь высоту выбирает
+# игрок ползунком, а по умолчанию панель на треть ниже (176), чтобы текст сцены
+# не задыхался.
+MAP_DEFAULT_HEIGHT = 176
+MAP_FALLBACK_WIDTH = 480
 
 # Копия dnd/rules.py:STAT_CODES и dnd/server.py:LIMITS_MESSAGE. Клиенту запрещено
 # импортировать dnd (инвариант 2), а живое подключение сверяет числа сообщением limits —
@@ -265,6 +300,10 @@ class CharacterWindow:
         self.fields = (("class_name", "Класс"), ("description", "Описание"),
                        ("traits", "Характер"), ("skills", "Умения"),
                        ("mood", "Настроение"))
+        # Известные классы для выпадающего списка. Свободный текст тоже можно ввести:
+        # сервер распознаёт синонимы («колдун» = волшебник), нераспознанное даёт
+        # нейтральный профиль.
+        self.class_choices = ("волшебник", "воин")
         self.entries = {}
         self.counters = {}
         self.main_vars = {code: tk.IntVar(value=0) for code in STAT_CODES}
@@ -311,13 +350,22 @@ class CharacterWindow:
             row.pack(fill="x", pady=2)
             tk.Label(row, text=label, fg="#aeb6c5", bg="#20252f",
                      width=11, anchor="w", font=("Segoe UI", 9)).pack(side="left")
-            entry = tk.Entry(row, bg="#2d3440", fg="#f4f1ea", insertbackground="white",
-                             relief="flat", font=("Segoe UI", 10))
-            entry.pack(side="left", fill="x", expand=True, ipady=3)
+            if key == "class_name":
+                # Класс — выпадающий список: печатать «волшебник» руками незачем,
+                # а опечатка уводила бы в нейтральный профиль без заклинаний.
+                entry = ttk.Combobox(row, values=list(self.class_choices),
+                                     state="readonly", font=("Segoe UI", 10))
+                entry.pack(side="left", fill="x", expand=True, ipady=3)
+            else:
+                entry = tk.Entry(row, bg="#2d3440", fg="#f4f1ea",
+                                 insertbackground="white",
+                                 relief="flat", font=("Segoe UI", 10))
+                entry.pack(side="left", fill="x", expand=True, ipady=3)
             counter = tk.Label(row, text="", width=4, fg="#6b7280", bg="#20252f",
                                font=("Segoe UI", 8), anchor="e")
             counter.pack(side="left", padx=(6, 0))
             entry.bind("<KeyRelease>", lambda _event, key=key: self.update_counter(key))
+            entry.bind("<<ComboboxSelected>>", lambda _event, key=key: self.update_counter(key))
             self.entries[key] = entry
             self.counters[key] = counter
         mains_note = tk.Label(
@@ -659,7 +707,12 @@ class DndClient:
 
     def build(self):
         self.root.title("DND AI DM")
-        self.root.geometry("1100x700")
+        # Стартовый размер вписываем в экран. Фиксированные 1100x700 на ноутбуке
+        # с панелью задач физически не помещались, и нижняя кромка клиента уходила
+        # под неё вместе с полем ввода.
+        screen_w = self.root.winfo_screenwidth()
+        screen_h = self.root.winfo_screenheight()
+        self.root.geometry(f"{min(1100, screen_w - 40)}x{min(700, screen_h - 80)}")
         self.root.minsize(800, 520)
         self.root.configure(bg="#171a21")
         top = tk.Frame(self.root, bg="#20252f", padx=14, pady=10)
@@ -685,17 +738,56 @@ class DndClient:
         body.add(left, stretch="always", minsize=520)
         body.add(right, minsize=220)
         tk.Label(left, text="Текущая сцена", fg="#aeb6c5", bg="#171a21", anchor="w").pack(fill="x")
-        self.story = scrolledtext.ScrolledText(left, height=18, wrap="word", bg="#20252f", fg="#f4f1ea", insertbackground="white", relief="flat", padx=14, pady=14, font=("Segoe UI", 12))
-        self.story.pack(fill="both", expand=True, pady=(5, 10))
+        # Сплиттер между полем боя и текстом сцены: ползунок (саш) отдаёт игроку
+        # выбор, что ему важнее видеть в этот момент. Вне боя верхняя панель спрятана
+        # (paneconfigure hide), и сцена занимает всё; при бое панель возвращается
+        # с той высотой, которую игрок выставил ранее.
+        self.scene_split = tk.PanedWindow(left, orient="vertical", bg="#171a21",
+                                          sashwidth=6, sashrelief="flat")
+        self.scene_split.pack(fill="both", expand=True)
+        self.map_wrap = tk.Frame(self.scene_split, bg="#11141a", height=MAP_DEFAULT_HEIGHT)
+        # Заявочная высота минимальна НАМЕРЕННО: это нижний предел раскладки, а не
+        # видимый размер — сцена растягивается через expand на всё, что осталось.
+        # Большая заявка суммировалась с журналом и картой в высоту, которой нет
+        # даже на большом мониторе.
+        self.story = scrolledtext.ScrolledText(self.scene_split, height=2, wrap="word", bg="#20252f", fg="#f4f1ea", insertbackground="white", relief="flat", padx=14, pady=14, font=("Segoe UI", 12))
         self.story.configure(state="disabled")
         # Личный блок отличается цветом и курсивом: иначе игрок не видит границу между
         # тем, что знают все, и тем, что знает только он.
         self.story.tag_configure("private_header", foreground=GOLD, spacing1=12, spacing3=4,
                                  font=("Segoe UI", 10, "bold"))
         self.story.tag_configure("private", foreground=PALE_GOLD, font=("Segoe UI", 12, "italic"))
-        tk.Label(left, text="Журнал", fg="#aeb6c5", bg="#171a21", anchor="w").pack(fill="x")
-        self.log = scrolledtext.ScrolledText(left, height=7, wrap="word", bg="#11141a", fg="#aeb6c5", relief="flat", state="disabled")
-        self.log.pack(fill="x", pady=(5, 10))
+        # Нижний блок (журнал, подсказка, ввод) пакуется side="bottom" В ПЕРВУЮ
+        # очередь, снизу вверх: pack раздаёт место по порядку упаковки, поэтому
+        # упакованные первыми нижние виджеты гарантируют себе место при любой тесноте.
+        # Раньше они шли последними сверху вниз — и именно их отрезало, когда карта
+        # боя съедала вертикаль; поле ввода оказывалось за нижней кромкой окна.
+        action = tk.Frame(left, bg="#171a21")
+        action.pack(side="bottom", fill="x")
+        self.action = tk.Entry(action, bg="#2d3440", fg="#f4f1ea", insertbackground="white", relief="flat", font=("Segoe UI", 11))
+        self.action.pack(side="left", fill="x", expand=True, ipady=9)
+        self.action.bind("<Return>", lambda _: self.send_action())
+        tk.Button(action, text="Отправить действие", command=self.send_action, bg="#35a370", fg="white", relief="flat", padx=12).pack(side="left", padx=(8, 0))
+        # Подсказка живёт прямо над полем ввода: именно здесь игрок решает, что писать.
+        self.hint = tk.Label(left, text=HINT_OFFLINE, fg="#d5a85b", bg="#171a21", anchor="w",
+                             justify="left", font=("Segoe UI", 9))
+        self.hint.pack(side="bottom", fill="x", pady=(0, 5))
+        journal_label = tk.Label(left, text="Журнал", fg="#aeb6c5", bg="#171a21", anchor="w")
+        journal_label.pack(side="bottom", fill="x")
+        self.log = scrolledtext.ScrolledText(left, height=4, wrap="word", bg="#11141a", fg="#aeb6c5", relief="flat", state="disabled")
+        self.log.pack(side="bottom", fill="x", pady=(5, 10))
+        # Сцена добавляется в сплиттер ПОСЛЕ нижнего блока: pack раздаёт место по
+        # порядку упаковки, и только так нижний блок гарантированно получает своё
+        # раньше. В тесноте сцена жмётся (она прокручивается), а ввод и журнал
+        # остаются на месте.
+        # Порядок панелей: КАРТА сверху, текст под ней — саш между ними двигает
+        # игрок. Карта добавляется первой, чтобы быть верхним сегментом.
+        self.scene_split.add(self.map_wrap, minsize=70, sticky="nsew")
+        self.scene_split.add(self.story, stretch="always", minsize=64,
+                             sticky="nsew")
+        # Карта вне боя спрятана, но панель жива: высота, выставленная ползунком,
+        # сохраняется до следующего боя.
+        self.scene_split.paneconfigure(self.map_wrap, hide=True)
         # Прибыль и убыль предметов красим: с этапа 8 сумку меняет рассказчик, и в общем
         # потоке журнала такие строки иначе теряются — а игрок должен заметить, что у него
         # что-то забрали, до того, как оно понадобится.
@@ -704,16 +796,6 @@ class DndClient:
         # Смерть и переход в «при смерти» красим отдельно от обычной убыли: строка
         # «Аня МЁРТВА» не должна выглядеть так же, как потеря факела.
         self.log.tag_configure("mortal", foreground="#e0555f", font=("Segoe UI", 9, "bold"))
-        # Подсказка живёт прямо над полем ввода: именно здесь игрок решает, что писать.
-        self.hint = tk.Label(left, text=HINT_OFFLINE, fg="#d5a85b", bg="#171a21", anchor="w",
-                             justify="left", font=("Segoe UI", 9))
-        self.hint.pack(fill="x", pady=(0, 5))
-        action = tk.Frame(left, bg="#171a21")
-        action.pack(fill="x")
-        self.action = tk.Entry(action, bg="#2d3440", fg="#f4f1ea", insertbackground="white", relief="flat", font=("Segoe UI", 11))
-        self.action.pack(side="left", fill="x", expand=True, ipady=9)
-        self.action.bind("<Return>", lambda _: self.send_action())
-        tk.Button(action, text="Отправить действие", command=self.send_action, bg="#35a370", fg="white", relief="flat", padx=12).pack(side="left", padx=(8, 0))
         # Кнопки «Завершить раунд» здесь БОЛЬШЕ НЕТ: раунд начинается сам, когда заявились
         # все, кто мог. Она была лишним шагом — игроки всё равно жали её сразу после
         # последней заявки. Команда /go на сервере осталась: ею хост запускает раунд
@@ -730,6 +812,8 @@ class DndClient:
         # Кнопка «Настройки» теперь в ВЕРХНЕЙ панели рядом с «Подключиться».
         self.battle_canvas = None
         self._unit_anims = {}
+        # Поколение анимации на юнит: защита от расслоения при быстрых кликах.
+        self._anim_gen = {}
         self.round_label = tk.Label(right, text="Раунд 1", fg="#d5a85b", bg="#20252f", font=("Segoe UI", 15, "bold"), anchor="w")
         self.round_label.pack(fill="x", pady=(18, 0))
         tk.Label(right, text="Игроки", fg="#f4f1ea", bg="#20252f", font=("Segoe UI", 13, "bold"), anchor="w").pack(fill="x", pady=(18, 8))
@@ -783,49 +867,91 @@ class DndClient:
         self.update_hint()
 
     def draw_battle_map(self, battle):
-        """Рисует тактическую сетку с ПЛАВНОЙ интерполяцией юнитов.
+        """Рисует тактическую сетку с плавной интерполяцией юнитов.
 
-        Статика (сетка, стены, местность) рисуется один раз. Юниты — анимированные
-        объекты, которые плавно двигаются от старой позиции к новой за 300 мс.
-        Карта живёт до конца боя: не удаляется при перерисовке.
+        Карта живёт ПОКА ИДЁТ БОЙ: не удаляется при перерисовке состояния,
+        не исчезает при подключении нового игрока посреди боя.
+        Статика (сетка, стены, местность) рисуется каждый раз, но это дёшево.
+        Юниты интерполируются от старой позиции к новой за 300 мс.
+
+        Обёрнута в перехват намеренно: падение отрисовки карты не должно уносить
+        с собой панель игроков и журнал, которые рисуются после неё.
         """
+        try:
+            self._draw_battle_map(battle)
+        except Exception:
+            diag.exception("отрисовке карты боя")
+
+    def _draw_battle_map(self, battle):
         width = battle.get("width", 20)
         height = battle.get("height", 20)
-        cell = max(8, min(28, 560 // width))
-        canvas_w = width * cell
-        canvas_h = height * cell
-
+        # Клетка подгоняется под ДОСТУПНУЮ ширину панели, а не под выдуманный лимит:
+        # карта тянется на всю колонку, и сжимать её до 380px значило бы дарить
+        # половину окна пустоте. Высота карты фиксирована ползунком (сашем) сплиттера,
+        # поэтому по вертикали карта может не влезть — это нормально, поле листается.
         if self.battle_canvas is None:
-            self.battle_canvas = tk.Canvas(self.root, bg="#11141a",
-                                           highlightthickness=0)
-            self.battle_canvas.bind("<Button-1>", self._on_canvas_click)
-            self.battle_canvas.pack(fill="both", expand=True, padx=4, pady=2,
-                                    before=self.status)
-            self._battle_cell = cell
+            self.battle_canvas = tk.Canvas(
+                self.map_wrap, bg="#11141a", highlightthickness=1,
+                highlightbackground="#2a3040",
+                height=MAP_DEFAULT_HEIGHT)
+            cv_new = self.battle_canvas
+            cv_new.bind("<Button-1>", self._on_canvas_click)
+            # Прокрутка поля: колесо — вверх/вниз, Shift+колесо и наклон колеса —
+            # вбок. Средняя кнопка (нажатое колесо) тащит карту как рукой.
+            for seq in ("<MouseWheel>", "<Shift-MouseWheel>"):
+                cv_new.bind(seq, self._on_map_wheel)
+            # Button-4/5 — прокрутка колесом на Linux-подобных платформах.
+            cv_new.bind("<Button-4>", lambda e: cv_new.yview_scroll(-3, "units"))
+            cv_new.bind("<Button-5>", lambda e: cv_new.yview_scroll(3, "units"))
+            cv_new.bind("<Shift-Button-4>", lambda e: cv_new.xview_scroll(-3, "units"))
+            cv_new.bind("<Shift-Button-5>", lambda e: cv_new.xview_scroll(3, "units"))
+            cv_new.bind("<Button-2>", lambda e: cv_new.scan_mark(e.x, e.y))
+            cv_new.bind("<B2-Motion>", lambda e: cv_new.scan_dragto(e.x, e.y, gain=1))
+            # Смена ширины панели меняет подобранную клетку — перерисовываемся.
+            cv_new.bind("<Configure>", self._on_map_resize)
+            cv_new.configure(yscrollincrement=36, xscrollincrement=36)
+            cv_new.pack(fill="both", expand=True)
             self._battle_w = width
             self._battle_h = height
+            self._battle_cell = max(10, min(28, MAP_FALLBACK_WIDTH // width))
+            self._map_last_w = 0
             self._unit_anims = {}
+            self._anim_gen = {}
 
         cv = self.battle_canvas
 
-        # Если размер карты сменился — полная пересборка.
+        # Если размер карты или ширина панели сменились — пересборка и новая клетка.
+        avail_w = cv.winfo_width()
+        if avail_w <= 80:
+            # Холст ещё не отображён (первый кадр): берём типичную ширину колонки,
+            # следующий <Configure> после показа уточнит клетку сам.
+            avail_w = MAP_FALLBACK_WIDTH
+        cell = max(10, min(28, avail_w // width))
+        map_px_w = width * cell
+        map_px_h = height * cell
         if cell != getattr(self, "_battle_cell", 0) or \
                 width != getattr(self, "_battle_w", 0) or \
                 height != getattr(self, "_battle_h", 0):
             cv.delete("all")
             self._unit_anims = {}
+            self._anim_gen = {}
             self._battle_cell = cell
             self._battle_w = width
             self._battle_h = height
+        try:
+            # Вся карта живёт в scrollregion; видимое окно в неё листается колесом.
+            cv.configure(scrollregion=(0, 0, map_px_w, map_px_h))
+        except tk.TclError:
+            pass
 
         # Статика: сетка + стены + местность (рисуются каждый раз поверх,
         # но это дёшево — несколько сотен прямоугольников).
         cv.delete("grid_layer")
         for x in range(width):
-            cv.create_line(x * cell, 0, x * cell, canvas_h,
+            cv.create_line(x * cell, 0, x * cell, map_px_h,
                            fill="#1a1e26", tags="grid_layer")
         for y in range(height):
-            cv.create_line(0, y * cell, canvas_w, y * cell,
+            cv.create_line(0, y * cell, map_px_w, y * cell,
                            fill="#1a1e26", tags="grid_layer")
         for wall in battle.get("walls", []):
             x, y = wall[0], wall[1]
@@ -842,7 +968,9 @@ class DndClient:
                                     fill=color, outline="", tags="grid_layer")
         cv.tag_lower("grid_layer")
 
-        # Юниты: интерполция позиции от старой к новой за 300 мс.
+        # Юниты: интерполция позиции от старой к новой за 300 мс. Позиции приходят
+        # от сервера и одинаковы у всех: перемещение отправляется кликом сразу,
+        # чтобы отряд мог координироваться до отправки заявок.
         units = battle.get("units") or {}
         anim_duration_ms = 300
         steps = 12
@@ -858,17 +986,36 @@ class DndClient:
 
             key = name
             prev = self._unit_anims.get(key)
-
             if prev is not None:
-                old_canvas_id = prev["oval_id"]
-                old_text_id = prev["text_id"]
-                start_px = prev["from_x"]
-                start_py = prev["from_y"]
+                # Незаконченную цепочку таймеров гасим немедленно: без этого быстрый
+                # клик застал анимацию в полёте, брал из записи УЖЕ УДАЛЁННУЮ фигурку
+                # (запись обновлялась только на последнем кадре) и заводил новую
+                # цепочку рядом со старой. Старые цепочки жили сами по себе со своими
+                # фигурками-сиротами — отсюда «расслоение» и копии игрока на карте.
+                pending = prev.get("after_id")
+                if pending:
+                    try:
+                        self.root.after_cancel(pending)
+                    except Exception:
+                        pass
+                old_canvas_id = prev.get("oval_id")
+                old_text_id = prev.get("text_id")
+                # from_* обновляется каждым кадром, поэтому здесь всегда ТО, ГДЕ
+                # фигурка видна прямо сейчас: новая анимация стартует без прыжка.
+                start_px = prev.get("from_x", target_px)
+                start_py = prev.get("from_y", target_py)
             else:
                 # Новый юнит появляется на месте без анимации.
                 start_px, start_py = target_px, target_py
                 old_canvas_id = None
                 old_text_id = None
+
+            # Поколение анимации юнита. Новая перерисовка увеличивает счётчик, и
+            # старая цепочка на ближайшем же кадре видит чужой номер и умирает.
+            # Вторая линия обороны после after_cancel: колбэки, уже стоящие в очереди,
+            # отменить нельзя, но им можно запретить работать.
+            gen = self._anim_gen.get(key, 0) + 1
+            self._anim_gen[key] = gen
 
             if start_px == target_px and start_py == target_py:
                 # Уже на месте — просто рисуем финальную позицию.
@@ -899,92 +1046,161 @@ class DndClient:
             text_id = cv.create_text(start_px, start_py, text=name[:8],
                                      fill="#f4f1ea",
                                      font=("Segoe UI", max(6, cell // 4)))
+            # Записываем СРАЗУ, а не по завершении: следующее состояние может прийти
+            # раньше конца анимации, и оно обязано найти живую фигурку, а не удалённую.
+            record = {"oval_id": oval_id, "text_id": text_id,
+                      "from_x": start_px, "from_y": start_py}
+            self._unit_anims[key] = record
 
             def animate(step, oid=oval_id, tid=text_id, sx=start_px, sy=start_py,
-                        ex=target_px, ey=target_py, nm=key):
+                        ex=target_px, ey=target_py, nm=key, g=gen, rec=record):
+                # Чужое поколение — эта цепочка пережита новой волной, молча гасим.
+                if self._anim_gen.get(nm) != g:
+                    return
                 t = step / steps
                 cx = sx + (ex - sx) * t
                 cy = sy + (ey - sy) * t
-                cv.coords(oid, cx - r, cy - r, cx + r, cy + r)
-                cv.coords(tid, cx, cy + r + 8)
+                try:
+                    cv.coords(oid, cx - r, cy - r, cx + r, cy + r)
+                    cv.coords(tid, cx, cy + r + 8)
+                except tk.TclError:
+                    # Холст пересобрали посреди анимации — кадр просто пропускаем.
+                    return
+                rec["from_x"], rec["from_y"] = cx, cy
                 if step < steps:
-                    root.after(interval_ms, lambda s=step + 1: animate(s))
+                    rec["after_id"] = self.root.after(
+                        interval_ms, lambda s=step + 1: animate(s))
                 else:
-                    self._unit_anims[nm] = {"oval_id": oid, "text_id": tid,
-                                            "from_x": ex, "from_y": ey}
+                    rec.pop("after_id", None)
 
             animate(0)
 
-            label_id = cv.create_text(target_px, target_py - r - 10,
-                                      text="", font=("Segoe UI", 1))
-            cv.delete(label_id)  # заглушка для GC
+        # Порядок слоёв: подсветка ниже юнитов, сетка ниже подсветки. Иначе синие
+        # квадраты рисуются поверх фигурок и прячут их.
+        self._highlight_reach(cv, cell)
+        cv.tag_lower("move_radius")
+        cv.tag_lower("grid_layer")
 
-        # Подсветка радиуса движения для СВОЕГО персонажа.
-        my_name = self.name
-        my_unit = units.get(my_name)
-        if my_unit and not used_move:
-            self._highlight_movement_radius(cv, battle, my_unit, cell)
-
-        # Чистим анимации исчезнувших юнитов.
+        # Чистим анимации исчезнувших юнитов: гасим их цепочки таймеров, иначе
+        # ушедший с карты юнит продолжал бы жить невидимой цепочкой after().
         active_names = set(units.keys())
         gone = [nm for nm in self._unit_anims if nm not in active_names]
         for nm in gone:
             info = self._unit_anims.pop(nm)
+            self._anim_gen.pop(nm, None)
+            pending = info.get("after_id")
+            if pending:
+                try:
+                    self.root.after_cancel(pending)
+                except Exception:
+                    pass
             cv.delete(info["oval_id"])
             cv.delete(info["text_id"])
 
-    def _highlight_movement_radius(self, cv, battle, unit, cell):
-        """Подсвечивает клетки, достижимые за один ход, синим оттенком.
+    def _highlight_reach(self, cv, cell):
+        """Рисует достижимые клетки из списка, присланного сервером.
 
-        Клиентский BFS — подсказка игроку, не авторизация: сервер всё равно
-        валидирует финальную позицию при получении /battle move.
+        Своей геометрии у клиента нет намеренно: диагонали по варианту DMG (1-2-1-2)
+        и удвоение за местность считает сервер тем же кодом, которым потом валидирует
+        ход. Пока это были две реализации, подсветка обещала клетки, по которым
+        приходил отказ.
+
+        Пустой список — ход уже закрыт заявкой, подсветка гаснет сама.
+
+        Tk не понимает 8-значный hex с альфой, поэтому заливка — готовый тёмно-синий,
+        а не полупрозрачный синий.
         """
-        width = battle.get("width", 20)
-        height = battle.get("height", 20)
-        walls = set((w[0], w[1]) for w in battle.get("walls", []))
-        pos = unit.get("pos", [0, 0])
-        speed = unit.get("speed", 6)
-
-        # BFS от позиции юнита
-        from collections import deque
-        visited = {(pos[0], pos[1])}
-        queue = deque([(pos[0], pos[1], 0)])
-        while queue:
-            cx, cy, dist = queue.popleft()
-            if dist >= speed:
+        cv.delete("move_radius")
+        for pair in (self.state.get("reach") or []):
+            if not (isinstance(pair, (list, tuple)) and len(pair) >= 2):
                 continue
-            for dx in (-1, 0, 1):
-                for dy in (-1, 0, 1):
-                    if dx == 0 and dy == 0:
-                        continue
-                    nx, ny = cx + dx, cy + dy
-                    if (nx, ny) in visited or not (0 <= nx < width and 0 <= ny < height):
-                        continue
-                    if any(w[0] == nx and w[1] == ny for w in battle.get("walls", [])):
-                        continue
-                    visited.add((nx, ny))
-                    queue.append((nx, ny, dist + 1))
+            x, y = pair[0], pair[1]
+            cv.create_rectangle(
+                x * cell + 2, y * cell + 2,
+                (x + 1) * cell - 2, (y + 1) * cell - 2,
+                outline="#4d7cfe", width=1, fill="#1c2a4a",
+                tags="move_radius")
+        cv.tag_lower("move_radius")
 
-        # Подсветка достижимых клеток (не включая текущую позицию)
-        for x, y in visited:
-            if (x, y) != (pos[0], pos[1]):
-                cv.create_rectangle(
-                    x * cell + 2, y * cell + 2,
-                    (x + 1) * cell - 2, (y + 1) * cell - 2,
-                    outline="#4d7cfe", width=1, fill="#4d7cfe15",
-                    tags="move_radius")
+    def _on_map_wheel(self, event):
+        """Колесо над картой листает поле по вертикали, Shift+колесо — по горизонтали.
+
+        delta на Windows кратен 120; шаг в 3 инкремента (по 36px) даёт привычную
+        скорость прокрутки. Без Shift крутим вертикаль.
+        """
+        if self.battle_canvas is None:
+            return
+        step = -3 if event.delta > 0 else 3
+        try:
+            if event.state & 0x0001:  # Shift зажат
+                self.battle_canvas.xview_scroll(step, "units")
+            else:
+                self.battle_canvas.yview_scroll(step, "units")
+        except tk.TclError:
+            pass
+
+    def _on_map_resize(self, event):
+        """Смена ширины панели меняет подобранную клетку — перерисовка.
+
+        Debounce через after_idle: Configure сыплется пачками при перетаскивании
+        саша и границ окна, полная перерисовка на каждый пиксель не нужна.
+        """
+        if event.width == getattr(self, "_map_last_w", 0):
+            return
+        self._map_last_w = event.width
+        self.root.after_idle(self._redraw_map_after_resize)
+
+    def _redraw_map_after_resize(self):
+        state = getattr(self, "state", None)
+        battle = (state or {}).get("battle")
+        if isinstance(battle, dict) and battle.get("active") and self.battle_canvas:
+            self.draw_battle_map(battle)
 
     def _on_canvas_click(self, event):
-        """Клик по Canvas → вычислить координаты клетки → отправить /battle move."""
+        """Клик по карте отправляет перемещение сразу — его видят ВСЕ игроки.
+
+        Так решено пользователем: позиция нужна для координации отряда, поэтому она
+        не может ждать отправки заявки. Переставлять маркер можно сколько угодно раз,
+        пока заявка не отправлена: сервер считает бюджет от якоря начала раунда,
+        а не от последней примерки, поэтому повторные клики не уносят через карту.
+
+        Клетка проверяется по присланному списку достижимых — это подсказка, а не
+        авторизация: сервер всё равно валидирует ход.
+        """
         if self.battle_canvas is None or not self.state:
             return
         battle = self.state.get("battle") or {}
         if not battle.get("active"):
             return
+        units = battle.get("units") or {}
+        if self.name not in units:
+            diag.warn(f"клик по карте: «{self.name}» нет среди юнитов "
+                      f"{sorted(units)} — сервер не поставил игрока на поле")
+            self.status.configure(text="Тебя нет на карте боя")
+            return
         cell = getattr(self, "_battle_cell", 16)
-        gx, gy = event.x // cell, event.y // cell
+        # Координаты берутся В СИСТЕМЕ КАРТЫ, а не окна: после прокрутки колесом
+        # видимый верх — не верх поля, и клик обязан попадать в клетку под курсором.
+        cv = self.battle_canvas
+        gx, gy = int(cv.canvasx(event.x) // cell), int(cv.canvasy(event.y) // cell)
         if not (0 <= gx < battle.get("width", 20) and 0 <= gy < battle.get("height", 20)):
             return
+        here = units[self.name].get("pos") or [0, 0]
+        if [gx, gy] == [here[0], here[1]]:
+            return
+        reach = {(c[0], c[1]) for c in (self.state.get("reach") or [])}
+        if (gx, gy) not in reach:
+            # Пустой reach — частая причина «клик не работает»: либо заявка уже
+            # отправлена, либо сервер не прислал список. Различаем в журнале.
+            if not reach:
+                diag.warn(f"клик [{gx},{gy}]: сервер не прислал ни одной достижимой "
+                          f"клетки (ход закрыт заявкой или reach пуст)")
+                self.status.configure(text="Ход уже сделан или карта не готова")
+            else:
+                diag.info(f"клик [{gx},{gy}] вне радиуса ({len(reach)} клеток доступно)")
+                self.status.configure(text="Клетка вне радиуса хода")
+            return
+        diag.info(f"перемещение {self.name}: [{here[0]},{here[1]}] -> [{gx},{gy}]")
         self.send(f"/battle move {self.name} {gx} {gy}")
 
     def open_settings(self):
@@ -1031,7 +1247,15 @@ class DndClient:
                  fg="#6b7280", bg="#171a21",
                  font=("Segoe UI", 8)).pack(anchor="w", padx=16)
         self.think_buttons = {}
-        think_options = (("Быстро (0)", 0), ("Средне (~512)", 512), ("Глубоко (~1024)", 1024))
+        # Подписи — по замеру расхода, а не по числу в кнопке: бюджет это потолок, и модель
+        # тратит заметно меньше. При 512 ушло 123 токена мыслей, при 1024 — 937, при 2048 —
+        # около 1200. Прежние подписи «Средне (~512)» обещали расход, которого нет.
+        # Ноль здесь не «выключить», а «решай по сцене»: сервер сам ставит 1024 в бою
+        # и 512 вне боя — размышления теперь идут всегда, просто разной глубины.
+        think_options = (("По сцене (бой глубже)", 0),
+                         ("Мало (~120 мыслей)", 512),
+                         ("Средне (~900 мыслей)", 1024),
+                         ("Много (~1200 мыслей)", 2048))
         for label, budget in think_options:
             key = str(budget)
             button = tk.Button(
@@ -1054,17 +1278,27 @@ class DndClient:
             except tk.TclError:
                 pass
             self.settings_window = None
+        # Мёртвые кнопки нельзя оставлять в ссылках: refresh_diff_buttons попытается
+        # их настроить и упадёт с TclError при каждом обновлении состояния.
+        self.diff_buttons = {}
+        self.think_buttons = {}
 
     def refresh_diff_buttons(self):
-        """Подсветка активной сложности и уровня рассуждений по присланным данным."""
+        """Подсветка активной сложности и уровня рассуждений по присланным данным.
+
+        Кнопки живут в окне настроек, которое может быть закрыто — тогда ссылки на них
+        мертвы, и configure бросает TclError. Проверяем существование перед настройкой.
+        """
         diff = str((self.state or {}).get("difficulty") or "").lower().replace("ё", "е")
-        for key, button in (self.diff_buttons or {}).items():
-            active = key == diff
-            button.configure(bg="#4d7cfe" if active else "#353d4d")
         thinking = str((self.state or {}).get("thinking_budget") or "0")
-        for key, button in (self.think_buttons or {}).items():
-            active = key == thinking
-            button.configure(bg="#4d7cfe" if active else "#353d4d")
+        for buttons, active_key in ((self.diff_buttons, diff),
+                                    (self.think_buttons, thinking)):
+            for key, button in (buttons or {}).items():
+                try:
+                    active = key == active_key
+                    button.configure(bg="#4d7cfe" if active else "#353d4d")
+                except tk.TclError:
+                    pass
 
     def open_character(self):
         """Открывает окно персонажа. Окно одно: повторный клик выводит существующее вперёд.
@@ -1121,10 +1355,12 @@ class DndClient:
     def send(self, command):
         if not self.sock:
             self.status.configure(text="Нет подключения к серверу")
+            diag.warn(f"команда «{command}» не отправлена: нет подключения")
             return
         try:
             self.send_json({"command": command})
         except OSError:
+            diag.exception(f"отправке команды «{command}»")
             self.disconnect("Соединение потеряно")
 
     def send_action(self):
@@ -1169,8 +1405,12 @@ class DndClient:
                         # панель до следующего сообщения, ни убивать цикл after().
                         # Живой сейв/сессия: «панель пустая, журнал не обновляется»
                         # лечится видимым следом здесь и сейчас.
-                        import traceback
-                        traceback.print_exc()
+                        #
+                        # print сюда не годится: клиент собран с --windowed и консоли
+                        # у него нет, поэтому трассировка уходила в никуда. Именно так
+                        # NameError в анимации карты прожил незамеченным.
+                        kind_of = payload.get("type") if isinstance(payload, dict) else "?"
+                        diag.exception(f"обработке сообщения type={kind_of}")
                         self.add_log(f"[ошибка интерфейса] {type(error).__name__}: {error}")
         except queue.Empty:
             pass
@@ -1232,23 +1472,43 @@ class DndClient:
             card = tk.Frame(self.players, bg="#20252f")
             card.pack(fill="x", pady=(0, 10))
             mine = "  (ты)" if name == self.name else ""
-            hp, max_hp = player.get("hp", "?"), player.get("max_hp", "?")
+            hp, max_hp = player.get("hp", "?"), player.get("eff_max_hp") or player.get("max_hp", "?")
             dying = condition_line(player)
             # Класс вписывается в шапку карточки: он определяет персонажа и должен
             # читаться раньше описаний. Пустой не печатается — панель игроков обязана
-            # выглядеть как до этапа 10, пока классом никто не занялся. КД приходит
-            # от сервера (10 + Ловкость) уже посчитанным.
+            # выглядеть как до этапа 10, пока классом никто не занял. КД приходит
+            # от сервера (10 + Ловкость + щит) уже посчитанным.
             klass = str(player.get("class_name") or "").strip()
             ac = player.get("ac")
             ac_part = f" · КД {ac}" if isinstance(ac, int) and not isinstance(ac, bool) else ""
+            # Ресурс способностей стоит В ОДНОЙ строке с здоровьем: это второй счётчик,
+            # по которому игрок решает, что делать в раунде, и разносить их по строкам
+            # значит заставлять искать глазами. Алиас приходит от сервера по классу:
+            # волшебник видит «манна», воин — «выносливость», хотя в сейве одно поле.
+            mana_max = player.get("mana_max")
+            mana_part = ""
+            if isinstance(mana_max, int) and mana_max > 0:
+                alias = str(player.get("mana_alias") or "манна")
+                mana_part = f" · {player.get('mana', 0)}/{mana_max} {alias}"
             title = f"{name}{mine} — {klass}" if klass else f"{name}{mine}"
             # Цифры здоровья краснеют вместе с состоянием: «0 / 10 HP» само по себе
             # не говорит, что персонаж ещё жив и его можно спасти. Максимум здесь
             # эффективный (с Телосложением) — сервер присылает уже пересчитанным.
-            tk.Label(card, text=f"{title}   {hp} / {max_hp} HP{ac_part}",
-                     justify="left", anchor="w",
+            tk.Label(card, text=f"{title}   {hp} / {max_hp} HP{ac_part}{mana_part}",
+                     justify="left", anchor="w", wraplength=200,
                      fg="#e0555f" if dying else "#f4f1ea", bg="#20252f",
                      font=("Segoe UI", 10, "bold")).pack(fill="x")
+            # Заклинания остаются В КЛИЕНТЕ и в state — модель их не видит (решение
+            # пользователя): она получает готовый факт применения, а не список, который
+            # на поздних уровнях занимал бы десятки строк промпта.
+            spells = player.get("spells") or []
+            if spells:
+                names = ", ".join(str(s) for s in spells[:6])
+                more = f" и ещё {len(spells)-6}" if len(spells) > 6 else ""
+                tk.Label(card, text=f"заклинания: {names}{more}",
+                         justify="left", anchor="w", wraplength=200,
+                         fg="#b9a3ff", bg="#20252f",
+                         font=("Segoe UI", 8)).pack(fill="x")
             if dying:
                 tk.Label(card, text=dying, justify="left", anchor="w", wraplength=200,
                          fg="#e0555f", bg="#20252f", font=("Segoe UI", 8, "bold")).pack(fill="x")
@@ -1337,13 +1597,31 @@ class DndClient:
             # Подсветка активной сложности в окне настроек: сервер прислал слово — красим
             # его кнопку. Окно может быть закрыто — метод просто не найдёт кнопок.
             self.refresh_diff_buttons()
-            # Тактическая карта: перерисовываем если активна.
+            # Тактическая карта: показываем/прячем панель в сплиттере и рисуем.
+            # Холст при конце боя НЕ уничтожается: ползунком выставленная высота
+            # и позиция прокрутки доживают до следующего боя.
             battle = state.get("battle")
             if isinstance(battle, dict) and battle.get("active"):
+                try:
+                    self.scene_split.paneconfigure(self.map_wrap, hide=False)
+                except tk.TclError:
+                    pass
+                # Снимок состояния карты в журнал: «карта без противников» иначе
+                # неотличимо от «клиент карту не получил» и от «модель её не строила».
+                units = battle.get("units") or {}
+                diag.info(f"карта {battle.get('width')}x{battle.get('height')} "
+                          f"ready={battle.get('ready')} стен={len(battle.get('walls') or [])} "
+                          f"местность={sum(len(v) for v in (battle.get('terrain') or {}).values())} "
+                          f"юнитов={len(units)} "
+                          f"(врагов {sum(1 for u in units.values() if not u.get('is_player'))}) "
+                          f"reach={len(state.get('reach') or [])}")
                 self.draw_battle_map(battle)
             elif self.battle_canvas is not None:
-                self.battle_canvas.destroy()
-                self.battle_canvas = None
+                diag.info("карта выключена, панель спрятана")
+                try:
+                    self.scene_split.paneconfigure(self.map_wrap, hide=True)
+                except tk.TclError:
+                    pass
             self.set_story(str(state.get("story", "")), str(state.get("private") or ""))
             self.render_players(state.get("players"))
             self.render_knowledge(state.get("knowledge"))
@@ -1425,6 +1703,8 @@ class DndClient:
 
 
 def main():
+    diag.setup("client")
+    diag.install_hooks("в клиенте")
     root = tk.Tk()
     DndClient(root)
     root.mainloop()

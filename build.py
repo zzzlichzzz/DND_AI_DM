@@ -35,13 +35,16 @@ TARGETS = [
                    "pdb", "difflib", "lib2to3", "distutils", "setuptools", "pip"],
          # Позитивный контроль: если этого нет, значит поиск по бинарнику перестал
          # работать и все проверки ниже проходят вслепую.
-         present=["ui.client"],
+         # diag обязателен: у клиента нет консоли, и без журнала всякая ошибка
+         # отрисовки исчезает бесследно — именно так NameError в анимации карты
+         # прожил незамеченным целую сессию.
+         present=["ui.client", "diag"],
          absent=["dnd.config", "dnd.server", "dnd.google_backend", "secrets.json"]),
     # Серверу не нужен tkinter, зато нужны ssl и http.client для Google API.
     dict(name="DND-server", script="server.py", console=True,
          excludes=["tkinter", "unittest", "pydoc", "doctest", "pdb",
                    "lib2to3", "distutils", "setuptools", "pip"],
-          present=["dnd.google_backend", "dnd.justwoker_backend"],
+          present=["dnd.google_backend", "dnd.justwoker_backend", "diag"],
          absent=["secrets.json"]),
 ]
 
