@@ -24,6 +24,7 @@ try:
     from .google_backend import (HOST, SceneError, fold_event, generate_scene, list_models,
                                  model_chain, pending_compression, request_text)
     from .config import load_config
+    from .parse import match_name
     from .state import (_stat_code, CONDITION_CHARS, CONDITION_DEFAULT_ROUNDS,
                         CONDITION_ROUNDS_MAX, CONDITIONS_LIMIT, DEAD, DYING, GEAR_MISSING,
                         HP_DEAD,
@@ -35,7 +36,8 @@ try:
                         STATS_NOT_SAVED, add_condition, add_gear, apply_death_save, apply_hp,
                         apply_items,
                         apply_main_stats, apply_stats, armor_class, can_act, clean_conditions, clean_gear, clean_place,
-                        BATTLE_DEFAULT_SPEED,
+                        BATTLE_DEFAULT_SPEED, MOVE_CELL_TAKEN, roll_initiative,
+                        SIDE_ENEMIES, SIDE_PLAYERS,
                         clean_mechanics, cast_spell, clean_private, class_profile,
                         ability_mod, apply_move, condition_line, conditions_line,
                         correct_scene_type,
@@ -44,7 +46,7 @@ try:
                         reachable_cells, same_place, suggest_grid,
                         knowledge_for, load_state,
                         merge_knowledge, new_player, offer_stats, rounds_word, save_state,                         mana_max_for_level, SCENE_TYPES, clean_battle, default_battle,
-                        set_hp,
+                        set_hp, spellbook_view,
                         set_stat, stabilize, state_of, stats_line, tick_conditions,
                         trim_events, use_gear,
                         validate_move)
@@ -56,6 +58,7 @@ except ImportError:
     from google_backend import (HOST, SceneError, fold_event, generate_scene, list_models,
                                 model_chain, pending_compression, request_text)
     from config import load_config
+    from parse import match_name
     from state import (_stat_code, CONDITION_CHARS, CONDITION_DEFAULT_ROUNDS,
                        CONDITION_ROUNDS_MAX, CONDITIONS_LIMIT, DEAD, DYING, GEAR_MISSING,
                        HP_DEAD,
@@ -68,6 +71,8 @@ except ImportError:
                        apply_items,
                        apply_main_stats, apply_stats, armor_class, can_act, clean_conditions, clean_gear, clean_place,
                        apply_move, BATTLE_DEFAULT_SPEED, default_battle,
+                       MOVE_CELL_TAKEN, roll_initiative,
+                       SIDE_ENEMIES, SIDE_PLAYERS,
                        clean_mechanics, cast_spell, clean_private, class_profile,
                        ability_mod, clean_battle, mana_max_for_level,
                        condition_line, conditions_line,
@@ -77,7 +82,7 @@ except ImportError:
                        reachable_cells, same_place, suggest_grid,
                        knowledge_for, load_state,
                        merge_knowledge, new_player, offer_stats, rounds_word, save_state, SCENE_TYPES,
-                       set_hp,
+                       set_hp, spellbook_view,
                        set_stat, stabilize, state_of, stats_line, tick_conditions,
                        trim_events, use_gear,
                        validate_move)
@@ -137,7 +142,7 @@ SHEET_COMMANDS = {"/desc": ("description", "Описание"),
 # Версия протокола сервер→клиент. Растёт при изменениях схемы state/сообщений; клиент,
 # увидев чужой номер, предупредит в журнале, что сборки разъехались — вместо тихих
 # «у друга всё видно, а у меня пусто».
-PROTO_VERSION = 15
+PROTO_VERSION = 16
 # Пределы, которые клиент должен знать до ввода, одним сообщением с числами. Схему полей
 # сервер НЕ присылает — но без чисел клиент разрешит 400 символов, сервер молча обрежет
 # до 120, и игрок потеряет хвост, не поняв почему.
@@ -239,6 +244,36 @@ def nearest_commands(raw):
     return [name for _score, name in scored[:3]]
 
 
+def _squash(name):
+    """Имя без пробелов и регистра: «Прислужник2» и «Прислужник 2» — одно и то же.
+
+    Нужно ходам врагов. Обычная лестница match_name здесь ошибается ПРЕДСКАЗУЕМО:
+    у «Прислужник2» единственное совпадение по подстроке — «Прислужник» (его имя
+    целиком входит в написанное), то есть ход второго прислужника молча уезжал первому.
+    Номер в имени противника несёт смысл, и терять его нельзя, поэтому сначала
+    сравниваем без пробелов, а к лестнице сходства идём только потом.
+    """
+    return "".join(str(name or "").split()).casefold()
+
+
+def enemy_unit_name(units, raw_name):
+    """Имя юнита на карте по тому, как его написала модель. None — не нашлось.
+
+    Ступени: точное имя, затем имя без пробелов, затем обычная лестница match_name.
+    Сопоставляется ТОЛЬКО с неигроками: опечатка в имени врага не имеет права указать
+    на фигуру игрока — её двигают лишь сами игроки.
+    """
+    if isinstance(units.get(raw_name), dict) and not units[raw_name].get("is_player"):
+        return raw_name
+    foes = [name for name, unit in (units or {}).items()
+            if isinstance(unit, dict) and not unit.get("is_player")]
+    squashed = _squash(raw_name)
+    exact = [name for name in foes if _squash(name) == squashed]
+    if len(exact) == 1:
+        return exact[0]
+    return match_name(str(raw_name or ""), foes)
+
+
 class GameServer:
     def __init__(self, model, settings=None):
         self.clients = {}
@@ -328,6 +363,12 @@ class GameServer:
             else:
                 players_view[pname] = player
         view["players"] = players_view
+        # Разложенный spellbook ТОЛЬКО адресата: каталог заклинаний, стоимости кругов
+        # и уровни открытия знает лишь сервер (клиент не импортирует dnd). Клиент рисует
+        # витрину «Скиллы» из этого списка, доступность по манне считает сам. Чужие
+        # книги не шлём — вкладка показывает только свои способности.
+        me = (self.state.get("players") or {}).get(name)
+        view["spellbook"] = spellbook_view(me) if isinstance(me, dict) else []
         return view
 
     async def send_state(self, writer=None):
@@ -691,6 +732,111 @@ class GameServer:
         save_state(self.state)
         await self.system(f"{name} установил тип сцены: {canonical}.")
         await self.send_state()
+
+    def apply_enemy_moves(self, moves):
+        """Применяет перемещения врагов из блока ХОД. Возвращает (применённые, отбитые).
+
+        Двигать можно ТОЛЬКО неигрока: право переставлять фигуры игроков остаётся за
+        самими игроками (/battle move). Это тот же инвариант, что для здоровья и кубов:
+        модель ПРЕДЛАГАЕТ ход, а КОД решает, законен ли он. Проверка дистанции и стен —
+        через validate_move, тем же аппаратом, что и ход игрока: один источник геометрии.
+
+        Применяется только на ГОТОВОМ поле (battle.ready): на недостроенном юнитов ещё
+        нет, а координаты в блоке ХОД относились бы к несуществующей сетке.
+
+        Ход врага считается ОТ его текущей позиции (origin не передаём): у врага нет
+        якоря начала раунда, как у игрока, примеряющего клетки, — он ходит один раз.
+
+        ХОДЫ ПРИМЕНЯЮТСЯ ПРОХОДАМИ, а не одним списком сверху вниз. Причина — жалоба
+        живой партии: за запрос сдвигался один враг. Отряд врагов стоит колонной
+        (`Прислужник` [6,4], `Прислужник 2` [6,5], `Прислужник 3` [6,9]), и модель
+        честно двигает их строем: первый идёт в клетку, второй — в ту, которую первый
+        только что освободил. При проходе сверху вниз это работает лишь тогда, когда
+        модель угадала порядок строк; в обратном порядке второй получал «клетка занята»
+        и оставался стоять. Поэтому отказ ИМЕННО по занятости откладывается и пробуется
+        снова, пока очередной проход хоть что-то двигает. Остальные отказы (стена, далеко,
+        игрок, нет юнита) окончательны — повтор их не изменит.
+
+        Имя сопоставляется через enemy_unit_name: модель пишет «Прислужник2» там, где на
+        карте стоит «Прислужник 2», и терять из-за пробела целый ход противника незачем.
+        Сопоставление идёт только с НЕигроками, иначе опечатка в имени врага могла бы
+        указать на фигуру игрока.
+        """
+        battle = self.state.get("battle") or {}
+        if not (battle.get("active") and battle.get("ready")):
+            return [], []
+        units = battle.get("units") or {}
+        applied, rejected = [], []
+        pending = []
+        for move in moves or []:
+            raw_name = move.get("name")
+            pos = move.get("pos")
+            if not isinstance(pos, (list, tuple)) or len(pos) < 2:
+                rejected.append((raw_name, "нет клетки"))
+                continue
+            name = enemy_unit_name(units, raw_name)
+            unit = units.get(name) if name else None
+            if not isinstance(unit, dict):
+                # Юнита нет вовсе, либо написанное имя указало на игрока — фигуры
+                # игроков модель не двигает, их переставляют сами игроки.
+                rejected.append((raw_name, "нет такого врага на карте"))
+                continue
+            target = [int(pos[0]), int(pos[1])]
+            if target == list(unit.get("pos") or []):
+                # Остался на месте — законно, но применять нечего. Промпт просит строку
+                # на каждого врага, поэтому «стоит где стоял» — обычный ответ, не ошибка.
+                continue
+            pending.append((name, target))
+        # Проходы: каждый повторяет только те ходы, что упёрлись в занятую клетку.
+        # Цикл конечен по построению — проход без единого применения прекращает его.
+        while pending:
+            blocked = []
+            moved_this_pass = False
+            for name, target in pending:
+                ok, reason = validate_move(battle, name, target)
+                if ok:
+                    apply_move(battle, name, target)
+                    applied.append((name, target))
+                    moved_this_pass = True
+                elif reason == MOVE_CELL_TAKEN:
+                    blocked.append((name, target))
+                else:
+                    rejected.append((name, reason))
+            if not moved_this_pass:
+                # Ни один из оставшихся не сдвинулся: дальше повторять нечего.
+                rejected.extend((name, MOVE_CELL_TAKEN) for name, _cell in blocked)
+                break
+            pending = blocked
+        return applied, rejected
+
+    def roll_battle_initiative(self, battle):
+        """Кидает групповую инициативу для этого боя. Возвращает разложенный отчёт.
+
+        Сторона игроков — те, кто РЕАЛЬНО встал на карту: имена берутся из units, а не
+        из всех карточек. Иначе игрок, вошедший в лобби и не участвующий в бою, менял бы
+        среднюю Ловкость отряда — и, значит, порядок ходов в схватке, где его нет.
+
+        Арифметика и хранение — в state.roll_initiative, кубик — в rules: здесь только
+        выбор стороны, потому что о том, кто стоит на поле, знает сервер.
+        """
+        party = [name for name, unit in (battle.get("units") or {}).items()
+                 if unit.get("is_player")]
+        return roll_initiative(battle, self.state.get("players") or {}, party)
+
+    @staticmethod
+    def initiative_phrase(report):
+        """Одна фраза про бросок инициативы: числа и кто первый.
+
+        Числа показываются игрокам намеренно, как у спасбросков: порядок ходов — решение
+        кода, и оно должно быть проверяемым, а не «игра сказала». Формулировка одна на
+        объявление и журнал, поэтому она собирается здесь, а не на местах.
+        """
+        party = report[SIDE_PLAYERS]
+        foes = report[SIDE_ENEMIES]
+        who = "Отряд" if report["first"] == SIDE_PLAYERS else "Противники"
+        return (f"Инициатива: отряд d20={party['roll']}{party['mod']:+d} "
+                f"= {party['total']}, противники d20={foes['roll']}{foes['mod']:+d} "
+                f"= {foes['total']}. {who} действует первым.")
 
     def remember_mechanics(self, text):
         """Кладёт факт для промпта следующей генерации, с предохранителем по числу строк.
@@ -1518,13 +1664,19 @@ class GameServer:
                 srv_battle["units"][pname] = {
                     "pos": cell, "is_player": True, "speed": BATTLE_DEFAULT_SPEED}
             placed = len(newcomers)
+            # Инициатива кидается и здесь: ручной старт ничем не отличается от
+            # автоматического, иначе бой от /battle start шёл бы вообще без порядка ходов.
+            initiative = self.roll_battle_initiative(srv_battle)
             save_state(self.state)
             tail = f", игроков на карте: {placed}" if placed else ""
             await self.system(f"{name} начал бой на карте "
                               f"{srv_battle['width']}×{srv_battle['height']}{tail}. "
                               f"Поле построит рассказчик в следующем раунде.")
+            await self.system(self.initiative_phrase(initiative))
         elif sub == "end":
             self.state["battle"]["active"] = False
+            # Инициатива живёт один бой, как и при автоматическом завершении по типу сцены.
+            self.state["battle"]["initiative"] = {}
             save_state(self.state)
             await self.system(f"{name} завершил бой на карте.")
         elif sub == "move" and len(parts) >= 4:
@@ -2020,6 +2172,12 @@ class GameServer:
             type_changed = None
             place_changed = None
             map_report = None
+            # Разложенный бросок групповой инициативы, если бой начался этим раундом.
+            # Объявляется ПОСЛЕ рассылки блокировки, как и всё остальное.
+            initiative = None
+            # Бой активировался ИМЕННО в этом раунде: поле надо достроить тем же ходом,
+            # не дожидаясь следующего запроса. Флаг ставит блок активации ниже.
+            battle_activated = False
             if error:
                 # Действия возвращаем, чтобы раунд не сгорел. Сцену не портим текстом ошибки.
                 for player_name, action in actions.items():
@@ -2074,11 +2232,24 @@ class GameServer:
                             battle["units"][pname] = {
                                 "pos": cell, "speed": BATTLE_DEFAULT_SPEED,
                                 "is_player": True}
+                        # Групповая инициатива (этап 19г): один бросок на сторону,
+                        # средний модификатор ЛОВ по тем, кто РЕАЛЬНО встал на поле.
+                        # Кидается ровно один раз за бой — здесь, при активации: заново
+                        # каждый раунд означало бы, что «первые» меняются без причины
+                        # посреди схватки, а этого нет ни в 5e, ни в замысле.
+                        initiative = self.roll_battle_initiative(battle)
+                        # Бой начался этим раундом. Поле достроим тем же ходом
+                        # дополнительным запросом, а не следующим раундом, — иначе
+                        # игрок увидел бы пустую сетку и не понял, что делать.
+                        battle_activated = True
                     # Бой кончился — карта уходит с экрана, чтобы не мешать покою.
                     elif canonical in ("покой", "торговля") \
                             and self.state.get("battle", {}).get("active"):
                         self.state["battle"]["active"] = False
                         self.state["battle"]["ready"] = False
+                        # Инициатива живёт ровно один бой: следующая схватка кидает свою.
+                        # Иначе прошлый бросок молча решал бы порядок в новом бою.
+                        self.state["battle"]["initiative"] = {}
                 # Место: чистит clean_place; смена объявляется один раз. Это фундамент
                 # торговцев (привязка к городу) и памяти мест.
                 new_place = clean_place(scene.get("place"))
@@ -2143,9 +2314,12 @@ class GameServer:
                 elif scene.get("map"):
                     print("КАРТА: блок пришёл, но поле уже построено или боя нет — отброшен")
                     diag.warn("КАРТА отброшена: поле уже построено или боя нет")
-                elif battle_now.get("active") and not battle_now.get("ready"):
+                elif battle_now.get("active") and not battle_now.get("ready") \
+                        and not battle_activated:
                     # Бой идёт, поля нет, и модель блок не прислала. Хосту это надо
                     # видеть: иначе игроки стоят на пустой сетке и не понимают, почему.
+                    # На раунде АКТИВАЦИИ боя молчим: поле сейчас достроится отдельным
+                    # запросом (build_battle_field), пустое поле здесь — норма.
                     self.map_attempts += 1
                     print("КАРТА: бой активен, но модель не прислала блок — поле пустое")
                     diag.warn(f"блок КАРТА не пришёл, попытка {self.map_attempts} "
@@ -2163,6 +2337,29 @@ class GameServer:
                 else:
                     loot = self.apply_scene_items(items)
                     hurt = self.apply_scene_hp(health)
+                # Перемещения врагов из блока ХОД (этап 19в). Применяются только на
+                # готовом поле и только к неигрокам; проверку дистанции и стен делает
+                # validate_move — тот же аппарат, что и для хода игрока. Модель
+                # ПРЕДЛАГАЕТ ход, код РЕШАЕТ, законен ли он.
+                moved_enemies, rejected_moves = self.apply_enemy_moves(scene.get("moves") or [])
+                for enemy_name, target in moved_enemies:
+                    diag.info(f"ХОД: {enemy_name} → {target}")
+                for enemy_name, reason in rejected_moves:
+                    diag.warn(f"ХОД отбит: {enemy_name} — {reason}")
+                # Сколько врагов модель не упомянула вовсе. Это главный след жалобы
+                # «за запрос двигался один враг»: промпт просит строку на каждого, и
+                # расхождение видно хосту числом, а не по ощущению от картинки.
+                battle_after = self.state.get("battle") or {}
+                if battle_after.get("active") and battle_after.get("ready"):
+                    foes = [unit_name for unit_name, unit
+                            in (battle_after.get("units") or {}).items()
+                            if not unit.get("is_player")]
+                    named = {name for name, _ in moved_enemies} | \
+                            {name for name, _ in rejected_moves}
+                    silent = [unit_name for unit_name in foes if unit_name not in named]
+                    if silent:
+                        diag.warn(f"ХОД: модель не назвала {len(silent)} из {len(foes)} "
+                                  f"врагов — {', '.join(silent)}")
                 # Сроки эффектов тикают ПОСЛЕ навешивания новых: иначе эффект, выданный
                 # в этой же сцене на один раунд, исчез бы, не дожив до следующей.
                 expired = self.expire_conditions()
@@ -2188,6 +2385,10 @@ class GameServer:
             await self.system(f"Сцену написала резервная модель {model}.")
         if type_changed:
             await self.system(f"Тип сцены: {type_changed}.")
+        if initiative:
+            # Числа объявляются игрокам, как у спасбросков: порядок ходов решил код,
+            # и решение должно быть проверяемым.
+            await self.system(self.initiative_phrase(initiative))
         if place_changed:
             await self.system(f"Локация: {place_changed}.")
         await self.send_scene(public, private, model)
@@ -2206,6 +2407,13 @@ class GameServer:
         # не должна быть выводом из прозы, её объявляет игра.
         for name, result in hurt:
             await self.announce_hp(name, result, source="scene")
+        # Бой активировался этим раундом, а поле ещё пустое: достраиваем его тем же ходом
+        # отдельным запросом, чтобы игрок не увидел голую сетку. Делается ПОСЛЕ рассылки
+        # прозы (игрок уже читает завязку боя, пока строится карта) и вне блокировки — это
+        # сетевой вызов. Ошибка построения не рушит раунд: поле останется пустым, и хост
+        # добьёт его через /enemy, ровно как в старой двухфазной схеме.
+        if battle_activated:
+            await self.build_battle_field(round_number)
         await self.send_state()
         # Сжатие запускаем после рассылки сцены, чтобы игроки не ждали лишний запрос.
         asyncio.create_task(self.maybe_compress())
@@ -2218,6 +2426,71 @@ class GameServer:
         # возвращаются в очередь, ожидающих не остаётся, и автоперезапуск здесь молотил бы
         # по API в цикле.
         asyncio.create_task(self.maybe_resolve())
+
+    async def build_battle_field(self, round_number):
+        """Достраивает поле боя тем же ходом, когда бой только что начался.
+
+        Раньше карта строилась ТОЛЬКО следующим раундом: сцена объявляла бой, поле
+        помечалось неготовым, и до следующей заявки игрока экран показывал пустую сетку
+        с одной его фигурой. Решение пользователя — строить сразу: отдельный запрос к
+        модели ровно за блоком КАРТА, применение через тот же apply_map_block, что и в
+        обычном раунде.
+
+        Отдельный запрос, а не разбор уже полученной сцены: сцена активации боя ещё не
+        просила карту (в тот момент scene_type только менялся на «бой»), поэтому блока
+        КАРТА в ней нет. Зато теперь battle.active=True и ready=False, значит промпт
+        построения соберётся сам через addon_for.
+
+        Ошибка запроса поле не рушит: остаётся пустым, хост добьёт /enemy. Именно так
+        вела себя старая двухфазная схема при недоступной модели.
+        """
+        battle_now = self.state.get("battle") or {}
+        if not (battle_now.get("active") and not battle_now.get("ready")):
+            return
+        scene, error, _model = await generate_scene(
+            self.state, {}, {}, self.model, thinking_budget=BATTLE_THINKING_BUDGET)
+        async with self.lock:
+            battle_now = self.state.get("battle") or {}
+            # Пока шёл запрос, бой мог кончиться или поле — построиться (второй игрок
+            # успел прокрутить раунд). Тогда достраивать нечего.
+            if not (battle_now.get("active") and not battle_now.get("ready")):
+                return
+            if error or not scene or not scene.get("map"):
+                self.map_attempts += 1
+                diag.warn(f"достройка поля: карта не пришла ({error or 'нет блока'}), "
+                          f"попытка {self.map_attempts} из {MAP_BUILD_ATTEMPTS}")
+                if self.map_attempts >= MAP_BUILD_ATTEMPTS:
+                    battle_now["ready"] = True
+                    diag.warn("сдаюсь: бой пойдёт на пустом поле, врагов добавит /enemy")
+                    save_state(self.state)
+                    await self.system("Рассказчик не построил поле боя. Можно ходить и "
+                                      "начинать бой; хост добавит противников через "
+                                      "/enemy ИМЯ X Y.")
+                    return
+                save_state(self.state)
+                await self.system("Поле боя ещё не построено — заяви действие, "
+                                  "рассказчик достроит его следующим ходом.")
+                return
+            map_report = apply_map_block(battle_now, scene["map"])
+            diag.info(f"достройка поля: {map_report}")
+            if map_report.get("size_ignored"):
+                diag.info(f"достройка: размер модели {map_report['size_ignored']} "
+                          f"проигнорирован, поле "
+                          f"{battle_now['width']}×{battle_now['height']}")
+            if map_report.get("clamped"):
+                diag.info(f"достройка: врагов подтянуто внутрь сетки — "
+                          f"{map_report['clamped']}")
+            if not battle_now.get("ready"):
+                self.map_attempts += 1
+                diag.warn(f"достройка: карта без противников, попытка "
+                          f"{self.map_attempts} из {MAP_BUILD_ATTEMPTS}")
+                if self.map_attempts >= MAP_BUILD_ATTEMPTS:
+                    battle_now["ready"] = True
+                    diag.warn("сдаюсь: бой пойдёт на пустом поле, врагов добавит /enemy")
+                    await self.system("Рассказчик не расставил противников. Хост может "
+                                      "добавить их командой /enemy ИМЯ X Y.")
+            save_state(self.state)
+        await self.send_state()
 
     def context_report(self):
         """Что уйдёт в модель на следующем раунде."""

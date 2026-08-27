@@ -42,7 +42,7 @@ DEFAULT_PORT = "8765"
 # Версия протокола, которую понимает этот клиент. Сервер присылает свою в limits;
 # несовпадение не рвёт подключение, но честно предупреждат в журнале — разъехавшиеся
 # сборки были причиной «у друга всё видно, а у меня пусто».
-CLIENT_PROTO = 15
+CLIENT_PROTO = 16
 # Столько же, сколько обрезает сервер, иначе клиент и сервер зовут игрока по-разному.
 NAME_LIMIT = 32
 HINT_OFFLINE = "Подключись, затем опиши персонажа: /desc, /traits, /skills"
@@ -51,7 +51,6 @@ PRIVATE_HEADER = "Только для тебя"
 INK, DIM, GOLD, PALE_GOLD = "#f4f1ea", "#aeb6c5", "#d5a85b", "#e8d9b5"
 # Затычка заменена настоящим интерфейсом (этап 10): подсказка ведёт к кнопке окна,
 # а не к набору команд вручную.
-HINT_NO_SKILLS = "Умения не заданы — заполни карточку: кнопка «Персонаж» справа"
 # Порядок и подписи полей карточки в панели игроков. Тот же порядок, что в промпте.
 # conditions здесь НЕТ: это список эффектов со сроками, его печатает conditions_text.
 SHEET_ORDER = (("description", ""), ("traits", "характер"), ("skills", "умения"),
@@ -153,6 +152,16 @@ def inventory_line(items):
 # по той же причине, что и inventory_line: клиент не имеет права импортировать dnd.
 DEATH_SAVES_NEEDED = 3
 DEATH_FAILS_NEEDED = 3
+
+# --- Справочник заклинаний для вкладки «Скиллы» ---
+# Каталог заклинаний, стоимости кругов и уровни открытия знает ТОЛЬКО сервер:
+# клиенту запрещено импортировать dnd (инвариант 2). Сервер присылает разложенный
+# spellbook игрока полем state['spellbook'] (протокол 16) — как reach и производные
+# статы. Здесь остаётся лишь названия групп кругов для разделительных полос: это
+# чисто оформительский текст, к игровым правилам он не привязан.
+CIRCLE_TITLES = {0: "Заговоры", 1: "Заклинания первого круга",
+                 2: "Заклинания второго круга", 3: "Заклинания третьего круга",
+                 4: "Заклинания четвёртого круга", 5: "Заклинания пятого круга"}
 
 
 def condition_line(player):
@@ -718,16 +727,31 @@ class DndClient:
         top = tk.Frame(self.root, bg="#20252f", padx=14, pady=10)
         top.pack(fill="x")
         tk.Label(top, text="DND AI DM", fg="#f4f1ea", bg="#20252f", font=("Segoe UI", 18, "bold")).pack(side="left")
+        # Поля входа (Сервер/Порт/Имя) держим в кадрах: после подключения их прячем
+        # (pack_forget), при разрыве возвращаем на место. Пока ждёшь перезапуска
+        # сервера, не нужно перезаполнять адрес — он вернётся с прежним значением.
+        # Кадры пакуются side="left" в порядке объявления, метка входа встаёт за ними.
+        self.conn_fields = []
         for label, attr, value, width in [("Сервер", "host", self.settings["host"], 18),
                                           ("Порт", "port", self.settings["port"], 8),
                                           ("Имя", "name_entry", self.settings["name"], 20)]:
-            tk.Label(top, text=label, fg="#aeb6c5", bg="#20252f").pack(side="left", padx=(24, 5))
-            entry = tk.Entry(top, width=width, bg="#2d3440", fg="#f4f1ea", insertbackground="white", relief="flat")
+            field = tk.Frame(top, bg="#20252f")
+            field.pack(side="left")
+            tk.Label(field, text=label, fg="#aeb6c5", bg="#20252f").pack(side="left", padx=(24, 5))
+            entry = tk.Entry(field, width=width, bg="#2d3440", fg="#f4f1ea", insertbackground="white", relief="flat")
             entry.insert(0, value)
             entry.pack(side="left")
             setattr(self, attr, entry)
+            self.conn_fields.append(field)
         self.connect_button = tk.Button(top, text="Подключиться", command=self.connect, bg="#4d7cfe", fg="white", relief="flat", padx=12)
         self.connect_button.pack(side="right")
+        # «Персонаж» переехал из правой панели СЮДА, вплотную слева к «Подключиться»:
+        # карточку заполняют до и во время игры, ей место рядом с входом, а не среди
+        # игровых вкладок справа. Пакуется side="right" после connect_button, поэтому
+        # оказывается непосредственно левее него.
+        tk.Button(top, text="Персонаж", command=self.open_character,
+                  bg="#4d7cfe", fg="white", relief="flat", padx=12).pack(
+                      side="right", padx=(0, 8))
         tk.Button(top, text="Настройки", command=self.open_settings,
                   bg="#353d4d", fg="white", relief="flat", padx=10,
                   font=("Segoe UI", 9)).pack(side="right", padx=(0, 8))
@@ -737,7 +761,8 @@ class DndClient:
         right = tk.Frame(body, bg="#20252f", padx=12, pady=12)
         body.add(left, stretch="always", minsize=520)
         body.add(right, minsize=220)
-        tk.Label(left, text="Текущая сцена", fg="#aeb6c5", bg="#171a21", anchor="w").pack(fill="x")
+        # Метки «Текущая сцена» над полем сцены больше нет: это единственный крупный
+        # блок текста слева, подпись лишь занимала строку и поясняла очевидное.
         # Сплиттер между полем боя и текстом сцены: ползунок (саш) отдаёт игроку
         # выбор, что ему важнее видеть в этот момент. Вне боя верхняя панель спрятана
         # (paneconfigure hide), и сцена занимает всё; при бое панель возвращается
@@ -772,10 +797,10 @@ class DndClient:
         self.hint = tk.Label(left, text=HINT_OFFLINE, fg="#d5a85b", bg="#171a21", anchor="w",
                              justify="left", font=("Segoe UI", 9))
         self.hint.pack(side="bottom", fill="x", pady=(0, 5))
-        journal_label = tk.Label(left, text="Журнал", fg="#aeb6c5", bg="#171a21", anchor="w")
-        journal_label.pack(side="bottom", fill="x")
-        self.log = scrolledtext.ScrolledText(left, height=4, wrap="word", bg="#11141a", fg="#aeb6c5", relief="flat", state="disabled")
-        self.log.pack(side="bottom", fill="x", pady=(5, 10))
+        # Журнал игры (self.log) переехал ОТСЮДА во вкладку «Группа», в подвкладку
+        # рядом с «Мой журнал»: два потока текста (личные записи и общий журнал)
+        # теснились под сценой и отъедали высоту у поля боя. Теперь левая колонка —
+        # только сцена, карта и ввод. Метки «Журнал» здесь тоже больше нет.
         # Сцена добавляется в сплиттер ПОСЛЕ нижнего блока: pack раздаёт место по
         # порядку упаковки, и только так нижний блок гарантированно получает своё
         # раньше. В тесноте сцена жмётся (она прокручивается), а ввод и журнал
@@ -788,6 +813,95 @@ class DndClient:
         # Карта вне боя спрятана, но панель жива: высота, выставленная ползунком,
         # сохраняется до следующего боя.
         self.scene_split.paneconfigure(self.map_wrap, hide=True)
+        # Кнопки «Завершить раунд» здесь БОЛЬШЕ НЕТ: раунд начинается сам, когда заявились
+        # все, кто мог. Она была лишним шагом — игроки всё равно жали её сразу после
+        # последней заявки. Команда /go на сервере осталась: ею хост запускает раунд
+        # досрочно, когда кто-то отошёл от компьютера, а стол ждать не хочет.
+        # Правая панель разбита на ГОРИЗОНТАЛЬНЫЕ ВКЛАДКИ: «группа» (раунд, игроки,
+        # журнал — то, что было тут раньше), «инвентарь» (пока заглушка) и «скиллы»
+        # (spellbook игрока квадратиками по кругам). Левая часть (сцена, карта, ввод)
+        # видна всегда — вкладки переключают только правую колонку.
+        self.battle_canvas = None
+        self._unit_anims = {}
+        # Поколение анимации на юнит: защита от расслоения при быстрых кликах.
+        self._anim_gen = {}
+        self.active_tab = "группа"
+        self.tab_buttons = {}
+        # Подписи вкладок отдельно от кнопок: к «Скиллы» добавляется маркер «•», когда
+        # в spellbook появилось новое заклинание, а игрок вкладку не открыл. Сигнал
+        # об изучении нового (шаг 2): сервер прислал spellbook длиннее виденного.
+        self.tab_titles = {"группа": "Группа", "инвентарь": "Инвентарь",
+                           "скиллы": "Скиллы"}
+        # Сколько заклинаний в spellbook игрок уже видел на открытой вкладке «Скиллы».
+        # Прирост над этим числом — «новое», отмечаем точкой на кнопке.
+        self.skills_seen = 0
+        self.skills_new = False
+        tabs_bar = tk.Frame(right, bg="#20252f")
+        tabs_bar.pack(fill="x", pady=(0, 8))
+        for key, label in (("группа", "Группа"), ("инвентарь", "Инвентарь"),
+                           ("скиллы", "Скиллы")):
+            button = tk.Button(
+                tabs_bar, text=label, command=lambda k=key: self.show_tab(k),
+                bg="#353d4d", fg="white", relief="flat", padx=8, pady=5,
+                font=("Segoe UI", 9, "bold"))
+            button.pack(side="left", fill="x", expand=True, padx=(0, 2))
+            self.tab_buttons[key] = button
+        # Контейнер вкладок: все три кадра создаются сразу, показывается один.
+        # pack_forget/pack переключает видимость, содержимое не пересоздаётся.
+        tab_body = tk.Frame(right, bg="#20252f")
+        tab_body.pack(fill="both", expand=True)
+        self.tabs = {
+            "группа": tk.Frame(tab_body, bg="#20252f"),
+            "инвентарь": tk.Frame(tab_body, bg="#20252f"),
+            "скиллы": tk.Frame(tab_body, bg="#20252f"),
+        }
+
+        # --- Вкладка «группа»: раунд, «начать без остальных», игроки, журнал ---
+        group = self.tabs["группа"]
+        # Досрочный запуск: не «Завершить раунд», а именно «начать без опоздавших».
+        # Команда /go на сервере досрочно запускает раунд, когда кто-то отошёл.
+        # Кнопки «Бросить d20» больше нет: броски автоматические, сервер кидает сам.
+        tk.Button(group, text="Начать раунд без остальных", command=lambda: self.send("/go"),
+                  bg="#b86b32", fg="white", relief="flat", pady=6,
+                  font=("Segoe UI", 8)).pack(fill="x")
+        self.round_label = tk.Label(group, text="Раунд 1", fg="#d5a85b", bg="#20252f", font=("Segoe UI", 15, "bold"), anchor="w")
+        self.round_label.pack(fill="x", pady=(18, 0))
+        tk.Label(group, text="Игроки", fg="#f4f1ea", bg="#20252f", font=("Segoe UI", 13, "bold"), anchor="w").pack(fill="x", pady=(18, 8))
+        self.players = tk.Frame(group, bg="#20252f")
+        self.players.pack(fill="both", expand=True)
+        # Журнал с ДВУМЯ подвкладками: «Мой журнал» (личные записи, что узнал именно
+        # ты) и «Журнал игры» (общий поток событий — бывший self.log из-под сцены).
+        # Переключаются как основные вкладки. На неактивной подвкладке в скобках —
+        # счётчик непрочитанного: игрок должен видеть, что пропустил что-то в закрытой.
+        self.journal_tab = "личный"
+        self.journal_titles = {"личный": "Мой журнал", "игра": "Журнал игры"}
+        self.journal_unread = {"личный": 0, "игра": 0}
+        # Сколько записей «Моего журнала» игрок уже видел: журнал перерисовывается
+        # целиком каждый state, поэтому непрочитанное считаем как прирост от виденного.
+        self.knowledge_seen = 0
+        self.journal_buttons = {}
+        journal_bar = tk.Frame(group, bg="#20252f")
+        journal_bar.pack(fill="x", pady=(14, 6))
+        for key in ("личный", "игра"):
+            button = tk.Button(
+                journal_bar, text=self.journal_titles[key],
+                command=lambda k=key: self.show_journal(k),
+                bg="#353d4d", fg="white", relief="flat", padx=8, pady=4,
+                font=("Segoe UI", 9, "bold"))
+            button.pack(side="left", fill="x", expand=True, padx=(0, 2))
+            self.journal_buttons[key] = button
+        journal_body = tk.Frame(group, bg="#20252f")
+        journal_body.pack(fill="x")
+        self.knowledge = scrolledtext.ScrolledText(journal_body, height=8, wrap="word", bg="#11141a",
+                                                  fg=DIM, relief="flat", state="disabled",
+                                                  font=("Segoe UI", 9), padx=6, pady=6)
+        self.knowledge.tag_configure("secret", foreground=GOLD)
+        self.knowledge.tag_configure("common", foreground=DIM)
+        self.knowledge.tag_configure("nothing", foreground="#6b7280", font=("Segoe UI", 9, "italic"))
+        # Журнал игры (общий поток): переехал из-под сцены сюда, в подвкладку.
+        self.log = scrolledtext.ScrolledText(journal_body, height=8, wrap="word", bg="#11141a",
+                                             fg="#aeb6c5", relief="flat", state="disabled",
+                                             font=("Segoe UI", 9), padx=6, pady=6)
         # Прибыль и убыль предметов красим: с этапа 8 сумку меняет рассказчик, и в общем
         # потоке журнала такие строки иначе теряются — а игрок должен заметить, что у него
         # что-то забрали, до того, как оно понадобится.
@@ -796,42 +910,32 @@ class DndClient:
         # Смерть и переход в «при смерти» красим отдельно от обычной убыли: строка
         # «Аня МЁРТВА» не должна выглядеть так же, как потеря факела.
         self.log.tag_configure("mortal", foreground="#e0555f", font=("Segoe UI", 9, "bold"))
-        # Кнопки «Завершить раунд» здесь БОЛЬШЕ НЕТ: раунд начинается сам, когда заявились
-        # все, кто мог. Она была лишним шагом — игроки всё равно жали её сразу после
-        # последней заявки. Команда /go на сервере осталась: ею хост запускает раунд
-        # досрочно, когда кто-то отошёл от компьютера, а стол ждать не хочет.
-        tk.Button(right, text="Персонаж", command=self.open_character, bg="#4d7cfe",
-                  fg="white", relief="flat", pady=8).pack(fill="x")
-        tk.Button(right, text="Бросить d20", command=lambda: self.send("/roll"), bg="#353d4d", fg="white", relief="flat", pady=8).pack(fill="x", pady=(6, 0))
-        # Досрочный запуск: не «Завершить раунд», а именно «начать без опоздавших».
-        # Живёт справа, среди настольных инструментов, а не под полем ввода — там она
-        # соблазняла нажать её вместо ожидания товарища.
-        tk.Button(right, text="Начать раунд без остальных", command=lambda: self.send("/go"),
-                  bg="#b86b32", fg="white", relief="flat", pady=6,
-                  font=("Segoe UI", 8)).pack(fill="x", pady=(6, 0))
-        # Кнопка «Настройки» теперь в ВЕРХНЕЙ панели рядом с «Подключиться».
-        self.battle_canvas = None
-        self._unit_anims = {}
-        # Поколение анимации на юнит: защита от расслоения при быстрых кликах.
-        self._anim_gen = {}
-        self.round_label = tk.Label(right, text="Раунд 1", fg="#d5a85b", bg="#20252f", font=("Segoe UI", 15, "bold"), anchor="w")
-        self.round_label.pack(fill="x", pady=(18, 0))
-        tk.Label(right, text="Игроки", fg="#f4f1ea", bg="#20252f", font=("Segoe UI", 13, "bold"), anchor="w").pack(fill="x", pady=(18, 8))
-        self.players = tk.Frame(right, bg="#20252f")
-        self.players.pack(fill="both", expand=True)
-        tk.Label(right, text="Мой журнал", fg="#f4f1ea", bg="#20252f",
-                 font=("Segoe UI", 13, "bold"), anchor="w").pack(fill="x", pady=(14, 6))
-        self.knowledge = scrolledtext.ScrolledText(right, height=8, wrap="word", bg="#11141a",
-                                                  fg=DIM, relief="flat", state="disabled",
-                                                  font=("Segoe UI", 9), padx=6, pady=6)
-        self.knowledge.pack(fill="x")
-        self.knowledge.tag_configure("secret", foreground=GOLD)
-        self.knowledge.tag_configure("common", foreground=DIM)
-        self.knowledge.tag_configure("nothing", foreground="#6b7280", font=("Segoe UI", 9, "italic"))
+        self.show_journal("личный")
+
+        # --- Вкладка «инвентарь»: пока заглушка ---
+        inv = self.tabs["инвентарь"]
+        tk.Label(inv, text="Инвентарь", fg="#f4f1ea", bg="#20252f",
+                 font=("Segoe UI", 13, "bold"), anchor="w").pack(fill="x", pady=(4, 8))
+        tk.Label(inv, text="Здесь появится инвентарь персонажа.\nПока раздел в работе.",
+                 fg="#6b7280", bg="#20252f", justify="left", anchor="w",
+                 font=("Segoe UI", 9, "italic")).pack(fill="x")
+
+        # --- Вкладка «скиллы»: spellbook игрока квадратиками по кругам ---
+        skills = self.tabs["скиллы"]
+        tk.Label(skills, text="Способности", fg="#f4f1ea", bg="#20252f",
+                 font=("Segoe UI", 13, "bold"), anchor="w").pack(fill="x", pady=(4, 8))
+        # Контейнер перерисовывается целиком в render_skills при каждом state:
+        # серый/цветной статус квадрата зависит от текущей манны.
+        self.skills_body = tk.Frame(skills, bg="#20252f")
+        self.skills_body.pack(fill="both", expand=True)
+
+        self.show_tab("группа")
+
         self.status = tk.Label(self.root, text="Не подключено", anchor="w", bg="#11141a", fg="#aeb6c5", padx=12, pady=6)
         self.status.pack(fill="x")
         # Заглушка с самого старта, как и подсказка: пустой ящик без объяснения хуже.
         self.render_knowledge([])
+        self.render_skills()
 
     def connect(self):
         """Только устанавливает TCP. Рукопожатие уходит в поток, чтобы окно не замерзало."""
@@ -864,7 +968,29 @@ class DndClient:
         self.reader = None
         self.connect_button.configure(state="normal", text="Подключиться")
         self.status.configure(text=reason)
+        self.show_conn_fields(True)
         self.update_hint()
+
+    def show_conn_fields(self, visible):
+        """Прячет или возвращает поля входа (Сервер/Порт/Имя).
+
+        После рукопожатия поля не нужны и лишь занимают место; при разрыве они
+        возвращаются с прежними значениями, чтобы не перезаполнять адрес, пока
+        ждёшь перезапуска сервера. Порядок восстановления держим через before=,
+        иначе кадры встали бы правее кнопок (pack side="left" добавляет в конец).
+        """
+        fields = getattr(self, "conn_fields", [])
+        if visible:
+            anchor = self.connect_button
+            for field in reversed(fields):
+                try:
+                    field.pack(side="left", before=anchor)
+                except tk.TclError:
+                    field.pack(side="left")
+                anchor = field
+        else:
+            for field in fields:
+                field.pack_forget()
 
     def draw_battle_map(self, battle):
         """Рисует тактическую сетку с плавной интерполяцией юнитов.
@@ -1394,6 +1520,9 @@ class DndClient:
                     self.connect_button.configure(text="Подключено")
                     self.status.configure(text=f"Подключено к {self.host.get()}:{self.port.get()} как {self.name}")
                     self.remember()
+                    # Рукопожатие принято — прячем поля входа: адрес рабочий, место
+                    # под правой панелью и вкладками важнее. Вернутся при разрыве.
+                    self.show_conn_fields(False)
                     self.add_log(str(payload.get("message", "")) if isinstance(payload, dict) else "")
                 elif kind == "__lost__":
                     self.disconnect(f"Соединение с сервером потеряно: {payload}")
@@ -1463,6 +1592,191 @@ class DndClient:
         if not shown:
             self.knowledge.insert("end", "пока ничего не записано", "nothing")
         self.knowledge.configure(state="disabled")
+        # Непрочитанное в «Моём журнале»: журнал перерисовывается целиком каждый
+        # state, поэтому новизну считаем как прирост числа записей над виденным.
+        # Если подвкладка сейчас открыта — всё считается прочитанным сразу.
+        if hasattr(self, "journal_unread"):
+            if getattr(self, "journal_tab", "личный") == "личный":
+                self.knowledge_seen = shown
+                self.journal_unread["личный"] = 0
+            else:
+                self.journal_unread["личный"] = max(0, shown - self.knowledge_seen)
+            self.refresh_journal_buttons()
+
+    def show_journal(self, key):
+        """Переключает подвкладку журнала: «Мой журнал» ↔ «Журнал игры».
+
+        Активный поток показан (pack), неактивный спрятан (pack_forget). На кнопке
+        неактивной подвкладки печатается счётчик непрочитанного в скобках, чтобы
+        игрок видел: в закрытой вкладке что-то появилось. Открытие подвкладки
+        обнуляет её счётчик — игрок «прочитал» накопленное.
+        """
+        if key not in getattr(self, "journal_buttons", {}):
+            return
+        self.journal_tab = key
+        self.journal_unread[key] = 0
+        widgets = {"личный": self.knowledge, "игра": self.log}
+        for name, widget in widgets.items():
+            if name == key:
+                widget.pack(fill="x")
+            else:
+                widget.pack_forget()
+        self.refresh_journal_buttons()
+
+    def refresh_journal_buttons(self):
+        """Подпись и цвет кнопок подвкладок журнала.
+
+        Активная — синяя без счётчика; неактивная — тёмная, и если в ней есть
+        непрочитанное, к названию добавляется «(N)».
+        """
+        for name, button in getattr(self, "journal_buttons", {}).items():
+            title = self.journal_titles[name]
+            unread = self.journal_unread.get(name, 0)
+            if name != self.journal_tab and unread > 0:
+                title = f"{title} ({unread})"
+            try:
+                button.configure(
+                    text=title,
+                    bg="#4d7cfe" if name == self.journal_tab else "#353d4d")
+            except tk.TclError:
+                pass
+
+    def show_tab(self, key):
+        """Переключает видимую вкладку правой панели.
+
+        Все три кадра созданы заранее; здесь только прячем текущий и показываем
+        выбранный (pack_forget/pack), содержимое не пересоздаётся. Активная кнопка
+        подсвечивается синим, как активная сложность в настройках.
+        """
+        if key not in self.tabs:
+            return
+        for name, frame in self.tabs.items():
+            frame.pack_forget()
+        self.tabs[key].pack(fill="both", expand=True)
+        self.active_tab = key
+        # Открыли «Скиллы» — маркер нового гаснет, показанное считается прочитанным.
+        if key == "скиллы":
+            self.skills_new = False
+            spellbook = self.state.get("spellbook") if isinstance(self.state, dict) else None
+            self.skills_seen = len(spellbook) if isinstance(spellbook, list) else 0
+        self.refresh_tab_titles()
+
+    def refresh_tab_titles(self):
+        """Подписи и цвет кнопок вкладок. К «Скиллы» добавляет «•» при новом скилле."""
+        for name, button in getattr(self, "tab_buttons", {}).items():
+            title = self.tab_titles.get(name, name)
+            if name == "скиллы" and getattr(self, "skills_new", False):
+                title = f"{title} •"
+            try:
+                button.configure(
+                    text=title,
+                    bg="#4d7cfe" if name == self.active_tab else "#353d4d")
+            except tk.TclError:
+                pass
+
+    def render_skills(self):
+        """Рисует вкладку «Скиллы»: квадраты 32×32 по кругам, сигнал — новый state.
+
+        Список заклинаний приходит готовым полем state['spellbook'] от сервера
+        (протокол 16): каталог, стоимости и уровни открытия знает только он, клиент
+        dnd не импортирует. В списке уже отобрано то, что игрок ЗНАЕТ и чей круг
+        открыт по уровню — клиенту остаётся лишь разложить по кругам и покрасить.
+        Недоступные по манне рисуются серыми и расцвечиваются, когда манны хватает,
+        поэтому метод зовётся при каждом обновлении состояния. Тултип по наведению:
+        название, стоимость, урон, описание через тонкие разделительные линии.
+        """
+        body = getattr(self, "skills_body", None)
+        if body is None:
+            return
+        for widget in body.winfo_children():
+            widget.destroy()
+        me = {}
+        players = self.state.get("players") if isinstance(self.state, dict) else None
+        if isinstance(players, dict) and isinstance(players.get(self.name), dict):
+            me = players[self.name]
+        try:
+            mana = int(me.get("mana") or 0)
+        except (TypeError, ValueError):
+            mana = 0
+        # spellbook уже отобран сервером (известные + открытые по уровню). Раскладываем
+        # по кругам для разделительных полос; порядок внутри — как прислал сервер.
+        spellbook = self.state.get("spellbook") if isinstance(self.state, dict) else None
+        by_circle = {}
+        for entry in spellbook if isinstance(spellbook, list) else []:
+            if not isinstance(entry, dict) or not str(entry.get("name") or "").strip():
+                continue
+            circle = int(entry.get("circle") or 0)
+            by_circle.setdefault(circle, []).append(entry)
+        # Сигнал об изучении нового: сервер прислал spellbook длиннее виденного.
+        # Если вкладка «Скиллы» открыта — считаем показанное прочитанным сразу;
+        # иначе ставим маркер, пока игрок не откроет вкладку.
+        total = sum(len(items) for items in by_circle.values())
+        if self.active_tab == "скиллы":
+            self.skills_seen = total
+            self.skills_new = False
+        else:
+            self.skills_new = total > self.skills_seen
+        self.refresh_tab_titles()
+        if not by_circle:
+            # «Знаю ли я вообще заклинания» больше не видно клиенту: сервер шлёт только
+            # доступное. Различаем два случая по классу карточки — маг без открытых
+            # кругов и класс, у которого заклинаний нет вовсе.
+            klass = str(me.get("class_name") or "").strip().lower()
+            caster = any(word in klass for word in
+                         ("маг", "волшебн", "колдун", "чароде"))
+            note = ("Пока нет доступных способностей: открывай круги, повышая уровень."
+                    if caster else
+                    "Класс без заклинаний — здесь появятся боевые приёмы.")
+            tk.Label(body, text=note, fg="#6b7280", bg="#20252f", justify="left",
+                     anchor="w", wraplength=200,
+                     font=("Segoe UI", 9, "italic")).pack(fill="x")
+            return
+        for circle in sorted(by_circle):
+            # Разделительная полоса с названием группы кругов. Стоимость берём из
+            # первого заклинания круга — она общая для круга (сервер посчитал).
+            cost = int(by_circle[circle][0].get("cost") or 0)
+            sep = tk.Frame(body, bg="#20252f")
+            sep.pack(fill="x", pady=(8, 4))
+            tk.Label(sep, text=CIRCLE_TITLES.get(circle, f"Круг {circle}"),
+                     fg="#d5a85b", bg="#20252f", anchor="w",
+                     font=("Segoe UI", 9, "bold")).pack(side="left")
+            cost_text = "бесплатно" if cost == 0 else f"{cost} манны"
+            tk.Label(sep, text=cost_text, fg="#6b7280", bg="#20252f", anchor="e",
+                     font=("Segoe UI", 8)).pack(side="right")
+            tk.Frame(body, bg="#2a3040", height=1).pack(fill="x")
+            # Сетка квадратов: перенос по ширине, ~5 в ряд. Квадрат 32×32 под будущую
+            # картинку; пока внутри инициал названия. Серый — не хватает манны.
+            grid = tk.Frame(body, bg="#20252f")
+            grid.pack(fill="x", pady=(4, 0))
+            per_row = 5
+            for index, entry in enumerate(by_circle[circle]):
+                name = str(entry.get("name") or "")
+                cost = int(entry.get("cost") or 0)
+                affordable = mana >= cost
+                fg = "#f4f1ea" if affordable else "#6b7280"
+                border = "#4d7cfe" if affordable else "#3a4150"
+                cell = tk.Frame(grid, width=32, height=32, bg="#2d3440",
+                                highlightthickness=1, highlightbackground=border)
+                cell.grid(row=index // per_row, column=index % per_row,
+                          padx=3, pady=3)
+                cell.pack_propagate(False)
+                # Инициал заклинания как временная «текстура» 32×32 до картинок.
+                face = tk.Label(cell, text=name[:1].upper(), fg=fg, bg="#2d3440",
+                                font=("Segoe UI", 12, "bold"))
+                face.pack(expand=True, fill="both")
+                # Тултип: название → стоимость → урон → описание, разделённые линиями.
+                damage = entry.get("damage")
+                damage_kind = entry.get("damage_kind") or ""
+                cost_text = "бесплатно" if cost == 0 else f"{cost} манны"
+                damage_line = (f"{damage} {damage_kind}".strip() if damage else "нет")
+                line = "\u2500" * 22
+                text = (f"{name}\n{line}\n"
+                        f"Стоимость: {cost_text}\n{line}\n"
+                        f"Урон: {damage_line}\n{line}\n"
+                        f"{entry.get('description') or ''}")
+                # Тултип на заполняющем ярлыке, а не на рамке: <Leave> рамки срабатывает
+                # при переходе курсора на дочерний виджет, и тултип на рамке мигал бы.
+                Tooltip(face, text)
 
     def render_players(self, players):
         for widget in self.players.winfo_children():
@@ -1570,14 +1884,19 @@ class DndClient:
                          font=("Segoe UI", 8)).pack(fill="x")
 
     def update_hint(self):
-        """Показывает свои умения, а пока их нет — как их задать."""
+        """Показывает свои умения. Пустую подсказку не печатаем.
+
+        Назойливую строку «Умения не заданы…» убрали: она висела под сценой у
+        каждого, кто не заполнил карточку, и мозолила глаза. Теперь при отсутствии
+        умений подсказка просто пустая — заполнить карточку зовёт кнопка «Персонаж».
+        """
         if not self.sock:
             self.hint.configure(text=HINT_OFFLINE)
             return
         players = self.state.get("players")
         player = players.get(self.name) if isinstance(players, dict) else None
         skills = str((player or {}).get("skills") or "").strip()
-        self.hint.configure(text=f"Твои умения: {skills}" if skills else HINT_NO_SKILLS)
+        self.hint.configure(text=f"Твои умения: {skills}" if skills else "")
 
     def handle(self, message):
         if not isinstance(message, dict):
@@ -1625,6 +1944,7 @@ class DndClient:
             self.set_story(str(state.get("story", "")), str(state.get("private") or ""))
             self.render_players(state.get("players"))
             self.render_knowledge(state.get("knowledge"))
+            self.render_skills()
             self.update_hint()
             self.refresh_character()
         elif kind == "limits":
@@ -1700,6 +2020,11 @@ class DndClient:
         self.log.insert("end", text + "\n", tag or ())
         self.log.see("end")
         self.log.configure(state="disabled")
+        # Если «Журнал игры» сейчас не открыт, копим непрочитанное и показываем
+        # счётчик на кнопке подвкладки. Открытая подвкладка ничего не копит.
+        if getattr(self, "journal_tab", "игра") != "игра":
+            self.journal_unread["игра"] = self.journal_unread.get("игра", 0) + 1
+            self.refresh_journal_buttons()
 
 
 def main():

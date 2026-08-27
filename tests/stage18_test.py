@@ -1,4 +1,4 @@
-"""Этап 18: тактическая карта 2D — сетка, валидация, поиск пути, автозапуск.
+﻿"""Этап 18: тактическая карта 2D — сетка, валидация, поиск пути, автозапуск.
 
 Карта автоматически активируется когда тип сцены = «бой». Сервер валидирует ходы:
 не сквозь стену, в пределах скорости, не на занятую клетку. BFS-поиск пути для
@@ -17,6 +17,8 @@ os.environ["DND_SAVE"] = os.path.join(TMP, "save.json")
 os.environ["DND_SECRETS"] = os.path.join(TMP, "no-key.json")
 
 from dnd import prompt as P, state as S  # noqa: E402
+from dnd import rules as R  # noqa: E402
+from dnd.parse import MOVES_MAX as S_PARSE_MOVES_MAX  # noqa: E402
 from dnd.server import GameServer, BATTLE_THINKING_BUDGET as SRV_BATTLE_THINKING, \
     PEACE_THINKING_BUDGET as SRV_PEACE_THINKING  # noqa: E402
 
@@ -31,6 +33,21 @@ def check(name, cond, extra=""):
 
 def player(**fields):
     return dict(S.new_player(), **fields)
+
+
+class FixedRng:
+    """Подменный генератор кубиков: дословные значения по порядку, как в stage10_test.
+
+    Нужен инициативе: она сравнивает два броска, и без подмены проверить «ничья за
+    игроками» было бы нечем — случайный прогон подтверждал бы это раз в двадцать раз.
+    """
+
+    def __init__(self, values):
+        self.values = list(values)
+
+    def randint(self, low, high):
+        value = self.values.pop(0) if len(self.values) > 1 else self.values[0]
+        return max(low, min(high, value))
 
 
 class W:
@@ -116,6 +133,52 @@ async def scenario():
     check("карта в состоянии имеет юнитов",
           len(srv.state.get("battle", {}).get("units", {})) > 0,
           srv.state.get("battle", {}).get("units"))
+
+    print("\n=== D2. поле достраивается ТЕМ ЖЕ ходом (build_battle_field)")
+    # На раунде активации боя fake_with_type карту не прислал, поэтому поле пустое,
+    # но ready остаётся False и одна попытка уже потрачена. Теперь отдельным запросом
+    # строим поле: fake возвращает блок КАРТА со стенами и врагом.
+    async def fake_map(state, actions, rolls, model=None, secret=(),
+                       roll_details=None, thinking_budget=0):
+        from dnd.parse import parse_scene as ps
+        w, h = state["battle"]["width"], state["battle"]["height"]
+        text = ("### ВСЕМ\nОгр надвигается.\n### КАРТА\n"
+                "СТЕНЫ: 5,5 6,5\n"
+                f"ВРАГ: Огр {w // 2},{h // 2}")
+        return ps(text, list(state["players"])), None, "модель"
+
+    srv.map_attempts = 0
+    srv.state["battle"]["ready"] = False
+    module.generate_scene = fake_map
+    try:
+        await srv.build_battle_field(srv.state["round"])
+    finally:
+        module.generate_scene = saved
+    battle_after = srv.state.get("battle", {})
+    check("поле помечено готовым после достройки", battle_after.get("ready") is True,
+          battle_after.get("ready"))
+    check("стены построены тем же ходом", len(battle_after.get("walls") or []) > 0,
+          battle_after.get("walls"))
+    check("враг встал на поле тем же ходом",
+          any(not u.get("is_player") for u in (battle_after.get("units") or {}).values()),
+          battle_after.get("units"))
+    # Достройка идемпотентна: поле готово, повторный вызов не должен слать новый запрос
+    # и не должен ничего портить.
+    called = {"n": 0}
+
+    async def fake_count(state, actions, rolls, model=None, secret=(),
+                         roll_details=None, thinking_budget=0):
+        called["n"] += 1
+        from dnd.parse import parse_scene as ps
+        return ps("### ВСЕМ\nтишина", list(state["players"])), None, "модель"
+
+    module.generate_scene = fake_count
+    try:
+        await srv.build_battle_field(srv.state["round"])
+    finally:
+        module.generate_scene = saved
+    check("готовое поле не перестраивается повторным запросом", called["n"] == 0,
+          called["n"])
 
     print("\n=== E. /battle move по проводу")
     w2 = W()
@@ -657,6 +720,206 @@ async def scenario():
           all(S.BATTLE_MIN_ENEMY_GAP <= gap <= S.BATTLE_MAX_ENEMY_GAP for gap in gaps),
           (spots, gaps))
     check("поле построено", far_report["ready"] is True, far_report)
+
+    print("\n=== S. враги двигаются по блоку ХОД (этап 19в)")
+    # Модель предлагает ходы врагов блоком ХОД, код их валидирует и применяет —
+    # тем же validate_move, что и ход игрока. Двигать можно только неигрока.
+    from dnd.parse import parse_move_block, parse_scene as _ps_move
+    # Форма блока: имя с номером сохраняется, координата не утаскивается в имя.
+    moves = parse_move_block("", ["Утопленник1: 6,13", "Гоблин 2: 5,7"])
+    check("блок ХОД разобран построчно",
+          moves == [{"name": "Утопленник1", "pos": [6, 13]},
+                    {"name": "Гоблин 2", "pos": [5, 7]}], moves)
+    scene_moves = _ps_move("### ВСЕМ\nОгр наступает.\n### ХОД\nОгр: 4,5",
+                           ["Лич"])
+    check("parse_scene отдаёт поле moves", scene_moves.get("moves") ==
+          [{"name": "Огр", "pos": [4, 5]}], scene_moves.get("moves"))
+    # Несколько врагов в ОДНОЙ строке — это несколько ходов, а не один. Жалоба живой
+    # партии: за запрос двигался один враг, остальные стояли.
+    crowd = parse_move_block("", ["Гоблин 5,5; Орк 6,11", "Скелет: 7,7"])
+    check("несколько врагов в одной строке — несколько ходов",
+          crowd == [{"name": "Гоблин", "pos": [5, 5]},
+                    {"name": "Орк", "pos": [6, 11]},
+                    {"name": "Скелет", "pos": [7, 7]}], crowd)
+    # Но список клеток одного юнита вторым врагом не становится: безымянную пару
+    # отбрасывает разбор строки врага.
+    path_line = parse_move_block("", ["Гоблин: 5,5 5,6"])
+    check("безымянная вторая пара не считается вторым врагом",
+          path_line == [{"name": "Гоблин", "pos": [5, 5]}], path_line)
+    dup = parse_move_block("", ["Огр: 5,5", "огр: 9,9"])
+    check("повтор имени отброшен, остаётся первое упоминание",
+          dup == [{"name": "Огр", "pos": [5, 5]}], dup)
+    check("предел ходов держится",
+          len(parse_move_block("", [f"Враг{i}: {i},1" for i in range(30)]))
+          == S_PARSE_MOVES_MAX, S_PARSE_MOVES_MAX)
+
+    # Готовое поле: игрок и враг на местах, врагу есть куда шагнуть в пределах скорости.
+    srv.state["battle"] = S.default_battle()
+    b = srv.state["battle"]
+    b["active"] = True
+    b["ready"] = True
+    b["width"], b["height"] = 20, 20
+    b["units"]["Аня"] = {"pos": [1, 10], "is_player": True, "speed": 6}
+    b["units"]["Огр"] = {"pos": [10, 10], "is_player": False, "speed": 6}
+    b["units"]["Гоблин"] = {"pos": [12, 10], "is_player": False, "speed": 6}
+
+    applied, rejected = srv.apply_enemy_moves([
+        {"name": "Огр", "pos": [8, 10]},          # законный: 2 клетки в пределах 6
+        {"name": "Аня", "pos": [2, 10]},          # игрок — двигать нельзя
+        {"name": "Гоблин", "pos": [1, 1]},        # слишком далеко
+        {"name": "Нежить", "pos": [3, 3]},        # нет такого юнита
+    ])
+    moved = {name: pos for name, pos in applied}
+    reasons = {name: reason for name, reason in rejected}
+    check("законный ход врага применён", moved.get("Огр") == [8, 10], applied)
+    check("позиция врага в состоянии обновилась",
+          b["units"]["Огр"]["pos"] == [8, 10], b["units"]["Огр"])
+    check("игрока модель не двигает", "Аня" in reasons and
+          b["units"]["Аня"]["pos"] == [1, 10], (reasons, b["units"]["Аня"]))
+    check("слишком далёкий ход отбит", "Гоблин" in reasons, reasons)
+    check("несуществующий юнит отбит", "Нежить" in reasons, reasons)
+    check("применён ровно один ход", len(applied) == 1, applied)
+    # Опечатка в имени врага не имеет права указать на фигуру игрока.
+    check("похожее на игрока имя не двигает игрока",
+          srv.apply_enemy_moves([{"name": "Ання", "pos": [2, 10]}])[0] == []
+          and b["units"]["Аня"]["pos"] == [1, 10], b["units"]["Аня"])
+
+    print("\n--- S2. отряд врагов ходит колонной, а не по одному за запрос")
+    # Причина жалобы: три «Прислужника» стоят колонной, и второй идёт в клетку,
+    # которую первый ещё не освободил. При одном проходе сверху вниз порядок строк
+    # решал, сдвинется он или нет. Строим ровно тот случай из живого сейва.
+    column = S.default_battle()
+    column["active"] = True
+    column["ready"] = True
+    column["width"], column["height"] = 17, 15
+    column["units"]["Lich"] = {"pos": [4, 6], "is_player": True, "speed": 6}
+    column["units"]["Прислужник"] = {"pos": [6, 4], "is_player": False, "speed": 6}
+    column["units"]["Прислужник 2"] = {"pos": [6, 5], "is_player": False, "speed": 6}
+    column["units"]["Прислужник 3"] = {"pos": [6, 9], "is_player": False, "speed": 6}
+    srv.state["battle"] = column
+    # Порядок строк НЕВЫГОДНЫЙ: второй метит в клетку первого, а тот ещё не ушёл.
+    col_applied, col_rejected = srv.apply_enemy_moves([
+        {"name": "Прислужник 2", "pos": [6, 4]},
+        {"name": "Прислужник", "pos": [5, 3]},
+        {"name": "Прислужник 3", "pos": [6, 8]},
+    ])
+    col_moved = {name: pos for name, pos in col_applied}
+    check("все три врага сдвинулись за ОДИН ответ модели",
+          len(col_applied) == 3, col_applied)
+    check("первый ушёл со своей клетки", col_moved.get("Прислужник") == [5, 3], col_moved)
+    check("второй занял освободившуюся клетку",
+          col_moved.get("Прислужник 2") == [6, 4], col_moved)
+    check("третий тоже пошёл", col_moved.get("Прислужник 3") == [6, 8], col_moved)
+    check("отказов нет", col_rejected == [], col_rejected)
+    check("состояние согласовано: никто не в одной клетке",
+          len({tuple(u["pos"]) for u in column["units"].values()})
+          == len(column["units"]), column["units"])
+
+    # Настоящая занятая клетка (чужой юнит никуда не идёт) по-прежнему отбивается,
+    # и цикл проходов на этом заканчивается, а не крутится.
+    stuck_applied, stuck_rejected = srv.apply_enemy_moves([
+        {"name": "Прислужник 3", "pos": [4, 6]},  # клетка игрока, игрок не двигается
+    ])
+    check("занятая клетка отбита, повторы не бесконечны",
+          stuck_applied == [] and len(stuck_rejected) == 1, (stuck_applied, stuck_rejected))
+    check("причина — код занятости", stuck_rejected[0][1] == S.MOVE_CELL_TAKEN,
+          stuck_rejected)
+    # Имя с потерянным пробелом сопоставляется с юнитом на карте: модель пишет
+    # «Прислужник2» там, где стоит «Прислужник 2».
+    typo_applied, _typo_rejected = srv.apply_enemy_moves([
+        {"name": "Прислужник2", "pos": [7, 4]},
+    ])
+    check("имя без пробела опознано",
+          [name for name, _ in typo_applied] == ["Прислужник 2"], typo_applied)
+
+    # На НЕготовом поле ходы не применяются: юнитов ещё нет, координаты бессмысленны.
+    srv.state["battle"] = b
+    b["ready"] = False
+    none_applied, none_rejected = srv.apply_enemy_moves([{"name": "Огр", "pos": [7, 10]}])
+    check("на недостроенном поле ходы не применяются",
+          none_applied == [] and none_rejected == [] and
+          b["units"]["Огр"]["pos"] == [8, 10],
+          (none_applied, none_rejected, b["units"]["Огр"]["pos"]))
+    b["ready"] = True
+
+    # Снимок карты помечает, кто враг, а кто игрок: без этого просьба «двигай врагов»
+    # беспредметна — модель не отличает свои фигуры от чужих.
+    snapshot = P.battle_map_block(b)
+    check("снимок карты помечает игрока", "Аня (игрок)" in snapshot, snapshot)
+    check("снимок карты помечает врага", "Огр (враг)" in snapshot, snapshot)
+    check("снимок перечисляет врагов чек-листом",
+          "Врагов на поле 2" in snapshot and "Огр, Гоблин" in snapshot, snapshot)
+    # Боевая надстройка просит блок ХОД и запрещает трогать игроков.
+    check("BATTLE_ADDON просит блок ХОД", "ХОД" in P.BATTLE_ADDON, P.BATTLE_ADDON[:40])
+    check("BATTLE_ADDON запрещает двигать игроков",
+          "игрок" in P.BATTLE_ADDON.lower(), "")
+    check("BATTLE_ADDON требует ход ВСЕМ врагам за один ответ",
+          "ВСЕМ врагам" in P.BATTLE_ADDON, "")
+
+    print("\n=== T. групповая инициатива (этап 19г)")
+    # Одна сторона — один бросок, модификатор средний по отряду. Это упрощение 5e
+    # ради одного запроса на раунд: пошаговая очередь стоила бы N обращений к модели.
+    quick = R.initiative_roll(2, rng=FixedRng([15]))
+    check("бросок разложен: кубик, модификатор, итог",
+          quick == {"roll": 15, "mod": 2, "total": 17}, quick)
+    check("дробный средний модификатор округляется вниз",
+          R.initiative_roll(1.5, rng=FixedRng([10]))["mod"] == 1)
+    fast = player(stats={"СИЛ": 10, "ЛОВ": 18, "ТЕЛ": 10, "ИНТ": 10, "МДР": 10, "ХАР": 10})
+    slow = player(stats={"СИЛ": 10, "ЛОВ": 8, "ТЕЛ": 10, "ИНТ": 10, "МДР": 10, "ХАР": 10})
+    check("средний модификатор стороны считается по бойцам",
+          S.side_average_mod({"Быстрый": fast, "Медленный": slow}) == 1.5,
+          S.side_average_mod({"Быстрый": fast, "Медленный": slow}))
+    check("на поле стоят не все: считаются только участники",
+          S.side_average_mod({"Быстрый": fast, "Медленный": slow}, ["Быстрый"]) == 4.0)
+    check("пустая сторона даёт ноль, а не падение",
+          S.side_average_mod({}, []) == 0.0)
+
+    field_i = S.default_battle()
+    field_i["active"] = True
+    # Игроки берут ничью: 10+0 против 10+0 — сторона отряда не должна проигрывать.
+    tie = S.roll_initiative(field_i, {"Аня": player()}, ["Аня"], rng=FixedRng([10, 10]))
+    check("ничья за игроками", tie["first"] == S.SIDE_PLAYERS, tie)
+    check("итог лёг в состояние",
+          field_i["initiative"] == {"first": S.SIDE_PLAYERS, "players": 10, "enemies": 10},
+          field_i["initiative"])
+    lose = S.roll_initiative(field_i, {"Аня": player()}, ["Аня"], rng=FixedRng([5, 17]))
+    check("больший итог ходит первым", lose["first"] == S.SIDE_ENEMIES, lose)
+    check("enemies_act_first читает состояние", S.enemies_act_first(field_i))
+    check("небросанная инициатива не даёт врагам первенства",
+          not S.enemies_act_first(S.default_battle()))
+    check("мусор в инициативе чистится",
+          S.clean_battle(dict(field_i, initiative={"first": "чушь"}))["initiative"] == {},
+          "")
+    check("частичная инициатива не принимается",
+          S.clean_battle(dict(field_i, initiative={"first": "players"}))["initiative"] == {})
+    check("честная инициатива переживает чистку",
+          S.clean_battle(field_i)["initiative"]["first"] == S.SIDE_ENEMIES)
+    # Промпт сообщает порядок словами, без чисел: числа уже объявлены игрокам.
+    snap_first = P.battle_map_block(dict(field_i, units={
+        "Аня": {"pos": [1, 5], "is_player": True, "speed": 6}}))
+    check("снимок карты сообщает инициативу врагов",
+          "Инициатива за врагами" in snap_first, snap_first)
+    check("чисел броска в промпте нет", "d20" not in snap_first, snap_first)
+
+    # Сервер: бой по типу сцены кидает инициативу сам, а конец боя её забывает.
+    srv.state["players"] = {"Аня": player(hp=10, max_hp=10)}
+    srv.state["battle"] = S.default_battle()
+    srv.state["scene_type"] = "покой"
+    await srv.battle_cmd(W(), "Аня", "start")
+    started = srv.state["battle"]
+    check("/battle start кидает инициативу", bool(started.get("initiative")),
+          started.get("initiative"))
+    check("сторона выбрана из двух известных",
+          started["initiative"]["first"] in (S.SIDE_PLAYERS, S.SIDE_ENEMIES),
+          started["initiative"])
+    phrase = srv.initiative_phrase({"first": S.SIDE_PLAYERS,
+                                    "players": {"roll": 14, "mod": 2, "total": 16},
+                                    "enemies": {"roll": 9, "mod": 0, "total": 9}})
+    check("фраза объявления показывает оба итога и кто первый",
+          "16" in phrase and "9" in phrase and "Отряд действует первым" in phrase, phrase)
+    await srv.battle_cmd(W(), "Аня", "end")
+    check("конец боя забывает инициативу",
+          srv.state["battle"]["initiative"] == {}, srv.state["battle"]["initiative"])
 
 
 asyncio.run(scenario())

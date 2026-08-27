@@ -1066,6 +1066,11 @@ def armor_class(player):
 # Тактическая карта (этап 18). Координаты [x, y], начало [0, 0].
 BATTLE_DEFAULT_SPEED = 6
 BATTLE_MAX_SIZE = 50
+# Отказ «клетка занята» — КОД, а не фраза: сервер по нему решает, стоит ли повторить
+# ход после того, как сдвинулся сосед. Остальные отказы (стена, далеко) окончательны,
+# и различать их по тексту незачем. Слово при этом человекочитаемое: оно уходит хосту
+# в журнал как есть.
+MOVE_CELL_TAKEN = "клетка занята"
 # Столбец, в котором встаёт отряд. Тот же, что в player_start_cells: нулевой край
 # упирал фигуру в две стены и отрезал половину радиуса хода.
 BATTLE_START_X = 1
@@ -1221,10 +1226,98 @@ def default_battle():
     ready — построена ли сетка. Пока False, промпт просит модель выдать блок КАРТА;
     как только она это сделала, инструкция построения уходит из промпта навсегда
     (до следующего боя), и остаётся только чтение снимка.
+
+    initiative — групповая инициатива стороны (см. roll_initiative). Пустой словарь
+    значит «ещё не кидали»: бой без инициативы играется как до этапа 19г, и это важно
+    для старых сейвов, где поля просто нет.
     """
     return {"active": False, "ready": False, "width": 20, "height": 20,
             "walls": [], "terrain": {},
-            "units": {}}
+            "units": {}, "initiative": {}}
+
+
+# Кто действует первым. Строки, а не флаг: в промпт и в объявление уходит слово, и третья
+# сторона (нейтралы, звери) когда-нибудь встанет рядом без правки схемы.
+SIDE_PLAYERS = "players"
+SIDE_ENEMIES = "enemies"
+
+
+def clean_initiative(value):
+    """Валидирует групповую инициативу. Мусор — пустой словарь, то есть «не кидали».
+
+    Хранятся только ИТОГИ и сторона: разложение броска (кубик и модификатор) нужно ровно
+    один раз — в объявлении и в журнале в момент броска, — а держать его в сейве значило бы
+    показывать игрокам числа, которые уже нельзя перепроверить.
+    """
+    if not isinstance(value, dict):
+        return {}
+    first = value.get("first")
+    if first not in (SIDE_PLAYERS, SIDE_ENEMIES):
+        return {}
+    totals = {}
+    for side in (SIDE_PLAYERS, SIDE_ENEMIES):
+        number = value.get(side)
+        if not isinstance(number, int) or isinstance(number, bool):
+            return {}
+        # Итог d20 с модификатором: разумные пределы, всё вне них — порча сейва.
+        totals[side] = max(-20, min(40, number))
+    return {"first": first, SIDE_PLAYERS: totals[SIDE_PLAYERS],
+            SIDE_ENEMIES: totals[SIDE_ENEMIES]}
+
+
+def side_average_mod(players, names=None):
+    """Средний модификатор Ловкости стороны игроков. Дробь не округляется здесь.
+
+    Считается по тем, кто РЕАЛЬНО в бою: имена приходят от сервера (юниты на карте),
+    а не берутся из всех карточек, иначе игрок, вошедший в лобби и не вставший на поле,
+    менял бы инициативу отряда. Мёртвых отсекает сервер тем же списком.
+
+    Пустая сторона даёт ноль, а не исключение: бой с одним хостом на карте — законный бой.
+    """
+    if not isinstance(players, dict):
+        return 0.0
+    chosen = [player for name, player in players.items()
+              if isinstance(player, dict) and (names is None or name in names)]
+    if not chosen:
+        return 0.0
+    return sum(ability_mod(player, rules.INITIATIVE_STAT) for player in chosen) / len(chosen)
+
+
+def roll_initiative(battle, players, names=None, rng=None):
+    """Кидает групповую инициативу и кладёт итог в battle["initiative"].
+
+    Возвращает разложенный отчёт для объявления и журнала:
+    {"first", "players": {"roll", "mod", "total"}, "enemies": {...}}.
+
+    Групповая, а не пошаговая — решение пользователя. Каждый участник со своим кубиком
+    потребовал бы очереди ходов, то есть отдельного обращения к модели на каждого
+    противника: N запросов и N×токенов там, где сейчас весь раунд стоит один вызов.
+    Сторона с большей суммой действует первой.
+
+    У врагов модификатор НУЛЕВОЙ, и это не забывчивость: карточек и характеристик у них
+    нет вовсе (враги живут только на карте, см. enemy_cmd), а выдумывать им Ловкость код
+    не имеет права — числа берутся из данных, а не из воздуха. Когда этап 19д даст врагам
+    характеристики, бонус придёт оттуда и менять придётся только эту строку.
+
+    НИЧЬЯ — за игроками. Проигрывать при равенстве значило бы наказывать отряд за
+    совпадение, у которого нет причины; перебрасывать — тратить кубики на то, что
+    в групповой схеме всё равно решается одним числом.
+    """
+    party_mod = side_average_mod(players, names)
+    party = rules.initiative_roll(party_mod, rng)
+    enemies = rules.initiative_roll(0, rng)
+    first = SIDE_PLAYERS if party["total"] >= enemies["total"] else SIDE_ENEMIES
+    if isinstance(battle, dict):
+        battle["initiative"] = {"first": first, SIDE_PLAYERS: party["total"],
+                                SIDE_ENEMIES: enemies["total"]}
+    return {"first": first, SIDE_PLAYERS: party, SIDE_ENEMIES: enemies}
+
+
+def enemies_act_first(battle):
+    """Инициатива за врагами? Небросанная инициатива значит «нет»: бой играется как раньше."""
+    if not isinstance(battle, dict):
+        return False
+    return (battle.get("initiative") or {}).get("first") == SIDE_ENEMIES
 
 
 def clean_battle(value):
@@ -1288,7 +1381,8 @@ def clean_battle(value):
     active = bool(value.get("active"))
     return {"active": active, "ready": bool(value.get("ready")),
             "width": width, "height": height,
-            "walls": walls, "terrain": terrain, "units": units}
+            "walls": walls, "terrain": terrain, "units": units,
+            "initiative": clean_initiative(value.get("initiative"))}
 
 
 def apply_map_block(battle, proposal, keep_players=True, allow_resize=False):
@@ -1566,6 +1660,11 @@ def validate_move(battle, unit_name, target_pos, dash=False, origin=None):
     видел бы доступную клетку и получал отказ по ней. Один источник геометрии.
 
     origin — якорь начала раунда, см. reachable_cells.
+
+    Причина «клетка занята» возвращается КОДОМ (MOVE_CELL_TAKEN), а не свободной фразой:
+    по ней сервер отличает отказ, который стоит повторить после чужого хода, от
+    окончательного. Отряд врагов ходит колонной, и второй в строю идёт ровно туда,
+    откуда первый ещё не ушёл, — см. server.apply_enemy_moves.
     """
     units = battle.get("units", {})
     unit = units.get(unit_name)
@@ -1579,7 +1678,7 @@ def validate_move(battle, unit_name, target_pos, dash=False, origin=None):
         return False, "стена"
     for other_name, other in units.items():
         if other_name != unit_name and other["pos"][0] == tx and other["pos"][1] == ty:
-            return False, "клетка занята"
+            return False, MOVE_CELL_TAKEN
     anchor = origin if origin is not None else (unit.get("pos") or [0, 0])
     if [tx, ty] == [anchor[0], anchor[1]]:
         return True, ""
@@ -1788,6 +1887,56 @@ def spell_info(name):
 def circle_unlock_level(circle):
     """С какого уровня доступен круг: II с 3-го, III с 5-го, IV с 7-го, V с 9-го."""
     return {0: 1, 1: 1, 2: 3, 3: 5, 4: 7, 5: 9}.get(int(circle or 0), 99)
+
+
+def spell_circle_cost(circle):
+    """Стоимость заклинания круга в манне. Заговоры (круг 0) бесплатны."""
+    circle = int(circle or 0)
+    return CIRCLE_COST[circle - 1] if circle >= 1 else 0
+
+
+def spellbook_view(player):
+    """Разложенный spellbook игрока для клиента (поле протокола, шаг 2).
+
+    Клиент не импортирует dnd (инвариант 2), поэтому каталог заклинаний, стоимости
+    кругов и уровни открытия знает ТОЛЬКО сервер и присылает готовый список — как
+    reach и производные статы. Возвращаем лишь то, что игрок ЗНАЕТ и чей круг открыт
+    по его уровню: заклинание чужого/закрытого круга в витрине показывать нельзя.
+
+    Каждая запись самодостаточна для отрисовки квадрата и тултипа:
+    {name, circle, cost, damage, damage_kind, description}. Доступность по манне
+    (серый/цветной) клиент считает сам из текущей манны карточки — она меняется
+    каждый ход, а каталог нет.
+    """
+    if not isinstance(player, dict):
+        return []
+    level = max(1, int(player.get("level") or 1))
+    view = []
+    seen = set()
+    for name in player.get("spells") or []:
+        if not isinstance(name, str):
+            continue
+        info = spell_info(name)
+        if info is None:
+            continue
+        key = _yo(info["name"])
+        if key in seen:
+            continue  # дубль в списке изученных не должен двоить квадрат
+        seen.add(key)
+        circle = int(info.get("circle") or 0)
+        if level < circle_unlock_level(circle):
+            continue  # круг ещё не открыт уровнем — прячем целиком
+        view.append({
+            "name": info["name"],
+            "circle": circle,
+            "cost": spell_circle_cost(circle),
+            "damage": info.get("damage"),
+            "damage_kind": info.get("damage_kind") or "",
+            "description": info.get("description") or "",
+        })
+    # Порядок стабильный: по кругу, затем по имени — клиент рисует группами кругов.
+    view.sort(key=lambda entry: (entry["circle"], entry["name"]))
+    return view
 
 
 def cast_spell(player, name, round_number=0, roller=None):
