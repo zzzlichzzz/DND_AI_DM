@@ -495,27 +495,38 @@ check("длинная сцена не влезла целиком: прокру�
       client_big.story.yview()[1] < 1.0, client_big.story.yview())
 
 
-def settled_view(window, widget, passes=3):
-    """Доля прокрутки ПОСЛЕ того, как отработали отложенные пересчёты.
+def settled_top(window, widget, passes=3):
+    """Смещение первой ВИДИМОЙ строки от начала текста, в символах.
 
-    Мерить сразу нельзя: прокрутка дёргает пересчёт обтекания, тот перевешивает тег,
-    перенос строк меняется, и `yview` в этот момент отдаёт промежуточное значение
-    (замечено даже отрицательное). Через пару простоев Tk всё устаканивается.
+    Не доля `yview()[0]`, и это принципиально. Доля — это отношение к ПОЛНОЙ высоте
+    текста, а высота здесь плавает: прокрутка дёргает пересчёт обтекания карты, тот
+    перевешивает тег `-rmargin`, перенос строк меняется, и общая высота вместе с ним.
+    Проверка «доля выросла» ловила это как ошибку прокрутки: замерено — после колеса
+    ВВЕРХ до самого начала доля выходила 0.0 при верхней границе, уехавшей с 0.164
+    до 0.098, то есть числа менялись, хотя положение было верным. Одна попытка из
+    четырёх падала.
+
+    Символьное смещение от начала — настоящий инвариант: оно не зависит ни от высоты,
+    ни от переносов. Ноль означает «мы в самом верху».
+
+    Простои Tk всё равно нужны: пересчёт обтекания отложенный, и без них замер попадает
+    в середину перерисовки.
     """
     for _ in range(passes):
         window.update_idletasks()
         window.update()
-    return widget.yview()[0]
+    counted = widget.count("1.0", widget.index("@0,0"), "chars")
+    return counted[0] if counted else 0
 
 
-before_wheel = settled_view(big, client_big.story)
+before_wheel = settled_top(big, client_big.story)
 client_big.story.event_generate("<MouseWheel>", delta=-240, x=40, y=40)
-after_wheel = settled_view(big, client_big.story)
+after_wheel = settled_top(big, client_big.story)
 check("колесо прокручивает сцену вниз", after_wheel > before_wheel,
       (before_wheel, after_wheel))
 client_big.story.event_generate("<MouseWheel>", delta=240, x=40, y=40)
-check("и обратно вверх", settled_view(big, client_big.story) < after_wheel,
-      (after_wheel, client_big.story.yview()[0]))
+check("и обратно вверх", settled_top(big, client_big.story) < after_wheel,
+      (after_wheel, settled_top(big, client_big.story)))
 # Карта не должна съехать от смены виджета: отсчёт place теперь bordermode="outside",
 # иначе внутренние отступы текста (padx/pady=14) утащили бы её на 17px вниз.
 check("карта осталась у самой кромки текста",

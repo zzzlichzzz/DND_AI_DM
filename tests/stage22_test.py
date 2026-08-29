@@ -183,32 +183,102 @@ check("и не вытесняет старое молча: первый пред
       names_of(over["players"]["Аня"])[0] == "вещь 0",
       names_of(over["players"]["Аня"])[:2])
 
-print("\n=== C. приватность: каталог и содержимое сумок в промпт не уходят")
+print("\n=== C. видимость: рассказчик знает названия вещей без механики, и только их")
+# Признак выведен ПО ВИДУ, а не списком имён (решение пользователя: «вынести часть
+# предметов которые будут важны для некоторых событий и показывать исключительно их
+# название»). Видно ровно то, за что код ничего не считает: tool без зарядов. Проверяется
+# именно ПРАВИЛО по всему каталогу, а не перечень — иначе новая запись каталога однажды
+# уехала бы модели молча.
+for name, info in S.ITEM_CATALOG.items():
+    expected = S.item_kind(info) == S.ITEM_TOOL and S.item_uses_default(info) is None
+    check(f"«{name}»: видимость совпадает с отсутствием механики",
+          S.item_visible(name) is expected,
+          (S.item_kind(info), S.item_uses_default(info), S.item_visible(name)))
+check("верёвка и отмычки видны: за них код не считает НИЧЕГО",
+      S.item_visible("верёвка") and S.item_visible("воровские инструменты"))
+check("зелье, факел и склянки скрыты: у каждого свой расход или эффект",
+      not any(S.item_visible(name) for name in
+              ("зелье лечения", "факел", "алхимический огонь", "святая вода",
+               "противоядие", "фляга масла")))
+# Расходуемый инструмент (фляга масла) — самый тонкий случай: вид tool, но заряд есть,
+# и проза «разлил масло» разошлась бы с сумкой, где заряд остался.
+check("расходуемый инструмент скрыт, хотя он тоже tool",
+      S.item_kind(S.item_info("фляга масла")) == S.ITEM_TOOL
+      and not S.item_visible("фляга масла"))
+check("вещь вне каталога видна: хост выдаёт её ради сюжета",
+      S.item_visible("родовой меч") and S.item_visible("ржавый ключ"))
+check("пустое название не видно и не роняет",
+      not S.item_visible("") and not S.item_visible(None) and not S.item_visible("   "))
+check("падеж и Ё узнаются: видимость — свойство вещи, а не написания",
+      S.item_visible("верёвкой") and S.item_visible("веревка"))
+
+bag = items("зелье лечения", "святая вода", "верёвка", "воровские инструменты", "факел")
+check("из смешанной сумки видна только безмеханическая часть",
+      S.visible_items(bag) == ["верёвка", "воровские инструменты"], S.visible_items(bag))
+check("строкой то же самое, без зарядов и описаний",
+      S.visible_line(bag) == "верёвка, воровские инструменты", S.visible_line(bag))
+check("visible_line принимает и карточку игрока",
+      S.visible_line({"inventory": bag}) == "верёвка, воровские инструменты")
+check("сумка из одних расходников не даёт НИЧЕГО",
+      S.visible_items(items("зелье лечения", "факел")) == [])
+check("мусор вместо сумки не роняет",
+      S.visible_items(None) == [] and S.visible_line("строка") == "")
+# Предел нужен, потому что карточки лежат в НЕСЖИМАЕМОМ низу промпта: без него полная
+# сумка четверых игроков росла бы в бюджете без потолка.
+many = items(*[f"вещь {i}" for i in range(S.INVENTORY_LIMIT)])
+check("видимых не больше предела",
+      len(S.visible_items(many)) == S.VISIBLE_ITEMS_MAX, len(S.visible_items(many)))
+check("обрезаются последние: старые вещи вероятнее уже в сцене",
+      S.visible_items(many)[0] == "вещь 0", S.visible_items(many)[:2])
+
+print("\n=== C2. приватность: каталог и поведение предметов в промпт не уходят")
 loaded = {"Аня": dict(S.new_player(), description="гном-плут",
                       inventory=items("зелье лечения", "святая вода", "верёвка"))}
 card = P.players_block(loaded)
-check("в карточке нет ни одного названия предмета",
-      not any(name in card for name in ("зелье", "святая вода", "верёвка")), card)
+check("скрытые предметы в карточку не попали",
+      "зелье" not in card and "святая вода" not in card, card)
+check("видимый — попал, под своей меткой", "на виду: верёвка" in card, card)
+check("метка НЕ называется «при себе»: список неполный, и слово должно отличаться",
+      "при себе" not in card, card)
+check("ни зарядов, ни описаний рядом с ним",
+      "×" not in card and "крюк" not in card, card)
 check("а сама карточка на месте", "гном-плут" in card, card)
-# Каталог модель не видит ЦЕЛИКОМ — ни названий, ни описаний, ни цен. Иначе она стала бы
-# предлагать вещи, которых у персонажа нет, и «отказ по инвентарю» вернулся бы в игру.
+# Каталог модель не видит: ни описаний, ни цен, ни списка названий в инструкциях. Иначе
+# она стала бы предлагать вещи, которых у персонажа нет, и «отказ по инвентарю» вернулся
+# бы в игру. Названия видимых вещей приходят ТОЛЬКО из карточки конкретного игрока.
 whole = P.ROLE + P.FORMAT + P.FORMAT_NO_GOODS
 for name, info in S.ITEM_CATALOG.items():
-    check(f"«{name}» не упомянут в инструкциях рассказчика", name not in whole)
-    check(f"описание «{name}» не уехало в инструкции",
-          info["description"] not in whole)
+    check(f"описание «{name}» не уехало в инструкции", info["description"] not in whole)
+check("цен в инструкциях нет",
+      not any(f"{info['price']} зол" in whole for info in S.ITEM_CATALOG.values()))
+# «верёвка» в ROLE стоит НАМЕРЕННО — как пример правила «есть верёвка, спуск возможен».
+# Это инструкция, а не данные, и проверяется здесь, чтобы разница была зафиксирована.
+check("верёвка в ROLE — это пример правила, а не список вещей игрока",
+      "есть верёвка" in P.ROLE and "на виду" in P.ROLE)
 state_with_bags = dict(S.default_state(), players={
     name: dict(S.new_player(), inventory=items(*S.ITEM_CATALOG))
     for name in ("Аня", "Борис")})
 text, _overflow = P.build(state_with_bags, {"Аня": "иду вперёд"}, {"Аня": 12})
 for name, info in S.ITEM_CATALOG.items():
-    check(f"«{name}» не попал и в собранный промпт", name not in text)
-    check(f"описание «{name}» тоже не попало", info["description"] not in text)
-check("две полные сумки не стоят ни одного токена: их в промпте нет",
-      P.estimate_tokens(P.players_block(state_with_bags["players"]))
-      == P.estimate_tokens(P.players_block(
-          {name: dict(S.new_player()) for name in ("Аня", "Борис")})),
-      P.estimate_tokens(P.players_block(state_with_bags["players"])))
+    check(f"описание «{name}» в собранный промпт не попало", info["description"] not in text)
+    if not S.item_visible(name):
+        check(f"скрытый «{name}» в промпт не попал", name not in text)
+cards_full = P.estimate_tokens(P.players_block(state_with_bags["players"]))
+cards_visible_only = P.estimate_tokens(P.players_block({
+    name: dict(S.new_player(), inventory=items("верёвка", "воровские инструменты"))
+    for name in ("Аня", "Борис")}))
+cards_empty = P.estimate_tokens(P.players_block(
+    {name: dict(S.new_player()) for name in ("Аня", "Борис")}))
+# Цена карточки зависит от числа ВИДИМЫХ вещей, а не от размера сумки: полный каталог
+# из восьми записей стоит ровно столько же, сколько две видимые вещи из него.
+check("цена карточки не зависит от размера сумки, только от видимой части",
+      cards_full == cards_visible_only,
+      (cards_full, cards_visible_only, cards_empty))
+check("а скрытая часть не стоит ничего",
+      P.estimate_tokens(P.players_block({
+          name: dict(S.new_player(), inventory=items("зелье лечения", "факел",
+                                                     "святая вода", "противоядие"))
+          for name in ("Аня", "Борис")})) == cards_empty)
 check("prompt своего рендера сумки не держит вовсе",
       not hasattr(P, "inventory_line") and not hasattr(P, "gear_line"))
 

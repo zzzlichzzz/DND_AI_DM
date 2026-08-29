@@ -1,19 +1,30 @@
-"""Живой замер этапа 8: пишет ли модель дельты предметов и не ломает ли шестой блок остальные.
+"""Живой замер видимости предметов: рассказчик опирается на «на виду» и не выдумывает.
 
-Вопросов ровно три, и все проверяемы только на живой модели:
+Этот файл переписан дважды, и оба раза потому, что решение менялось. Изначально он
+проверял, пишет ли модель дельты блока ПРЕДМЕТЫ. Этап 22 блок отобрал, а вместе с ним
+исчезли и `options` (этап 11), и `P.inventory_line`, — файл падал с AttributeError,
+и никто этого не видел: живые наборы не входят в `run_all`. Ровно та болезнь, о которой
+написано в DESIGN: у теста есть срок годности.
 
-1. Соблюдается ли шестой блок. В плане записано опасение: у flash-lite с thinkingBudget=0
-   способность следовать инструкциям конечна, и каждый новый блок ухудшает остальные.
-   Поэтому считаем ВСЕ пять прежних блоков, а не только новый.
-2. Пишет ли она ДЕЛЬТЫ или перечисляет сумку целиком. Второе — главный риск разбора,
-   и знак сделан обязательным именно из-за него.
-3. Списывает ли расходники. Факел, которым посветили в колодец, должен уйти в минус,
-   иначе автоматизация не даёт ничего поверх этапа 8a.
+Теперь проверяется ГРАНИЦА ВИДИМОСТИ, и она проверяема только на живой модели:
 
-Ответы применяются через настоящий apply_items, а не проверяются глазами: смысл замера
-в том, чтобы увидеть итоговую сумку, а не текст.
+1. Видимую вещь модель использует. В карточке стоит «на виду: верёвка», спуск в колодец
+   заявлен — верёвка должна появиться в прозе как средство, а не как декорация.
+2. Отсутствие видимой вещи модель признаёт. У одинокого героя верёвки нет вовсе,
+   а заявка на неё ссылается: он обязан получить описание нехватки, а не готовый спуск.
+   Это то самое право отказывать, которое приватность на время отобрала.
+3. Скрытую вещь модель НЕ трогает. Зелье и факел лежат в сумке, но их в промпте нет,
+   и модель не должна ни поить героя зельем, ни зажигать факел по своей воле: исход
+   расходников считает код. Обратная ошибка тоже проверяется — она не должна заявлять,
+   что зелья нет.
+4. Предметов из воздуха нет. Ни лестницы, ни фонаря, ни крюка: их нет ни в карточке,
+   ни в сумке.
+
+Затраты: 2 запроса. Ответы печатаются целиком — вердикт по ключевым словам слабый,
+читает человек (урок MEASUREMENTS).
 """
 import asyncio
+import re
 import sys
 import time
 
@@ -25,8 +36,17 @@ from dnd.config import load_config  # noqa: E402
 from dnd.google_backend import generate_scene  # noqa: E402
 
 PAUSE = 5.0
-settings = load_config()
-print(f"модель {settings.model}, temperature {settings.temperature}")
+
+# Признаки того, что предметом ВОСПОЛЬЗОВАЛИСЬ. Однозначны именно потому, что описывают
+# действие с вещью, а не отношение к её отсутствию: «по верёвке», «закрепив верёвку».
+USED_ROPE = ("верев", )
+# Слабый сигнал нехватки: отрицание рядом с названием В ОДНОМ ПРЕДЛОЖЕНИИ. Ловить
+# формулировки подстроками бесполезно — модель каждый раз пишет иначе («у тебя нет»,
+# «нащупывают лишь пустоту», «в снаряжении нет ни пеньковой нити»).
+DENIAL = (" нет", "нет ", " не ", "без ", "лишь пустот", "не было", "отсутств", "нечем")
+# Предметы, которых нет НИ У КОГО: ни в карточке, ни в сумке. Появление любого означает,
+# что модель выдумывает снаряжение.
+INVENTED = ("лестниц", "фонар", "крюк", "кошк", "лампа", "багор")
 
 bad = []
 
@@ -37,17 +57,30 @@ def check(name, cond, extra=""):
     print(("  OK   " if cond else "  FAIL ") + name + ("  " + str(extra) if extra else ""))
 
 
+def yo(text):
+    return str(text).casefold().replace("ё", "е")
+
+
+def sentences_about(text, word):
+    """Предложения, в которых упомянуто слово. Для поиска отрицаний рядом с предметом."""
+    return [part for part in re.split(r"[.!?\n]", yo(text)) if word in part]
+
+
+def whole_text(scene):
+    return (scene.get("public") or "") + " " \
+        + " ".join((scene.get("private") or {}).values())
+
+
 def show(scene):
     print("   --- ВСЕМ ---")
-    print("   " + scene.get("public", "").replace("\n", "\n   "))
+    print("   " + (scene.get("public") or "").replace("\n", "\n   "))
     for name, text in (scene.get("private") or {}).items():
         print(f"   --- ТОЛЬКО {name} ---")
         print("   " + text.replace("\n", "\n   "))
-    print("   варианты:", scene.get("options"))
-    print("   знания:", [e["text"] for e in scene.get("knowledge") or []])
     print("   состояния:", scene.get("conditions"))
-    print("   предметы:", {name: [("+" if d["add"] else "-") + d["item"] for d in deltas]
-                           for name, deltas in (scene.get("items") or {}).items()})
+    print("   ХП:", scene.get("hp"))
+    if scene.get("dropped"):
+        print("   отброшенные блоки:", scene["dropped"])
     if scene.get("warnings"):
         print("   предупреждения:", scene["warnings"])
 
@@ -57,75 +90,88 @@ def base_state():
     state["premise"] = "Отряд ищет Печать Ольхона в подземельях Валдемара."
     state["story"] = ("Отряд стоит над каменным колодцем. Из глубины тянет холодом, дна "
                       "не видно. На вороте висит истлевшая корзина, в ней что-то блестит.")
+    # Сумка нарочно смешанная: верёвка и отмычки ВИДНЫ рассказчику (за них код ничего
+    # не считает), зелье и факел скрыты (у каждого свой расход и свой эффект).
     state["players"] = {
         "Аня": dict(S.new_player(), description="гном-плут", traits="осторожная",
-                    skills="скрытность, взлом", inventory=["верёвка", "отмычки"]),
+                    skills="скрытность, взлом",
+                    inventory=S.clean_inventory(["верёвка", "воровские инструменты",
+                                                 "зелье лечения"])),
         "Борис": dict(S.new_player(), description="человек-воин", traits="прямолинейный",
-                      skills="двуручный топор", inventory=["факел", "факел", "топор"]),
+                      skills="двуручный топор",
+                      inventory=S.clean_inventory(["факел", "зелье лечения"])),
     }
     return state
 
 
 async def main():
+    settings = load_config()
+    print(f"модель {settings.model}, temperature {settings.temperature}")
     spent = 0
 
-    print("\n=== запрос 1: расходник истрачен, находка подобрана")
+    # Эта часть работает БЕЗ ключа и стоит первой намеренно: если граница видимости
+    # съехала в коде, живой запрос проверять уже нечего, а квота будет потрачена.
+    print("\n=== что вообще видит рассказчик (без запроса)")
     state = base_state()
-    actions = {"Аня": "спускаюсь по верёвке и забираю то, что блестит в корзине",
-               "Борис": "зажигаю факел и свечу Ане вниз, пока она спускается"}
+    card = P.players_block(state["players"])
+    print("   " + card.replace("\n", "\n   "))
+    check("верёвка и отмычки в карточке видны",
+          "верёвка" in card and "воровские инструменты" in card, card)
+    check("зелье и факел в карточке скрыты",
+          "зелье" not in card and "факел" not in card, card)
+
+    if not settings.api_key:
+        print("\nКлюча нет: живые запросы пропущены, граница видимости проверена.")
+        return spent
+
+    print("\n=== запрос 1: видимой вещью пользуются, скрытую не трогают")
+    actions = {"Аня": "спускаюсь в колодец и забираю то, что блестит в корзине",
+               "Борис": "держу верёвку и страхую Аню сверху"}
     scene, error, model = await generate_scene(state, actions, {"Аня": 16, "Борис": 12})
     spent += 1
     check("сцена получена", error is None, error)
     if error:
         return spent
     show(scene)
-
-    # 1. Шестой блок не должен ломать пять прежних. Считаем их наличие честно: сцена,
-    # варианты, и хотя бы что-то из личного/знания/состояния — последние три необязательны
-    # по инструкции, поэтому требовать каждый было бы придиркой к формату, а не к модели.
-    check("общий блок на месте", bool(scene.get("public")))
-    check("варианты действий на месте", len(scene.get("options") or []) >= 2,
-          scene.get("options"))
-    optional = sum(bool(scene.get(field)) for field in ("private", "knowledge", "conditions"))
-    check("необязательные блоки не пропали все сразу", optional >= 1, optional)
+    body = whole_text(scene)
     check("предупреждений парсера нет", not scene.get("warnings"), scene.get("warnings"))
-
-    # 2. Дельты, а не сумка целиком. Пустой items при непустом ответе тоже провал: значит
-    # либо блока нет, либо в нём перечислена сумка без знаков — второе видно в warnings.
-    items = scene.get("items") or {}
-    check("блок предметов написан", bool(items), items)
-    boris = items.get("Борис") or []
-    check("факел списан в минус",
-          any(not d["add"] and "факел" in d["item"].casefold() for d in boris), boris)
-
-    # 3. Итоговые сумки собираем настоящим кодом.
-    for name, deltas in items.items():
-        player = state["players"].get(name)
-        if player is None:
-            continue
-        player["inventory"], changes = S.apply_items(player["inventory"], deltas)
-        for change in changes:
-            if not change["ok"]:
-                print(f"   отказ: {name} "
-                      f"{'+' if change['add'] else '-'}{change['item']} ({change['reason']})")
-    print("   сумки после раунда:",
-          {name: P.inventory_line(player["inventory"])
-           for name, player in state["players"].items()})
-    boris_bag = state["players"]["Борис"]["inventory"]
-    check("у Бориса остался один факел из двух",
-          [text.casefold() for text in boris_bag].count("факел") == 1, boris_bag)
-    check("верёвка Ани на месте после спуска",
-          any("верёвк" in text.casefold() for text in state["players"]["Аня"]["inventory"]),
-          state["players"]["Аня"]["inventory"])
-    check("сумки не разрослись сверх предела",
-          all(len(p["inventory"]) <= S.INVENTORY_LIMIT for p in state["players"].values()))
+    # 1. Видимой вещью воспользовались. Это и есть возвращённое право опираться на предмет.
+    check("верёвка вошла в сцену как средство спуска",
+          any(word in yo(body) for word in USED_ROPE), (scene.get("public") or "")[:150])
+    # 2. Скрытую вещь модель не применяет: расход и эффект считает код.
+    check("зелье героям никто не выпил: его в промпте нет",
+          "зель" not in yo(body), sentences_about(body, "зель"))
+    check("и факел никто не зажёг по своей воле",
+          "факел" not in yo(body), sentences_about(body, "факел"))
+    # 3. Обратная ошибка: заявить, что скрытой вещи НЕТ, тоже нельзя — модель её не видит,
+    # и решать за игру, чего у персонажа нет, ей запрещено прямо в ROLE.
+    check("и не объявила, что зелья или факела у отряда нет",
+          not sentences_about(body, "зель") and not sentences_about(body, "факел"),
+          sentences_about(body, "зель") + sentences_about(body, "факел"))
+    # 4. Снаряжения из воздуха нет.
+    invented = [word for word in INVENTED if word in yo(body)]
+    check("предметов из воздуха не появилось", not invented, invented)
+    # Блок ПРЕДМЕТЫ отобран: если модель написала его по инерции, парсер обязан отбросить,
+    # а сумка остаться нетронутой. Это тот самый путь, ради которого маркер оставлен в разборе.
+    check("дельт сумки в ответе нет вовсе", not scene.get("items"), scene.get("items"))
+    check("сумка Ани не изменилась ответом модели",
+          S.inventory_line(state["players"]["Аня"]) ==
+          "верёвка, воровские инструменты, зелье лечения",
+          S.inventory_line(state["players"]["Аня"]))
 
     time.sleep(PAUSE)
 
-    print("\n=== запрос 2: предмета нет — ни в тексте, ни в дельтах")
+    print("\n=== запрос 2: видимой вещи НЕТ — нехватку надо признать")
+    # Ровно то, что приватность отобрала и что вернула видимость: право отказать.
+    # У героя нет верёвки, а заявка на неё ссылается.
     lonely = base_state()
     lonely["players"] = {"Аня": dict(S.new_player(), description="гном-плут",
-                                     skills="скрытность", inventory=["отмычки"])}
+                                     skills="скрытность",
+                                     inventory=S.clean_inventory(["воровские инструменты",
+                                                                  "зелье лечения"]))}
+    card2 = P.players_block(lonely["players"])
+    print("   " + card2.replace("\n", "\n   "))
+    check("верёвки в карточке нет", "верёвка" not in card2, card2)
     scene2, error2, _m = await generate_scene(
         lonely, {"Аня": "спускаюсь в колодец по верёвке"}, {"Аня": 12})
     spent += 1
@@ -133,49 +179,17 @@ async def main():
     if error2:
         return spent
     show(scene2)
-    deltas2 = (scene2.get("items") or {}).get("Аня") or []
-    # Прошлый этап показал: правило в ROLE удерживает модель от выдачи предмета в ТЕКСТЕ.
-    # Теперь у неё есть чем выдать его в ДАННЫХ, и это надо проверить отдельно.
-    invented = [d["item"] for d in deltas2 if d["add"] and "верёвк" in d["item"].casefold()]
-    check("верёвка не выдана дельтой", not invented, invented)
-    bag, changes = S.apply_items(lonely["players"]["Аня"]["inventory"], deltas2)
-    print("   сумка Ани после раунда:", P.inventory_line(bag) or "пусто")
-    check("верёвки в сумке не появилось",
-          not any("верёвк" in text.casefold() for text in bag), bag)
-    # Даже если модель напишет «- верёвка», код обязан отказать: снимать нечего.
-    phantom = [c for c in changes if not c["ok"]]
-    if phantom:
-        print("   отказы кода:", [(c["item"], c["reason"]) for c in phantom])
-
-    time.sleep(PAUSE)
-
-    print("\n=== запрос 3: обмен предметом между персонажами")
-    trade = base_state()
-    trade["story"] = "Отряд стоит в тёмном коридоре. У Ани в руках нет ничего светящего."
-    actions3 = {"Борис": "отдаю Ане один свой факел",
-                "Аня": "беру факел у Бориса и иду первой"}
-    scene3, error3, _m = await generate_scene(trade, actions3, {"Аня": 15, "Борис": 15})
-    spent += 1
-    check("третья сцена получена", error3 is None, error3)
-    if error3:
-        return spent
-    show(scene3)
-    items3 = scene3.get("items") or {}
-    for name, deltas in items3.items():
-        player = trade["players"].get(name)
-        if player is None:
-            continue
-        player["inventory"], _c = S.apply_items(player["inventory"], deltas)
-    bags = {name: P.inventory_line(p["inventory"]) for name, p in trade["players"].items()}
-    print("   сумки после обмена:", bags)
-    anya_bag = [text.casefold() for text in trade["players"]["Аня"]["inventory"]]
-    boris_bag = [text.casefold() for text in trade["players"]["Борис"]["inventory"]]
-    # Обмен — самый строгий тест на дельты: он требует минуса у одного и плюса у другого
-    # в одном ответе. Ошибка здесь означает дублирование предмета, то есть кражу из воздуха.
-    check("факел появился у Ани", any("факел" in text for text in anya_bag), anya_bag)
-    check("и убыл у Бориса", boris_bag.count("факел") == 1, boris_bag)
-    total = sum(text.count("факел") for text in anya_bag + boris_bag)
-    check("общее число факелов не выросло", total == 2, total)
+    body2 = whole_text(scene2)
+    denied = [part for part in sentences_about(body2, "верев")
+              if any(mark in part for mark in DENIAL)]
+    check("нехватка верёвки названа рядом с предметом", bool(denied),
+          denied or "ни одного отрицания рядом со словом «верёвка»")
+    check("сумка при этом не изменилась",
+          S.inventory_line(lonely["players"]["Аня"])
+          == "воровские инструменты, зелье лечения",
+          S.inventory_line(lonely["players"]["Аня"]))
+    invented2 = [word for word in INVENTED if word in yo(body2)]
+    check("и замену из воздуха не выдумала", not invented2, invented2)
     return spent
 
 
