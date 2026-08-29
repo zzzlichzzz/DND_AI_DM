@@ -2,6 +2,7 @@ import heapq
 import json
 import os
 import random
+import re
 
 try:
     from . import config
@@ -12,7 +13,7 @@ except ImportError:
 
 REQUIRED = {"round": 1, "story": "Приключение начинается.", "players": {}, "history": [],
             "events": [], "premise": "", "private": {}, "knowledge": [],
-            "mechanics": [], "difficulty": rules.DEFAULT_DIFFICULTY,
+            "mechanics": [], "battle_log": [], "difficulty": rules.DEFAULT_DIFFICULTY,
             "scene_type": "покой", "place": "", "thinking_budget": 0,
             "battle": {"active": False, "width": 20, "height": 20,
                        "walls": [], "terrain": {}, "units": {}}}
@@ -81,7 +82,7 @@ HISTORY_LIMIT = 200
 def default_state():
     return {"round": 1, "story": "Приключение начинается.", "players": {}, "history": [],
             "events": [], "premise": "", "private": {}, "knowledge": [],
-            "mechanics": [], "difficulty": rules.DEFAULT_DIFFICULTY,
+            "mechanics": [], "battle_log": [], "difficulty": rules.DEFAULT_DIFFICULTY,
             "scene_type": "покой", "place": "", "thinking_budget": 0,
             "battle": {"active": False, "width": 20, "height": 20,
                        "walls": [], "terrain": {}, "units": {}}}
@@ -224,7 +225,28 @@ EVENT_TITLE_CHARS = 60
 # броски, которые игроки уже увидели: сцена после перезапуска иначе разошлась бы с чатом.
 # Предел нужен потому, что при недоступной модели раунд не сгорает и факты копятся.
 MECHANICS_LIMIT = 12
-MECHANICS_CHARS = 200
+# Предел на строку. Поднят с 200 по живому прогону этапа 21: площадной эффект пишет ОДНУ
+# строку на всю площадь, и в неё входит список накрытых по именам. Пять утопленников с
+# именами вида «Крупный утопленник» давали 198 символов — то есть следующий такой бой
+# терял бы хвост списка, а вместе с ним и смысл факта. Цена запаса мала: строк не больше
+# MECHANICS_LIMIT, и почти все они короткие (спасбросок, удар), поэтому потолок работает
+# как страховка от выброса, а не как обычный размер.
+MECHANICS_CHARS = 280
+# Лог боя: что РЕАЛЬНО произошло на карте, раунд за раундом, готовыми строками.
+#
+# От mechanics отличается сроком жизни, и это главное. mechanics — факты ОДНОГО раунда:
+# они уходят в промпт и тут же стираются, иначе рассказчику каждый раунд пересказывались
+# бы одни и те же спасброски. Лог живёт всю схватку и служит ПАМЯТЬЮ о ней: по нему видно,
+# что игрок делал в прошлых раундах (умный противник обязан это помнить, а снимок карты
+# показывает только «сейчас»), и по нему же описываются события боя — не по догадкам
+# о том, что могло случиться между двумя снимками.
+#
+# Шесть раундов покрывают обычную стычку целиком и стоят ~750 токенов при верхней оценке.
+# Предел строк на раунд страховочный: при недоступной модели раунд не сгорает, и факты
+# копятся, а лог не имеет права раздуть промпт.
+BATTLE_LOG_ROUNDS = 6
+BATTLE_LOG_LINES = 14
+BATTLE_LOG_CHARS = 160
 # Предел на итог одного события. Модель просят уложиться в EVENT_ASK_CHARS, а обрезаем по
 # этому, с запасом: обрезка рубит фразу посередине, и запас нужен, чтобы это было редкостью.
 EVENT_CHARS = 500
@@ -1089,16 +1111,217 @@ BATTLE_MAX_ENEMY_GAP = 10
 # незачем: размер выводится из отряда и скорости, а сцену модель выражает стенами.
 BATTLE_GRID_MIN = 15
 BATTLE_GRID_MAX = 25
-# Доля сетки, которую разрешено занять стенами. Замер живой модели: на прозу
-# «затопленный склеп» она выдала 120 стен, залив прямоугольник 12×10 — то есть
-# половину карты, где отряд оказался в тупике. Это не препятствия, а заливка
-# области, и такой набор целиком отбрасывается: пустое поле играбельно, запертое нет.
+# Размер поля для ВСЕХ боёв (решение пользователя после живой игры): 15×15. Раньше
+# сетка выводилась из отряда и скорости и гуляла от 15 до 25 — на глаз это давало
+# бои разной «крупности» без выигрыша, а мелкая клетка на широком поле хуже читалась.
+# Оценка пользователя: 15×15 «выглядит достаточно большим, чтобы видеть что происходит,
+# и не таким уж маленьким». Сцену модель по-прежнему выражает СТЕНАМИ — узкий коридор
+# это стены по бокам на поле любого размера, поэтому фиксация размера ничего не отнимает.
+BATTLE_FIXED_SIZE = 15
+# Доля сетки, которую разрешено занять стенами.
+#
+# Было 0.18 — и это оказалось главной причиной, по которой все бои шли на пустом поле
+# с двумя-тремя стенками. Замер форм на сетке 15×15 (внутренняя площадь 169 клеток):
+# зал с колоннами 3%, коридор ширины три 15%, две камеры с проходом 18% — впритык,
+# решётка колонн через клетку 21%, плотный лабиринт 43%, извилистая пещера с неровными
+# краями 54%. Всё, что интереснее коридора, отбрасывалось целиком. Модель не «ленилась»:
+# открытое пространство было единственным, что проходило валидацию.
+#
+# Теперь 0.6 (решение пользователя: «потолок стен не важен, главное чтобы локация
+# выглядела интересной, а не просто пустой — пещеры, лабиринты, комнаты с противниками»).
+# Пещера проходит, лабиринт проходит, а полностью залитое поле — нет.
+#
+# Смысл потолка изменился. Раньше он был ЕДИНСТВЕННОЙ защитой от непроходимой карты,
+# и потому был строгим. Теперь геометрию правит алгоритм: carve_paths прорубает дороги
+# между отрезанными областями, clear_breathing_room освобождает клетки вокруг
+# замурованных фигурок. Доля осталась только против вырождения — набора, в котором
+# свободных клеток меньше, чем нужно для боя.
 #
 # Доля считается от ВНУТРЕННЕЙ площади и без стен на внешнем ободе — см. apply_map_block.
-MAP_WALL_SHARE_MAX = 0.18
+MAP_WALL_SHARE_MAX = 0.6
+# Сколько свободных соседних клеток обязано быть у каждой фигурки.
+#
+# Двойка — это НЕ «побольше воздуха», а ровно случай коридора: войти и выйти. Фигурка
+# в проходе шириной в клетку имеет двух соседей и признаётся законной, поэтому узкие горла
+# (то, что мы сами же просим строить) остаются нетронутыми. Правится только настоящая
+# поломка: замурованный юнит с одним выходом или вовсе без выхода.
+#
+# Порог 3 пробовался и отвергнут: при нём код расширял коридор шириной в клетку, то есть
+# ломал именно ту геометрию, ради которой поднимался потолок стен.
+MAP_UNIT_FREE_CELLS = 2
 # Сколько раундов подряд просить у модели карту, если она присылает пустой блок.
 # Без предела промпт просил бы построение вечно, съедая ~190 токенов каждый раунд.
 MAP_BUILD_ATTEMPTS = 3
+
+
+def _regions(battle, walls=None):
+    """Связные области проходимых клеток. Список множеств, самая большая первой.
+
+    Диагональ считается проходом, как и в units_connected: один аппарат геометрии
+    на обе задачи, иначе «связно» для проверки и «связно» для прокладки дорог
+    разошлись бы, и carve_paths рубил бы проходы там, где они уже есть.
+    """
+    width, height = battle.get("width", 20), battle.get("height", 20)
+    blocked = walls if walls is not None else {(w[0], w[1]) for w in battle.get("walls") or []}
+    seen = set()
+    found = []
+    for y in range(height):
+        for x in range(width):
+            if (x, y) in blocked or (x, y) in seen:
+                continue
+            area = {(x, y)}
+            stack = [(x, y)]
+            seen.add((x, y))
+            while stack:
+                cx, cy = stack.pop()
+                for dx in (-1, 0, 1):
+                    for dy in (-1, 0, 1):
+                        if dx == 0 and dy == 0:
+                            continue
+                        cell = (cx + dx, cy + dy)
+                        if cell in seen or cell in blocked:
+                            continue
+                        if not (0 <= cell[0] < width and 0 <= cell[1] < height):
+                            continue
+                        seen.add(cell)
+                        area.add(cell)
+                        stack.append(cell)
+            found.append(area)
+    found.sort(key=len, reverse=True)
+    return found
+
+
+def carve_paths(battle):
+    """Прорубает проходы между отрезанными частями карты. Возвращает снятые клетки.
+
+    Решение пользователя: запертый отряд — не повод сносить всю геометрию, «это можно
+    решить алгоритмом который будет прокладывать дороги между закрытыми частями карт».
+    Раньше при недостижимости стены удалялись ЦЕЛИКОМ, и одна неудачная перегородка
+    превращала пещеру в пустое поле — то есть наказывала за интересную карту.
+
+    Как это работает: области проходимых клеток считаются флуд-филом, и каждая, где
+    кто-то стоит, соединяется с САМОЙ БОЛЬШОЙ областью. Проход рубится по прямой между
+    ближайшей парой клеток двух областей — коротчайшая дорога портит меньше всего стен.
+    Соединяются только области С ЮНИТАМИ: пустая ниша за стеной никому не мешает и
+    остаётся частью декорации.
+
+    Снятые клетки возвращаются списком, чтобы хост видел в отчёте, что код правил карту.
+    """
+    if not isinstance(battle, dict):
+        return []
+    walls = {(w[0], w[1]) for w in battle.get("walls") or []}
+    if not walls:
+        return []
+    spots = [(u["pos"][0], u["pos"][1]) for u in (battle.get("units") or {}).values()
+             if isinstance(u.get("pos"), (list, tuple)) and len(u["pos"]) >= 2]
+    if len(spots) < 2:
+        return []
+    removed = []
+    # Предел проходов страховочный: каждый проход соединяет одну область, а их не больше,
+    # чем юнитов. Цикл конечен по построению — после соединения областей становится меньше.
+    for _attempt in range(len(spots) + 1):
+        areas = _regions(battle, walls)
+        if not areas:
+            break
+        main = areas[0]
+        # Область с юнитом, оторванная от главной. Юнит В СТЕНЕ (после перестройки поля)
+        # своей области не имеет вовсе — его пропускаем: он и так стоит где стоит.
+        stranded = None
+        for area in areas[1:]:
+            if any(spot in area for spot in spots):
+                stranded = area
+                break
+        if stranded is None:
+            # Либо всё соединено, либо оставшиеся юниты стоят внутри стен.
+            if all(spot in main or spot in walls for spot in spots):
+                break
+            # Юнит в стене — единственный оставшийся случай, чинить нечего.
+            break
+        # Ближайшая пара клеток двух областей: коротчайший проход портит меньше стен.
+        best = None
+        for cell in stranded:
+            for target in main:
+                distance = max(abs(cell[0] - target[0]), abs(cell[1] - target[1]))
+                if best is None or distance < best[0]:
+                    best = (distance, cell, target)
+        if best is None:
+            break
+        _distance, start, finish = best
+        for cell in line_cells(list(start), list(finish)):
+            key = (cell[0], cell[1])
+            if key in walls:
+                walls.discard(key)
+                removed.append([cell[0], cell[1]])
+        battle["walls"] = [[x, y] for x, y in walls]
+    # Порядок стен восстанавливаем детерминированным: множество перемешивает, а снимок
+    # карты обязан выглядеть одинаково при одинаковом входе — иначе кэш префикса промпта
+    # ломался бы на ровном месте и тесты плавали бы.
+    battle["walls"] = sorted([x, y] for x, y in walls)
+    return removed
+
+
+def free_neighbours(battle, pos, walls=None):
+    """Сколько проходимых клеток вокруг этой. Занятые юнитами считаются свободными.
+
+    Юниты не учитываются намеренно: фигурки двигаются, стены нет. Вопрос здесь про
+    геометрию, а не про сиюминутную расстановку.
+    """
+    if not (isinstance(pos, (list, tuple)) and len(pos) >= 2):
+        return 0
+    width, height = battle.get("width", 20), battle.get("height", 20)
+    blocked = walls if walls is not None else {(w[0], w[1]) for w in battle.get("walls") or []}
+    count = 0
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            if dx == 0 and dy == 0:
+                continue
+            cell = (pos[0] + dx, pos[1] + dy)
+            if 0 <= cell[0] < width and 0 <= cell[1] < height and cell not in blocked:
+                count += 1
+    return count
+
+
+def clear_breathing_room(battle):
+    """Освобождает клетки вокруг ЗАМУРОВАННЫХ фигурок. Возвращает снятые стены.
+
+    Связность и играбельность — разные вещи: юнит в тупике на одну клетку формально
+    достижим, но ходить ему некуда, и раунд сводится к «стою и бью того, кто подошёл».
+
+    Порог намеренно низкий (MAP_UNIT_FREE_CELLS = 2, то есть войти и выйти): узкие горла
+    и коридоры шириной в клетку — законная геометрия, которую мы сами просим строить,
+    и расширять её код не имеет права. Правится только настоящая поломка.
+    """
+    if not isinstance(battle, dict):
+        return []
+    walls = {(w[0], w[1]) for w in battle.get("walls") or []}
+    if not walls:
+        return []
+    width, height = battle.get("width", 20), battle.get("height", 20)
+    centre = ((width - 1) / 2, (height - 1) / 2)
+    removed = []
+    for unit in (battle.get("units") or {}).values():
+        pos = unit.get("pos")
+        if not (isinstance(pos, (list, tuple)) and len(pos) >= 2):
+            continue
+        need = MAP_UNIT_FREE_CELLS - free_neighbours(battle, pos, walls)
+        if need <= 0:
+            continue
+        around = []
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                if dx == 0 and dy == 0:
+                    continue
+                cell = (pos[0] + dx, pos[1] + dy)
+                if cell in walls:
+                    around.append(cell)
+        # Ближе к центру — раньше: открываем дорогу внутрь карты, а не в угол.
+        around.sort(key=lambda cell: (cell[0] - centre[0]) ** 2 + (cell[1] - centre[1]) ** 2)
+        for cell in around[:need]:
+            walls.discard(cell)
+            removed.append([cell[0], cell[1]])
+    if removed:
+        battle["walls"] = sorted([x, y] for x, y in walls)
+    return removed
 
 
 def units_connected(battle, units=None):
@@ -1153,7 +1376,7 @@ def player_start_cells(battle, count):
 
 
 def suggest_grid(players, speed=BATTLE_DEFAULT_SPEED):
-    """Размер сетки боя: считает СЕРВЕР, а не модель.
+    """Размер сетки боя: считает СЕРВЕР, а не модель. Сейчас — фиксированные 15×15.
 
     Замер форматов карты (MEASUREMENTS): на просьбу «разумный размер 15-25, выбери под
     сцену» модель ответила 20×20 во всех шести случаях — узкий склеп получил то же поле,
@@ -1161,22 +1384,19 @@ def suggest_grid(players, speed=BATTLE_DEFAULT_SPEED):
     «Тактическая карта 20×20» и просьба выбрать размер, и модель повторяет то, что видит.
     Просить решение, которое заведомо не принимается, — шум в инструкции.
 
-    Размер выводится из того, что серверу известно точно: отряд встаёт столбцом слева,
-    враги должны оказаться не дальше BATTLE_MAX_ENEMY_GAP, и после сближения нужно место
-    для манёвра — примерно один ход скорости в запас. Высота растёт от размера отряда,
-    чтобы столбец игроков не занимал всю левую стену.
+    Поэтому размер выбирает код. РАНЬШЕ он выводился из состояния (столбец отряда +
+    предельная дистанция до врага + ход на манёвр, высота от размера отряда), и сетка
+    гуляла в пределах 15..25. Теперь размер ОДИН на все бои — BATTLE_FIXED_SIZE (решение
+    пользователя по итогам живой игры): поле 15×15 читается целиком, клетка не мельчает,
+    и бои перестают отличаться «крупностью» без причины.
+
+    Аргументы (отряд, скорость) сохранены НАМЕРЕННО: вызывающий код в server.py их уже
+    передаёт, а вернуть переменный размер — вопрос одной строки, если 15×15 окажется мало.
 
     Сцену модель по-прежнему выражает СТЕНАМИ, и это не потеря: узкий коридор — это стены
     по бокам на поле любого размера.
     """
-    count = max(1, int(players) if isinstance(players, int) else len(players or ()))
-    step = speed if isinstance(speed, int) and speed > 0 else BATTLE_DEFAULT_SPEED
-    # Ширина: столбец отряда + предельная дистанция до врага + ход на манёвр за ним.
-    width = BATTLE_START_X + BATTLE_MAX_ENEMY_GAP + step
-    # Высота: отряду нужен столбец, врагам — фронт, плюс поля сверху и снизу.
-    height = max(count, 3) + step + 4
-    clamp = lambda value: max(BATTLE_GRID_MIN, min(BATTLE_GRID_MAX, value))  # noqa: E731
-    return clamp(width), clamp(height)
+    return BATTLE_FIXED_SIZE, BATTLE_FIXED_SIZE
 
 
 def _free_cell_away(battle, wanted, blocked, min_gap, players, max_gap=None):
@@ -1373,10 +1593,15 @@ def clean_battle(value):
                 continue
             speed = unit.get("speed")
             speed = speed if isinstance(speed, int) and speed > 0 else BATTLE_DEFAULT_SPEED
+            # Боевые поля (hp/КД/атака/урон) есть только у врагов и только с шага 3.
+            # Чистка идёт через clean_unit_combat, потому что потолки КД и атаки должны
+            # держаться и на загрузке сейва, а не только при постройке поля: иначе
+            # «гоблин с КД 25» приезжал бы правкой save.json.
             units[name.strip()[:32]] = {
                 "pos": [pos[0], pos[1]],
                 "speed": speed,
                 "is_player": bool(unit.get("is_player")),
+                **({} if unit.get("is_player") else clean_unit_combat(unit)),
             }
     active = bool(value.get("active"))
     return {"active": active, "ready": bool(value.get("ready")),
@@ -1385,7 +1610,7 @@ def clean_battle(value):
             "initiative": clean_initiative(value.get("initiative"))}
 
 
-def apply_map_block(battle, proposal, keep_players=True, allow_resize=False):
+def apply_map_block(battle, proposal, keep_players=True, allow_resize=False, level=1):
     """Строит сетку по предложению модели. Возвращает отчёт о том, что принято.
 
     Инвариант «модель предлагает, код решает», распространённый на пространство:
@@ -1401,6 +1626,9 @@ def apply_map_block(battle, proposal, keep_players=True, allow_resize=False):
     сервер (`suggest_grid`) при активации боя, потому что замер показал, что модель на
     просьбу «выбери размер» повторяет то число, которое видит в снимке карты, — 20×20 во
     всех шести ответах. Флаг оставлен для хоста и тестов, которым нужна конкретная сетка.
+
+    level — уровень отряда: им масштабируется таблица тиров для врагов, которых нет
+    в бестиарии (см. enemy_stats). Книжные существа уровнем не масштабируются.
     """
     report = {"width": 0, "height": 0, "walls": 0, "terrain": 0, "enemies": 0,
               "rejected": 0, "moved": 0}
@@ -1539,18 +1767,32 @@ def apply_map_block(battle, proposal, keep_players=True, allow_resize=False):
         if spot != (x, y):
             report["moved"] += 1
         taken.add(spot)
+        # Боевые числа врага: бестиарий по имени, иначе таблица тиров по слову модели.
+        # Считаются ЗДЕСЬ, при постановке на поле, а не при первом ударе: hp врага видно
+        # на карте с начала боя, и «сколько в нём осталось» не должно зависеть от того,
+        # успел ли кто-то по нему попасть.
+        traits = enemy.get("traits") if isinstance(enemy.get("traits"), str) else ""
+        stats = enemy_stats(name, traits, traits, level)
         units[name] = {"pos": [spot[0], spot[1]], "speed": BATTLE_DEFAULT_SPEED,
-                       "is_player": False}
+                       "is_player": False,
+                       **{key: value for key, value in stats.items() if key != "source"}}
+        report.setdefault("stats", {})[name] = stats["source"]
         report["enemies"] += 1
     battle["units"] = units
-    # Стены не должны запирать отряд отдельно от противников: если после расстановки
-    # кто-то недосягаем, стены снимаются целиком. Проверка стоит ПОСЛЕ расстановки,
-    # потому что до неё неизвестно, где встанут враги.
-    if walls and not units_connected(battle):
-        report["walls_dropped"] = report.get("walls_dropped", 0) + len(walls)
-        report["rejected"] += len(walls)
-        report["walls"] = 0
-        battle["walls"] = []
+    # Стены не должны запирать отряд отдельно от противников. РАНЬШЕ в этом случае стены
+    # снимались ЦЕЛИКОМ, и одна неудачная перегородка превращала пещеру в пустое поле —
+    # то есть код наказывал за интересную карту. Теперь проходы прорубаются: пещера
+    # остаётся пещерой, а дойти до врага можно. Решение пользователя.
+    #
+    # Порядок важен: сперва дороги между областями, потом воздух вокруг фигурок. Обратный
+    # порядок освободил бы клетки, которые дорога всё равно пробьёт.
+    carved = carve_paths(battle)
+    if carved:
+        report["carved"] = carved
+    freed = clear_breathing_room(battle)
+    if freed:
+        report["freed"] = freed
+    report["walls"] = len(battle.get("walls") or [])
     # Поле считается построенным только если на нём есть с кем драться. Пустой блок
     # КАРТА (модель прислала маркер без врагов) оставляет ready=False, и следующий
     # раунд попросит построение снова — иначе игроки стояли бы на пустой сетке
@@ -1570,15 +1812,172 @@ def is_wall(battle, pos):
     return any(w[0] == pos[0] and w[1] == pos[1] for w in battle.get("walls", []))
 
 
-def reachable_cells(battle, unit_name, dash=False, origin=None):
+def cell_distance(first, second):
+    """Расстояние в клетках по варианту «шахматного короля» (chebyshev).
+
+    Диагональ считается за один шаг, как и ортогональный ход, — иначе дальность атаки
+    расходилась бы с тем, что игрок видит на сетке: клетка «через угол» выглядит соседней,
+    и объяснять, почему до неё «две клетки», было бы нечем.
+
+    Это НЕ то же, что цена движения (там диагональ попеременно 1 и 2, вариант DMG):
+    движение — про потраченные силы, дальность — про геометрию. Смешивать их значило бы
+    сделать досягаемость меча зависящей от того, сколько диагоналей боец уже прошёл.
+    """
+    if not (isinstance(first, (list, tuple)) and len(first) >= 2):
+        return 999
+    if not (isinstance(second, (list, tuple)) and len(second) >= 2):
+        return 999
+    return max(abs(int(first[0]) - int(second[0])), abs(int(first[1]) - int(second[1])))
+
+
+def line_cells(start, end):
+    """Клетки на прямой между двумя точками, ВКЛЮЧАЯ обе. Алгоритм Брезенхэма.
+
+    Нужна прямой видимости: «стена рубит атаку насмерть» (решение пользователя), а значит
+    надо знать, что лежит на пути луча. Целочисленный Брезенхэм, а не вещественная
+    трассировка, потому что сетка целочисленная, и игрок должен видеть ровно те клетки,
+    по которым считает код.
+    """
+    if not (isinstance(start, (list, tuple)) and len(start) >= 2):
+        return []
+    if not (isinstance(end, (list, tuple)) and len(end) >= 2):
+        return []
+    x0, y0 = int(start[0]), int(start[1])
+    x1, y1 = int(end[0]), int(end[1])
+    dx, dy = abs(x1 - x0), abs(y1 - y0)
+    step_x = 1 if x1 >= x0 else -1
+    step_y = 1 if y1 >= y0 else -1
+    error = dx - dy
+    cells = []
+    # Предохранитель по числу шагов: на битых координатах цикл не должен стать вечным.
+    for _ in range(dx + dy + 2):
+        cells.append([x0, y0])
+        if (x0, y0) == (x1, y1):
+            break
+        doubled = error * 2
+        if doubled > -dy:
+            error -= dy
+            x0 += step_x
+        if doubled < dx:
+            error += dx
+            y0 += step_y
+    return cells
+
+
+def has_line_of_sight(battle, start, end):
+    """Видно ли из одной клетки другую: стена на прямой — нет.
+
+    Стена рубит атаку насмерть (решение пользователя): через камень не стреляют и не
+    рубят. Клетки самих участников не проверяются — иначе фигурка, оказавшаяся в стене
+    после перестройки поля, не могла бы ни ударить, ни быть ударенной.
+
+    Другие ЮНИТЫ обзор НЕ перекрывают. В 5e они дают только укрытие (+2 КД), а не запрет,
+    и делать союзника непроницаемым значило бы наказывать отряд за строй.
+
+    Этой же функцией потом обрежется площадь Огненного шара.
+    """
+    if not isinstance(battle, dict):
+        return True
+    walls = {(w[0], w[1]) for w in battle.get("walls") or []}
+    if not walls:
+        return True
+    path = line_cells(start, end)
+    return not any((cell[0], cell[1]) in walls for cell in path[1:-1] or [])
+
+
+# Слова дальнего оружия в сумке и снаряжении игрока. Таблицы оружия пока нет (это
+# отдельная задача), поэтому дальний бой открывается НАЛИЧИЕМ подходящего предмета —
+# по тому же принципу, по которому rules.ABILITY_HINTS угадывает характеристику по
+# словам заявки. Список короткий нарочно: ложное «у тебя есть лук» хуже отсутствующего.
+RANGED_WEAPON_WORDS = ("лук", "арбалет", "праща", "дротик", "мушкет", "духовая трубка",
+                       "метательн", "сюрикен", "болас")
+
+
+def player_ranged(player):
+    """Есть ли у игрока дальнее оружие. Смотрит сумку и снаряжение.
+
+    Нужно, потому что дальность атаки задаётся оружием, а таблицы оружия ещё нет.
+    Когда она появится, менять придётся только эту функцию: место вызова спрашивает
+    «может ли он стрелять», а не «что у него в руках».
+    """
+    if not isinstance(player, dict):
+        return False
+    names = [str(item) for item in (player.get("inventory") or [])
+             if isinstance(item, str)]
+    names += [str(item.get("name") or "") for item in (player.get("gear") or [])
+              if isinstance(item, dict)]
+    haystack = _yo(" ".join(names)).lower()
+    return any(_yo(word) in haystack for word in RANGED_WEAPON_WORDS)
+
+
+def attack_reach(entity, ranged=None):
+    """Досягаемость атаки в клетках: ближний бой 1, дальний RANGED_REACH.
+
+    ranged=None — «спроси сущность»: у врага признак прописан в юните (роль из блока
+    КАРТА), у игрока он выводится из сумки (player_ranged). Одно место, где написано,
+    кто чем достаёт; таблица оружия заменит вторую половину, не тронув вызовы.
+    """
+    if ranged is None:
+        if is_enemy_unit(entity):
+            ranged = bool(entity.get("ranged"))
+        else:
+            ranged = player_ranged(entity)
+    return rules.RANGED_REACH if ranged else rules.MELEE_REACH
+
+
+def can_reach_cell(battle, from_pos, target_pos, reach, allow_self=False):
+    """Достаю ли я отсюда до ЭТОЙ КЛЕТКИ. Возвращает (можно, причина).
+
+    Обобщение can_attack на клетку (этап 21): удар, выстрел, точечное заклинание и
+    наведение площади спрашивают ровно одно и то же — «дотянусь ли я до точки, и не
+    мешает ли камень». Разница между ними только в числе досягаемости и в том,
+    разрешено ли целить в себя, поэтому оба стали параметрами, а не отдельными
+    реализациями геометрии.
+
+    allow_self=True нужен площади: Огненный шар в клетку под собой — законная (и очень
+    плохая) идея, а удар себя мечом — опечатка.
+
+    Причина — КОД словом («далеко», «стена», «сам себя», «нет позиции»), а не готовая
+    фраза: её печатает сервер, а тесты сверяют по ней.
+    """
+    if not (isinstance(from_pos, (list, tuple)) and isinstance(target_pos, (list, tuple))):
+        return False, "нет позиции"
+    if not allow_self and list(from_pos[:2]) == list(target_pos[:2]):
+        return False, "сам себя"
+    if cell_distance(from_pos, target_pos) > max(0, int(reach or 0)):
+        return False, "далеко"
+    if not has_line_of_sight(battle, from_pos, target_pos):
+        return False, "стена"
+    return True, ""
+
+
+def can_attack(battle, attacker_pos, target_pos, entity=None, ranged=None):
+    """Можно ли отсюда ударить туда. Возвращает (можно, причина).
+
+    Тонкая обёртка над can_reach_cell: она отвечает за геометрию, а здесь остаётся
+    единственное, что специфично для атаки, — досягаемость по оружию (attack_reach).
+    Попадание считает resolve_attack, и разделение намеренное: бросок не должен зависеть
+    от геометрии, иначе его нельзя проверить без карты.
+    """
+    return can_reach_cell(battle, attacker_pos, target_pos,
+                          attack_reach(entity, ranged))
+
+
+def reachable_cells(battle, unit_name, dash=False, origin=None, budget=None):
     """Клетки, достижимые юнитом за один ход, с ценой пути до каждой.
 
     Возвращает {(x, y): цена}. Клетка отсчёта в результат НЕ входит.
 
     origin — откуда считать бюджет. По умолчанию текущая позиция юнита, но сервер
-    передаёт сюда ЯКОРЬ начала раунда: игрок переставляет маркер сколько угодно раз,
-    и если бы бюджет отсчитывался от последней примерки, повторные клики уносили бы
-    его через всю карту шагами по шесть клеток.
+    передаёт сюда ЯКОРЬ начала отрезка движения: игрок переставляет маркер сколько
+    угодно раз, и если бы бюджет отсчитывался от последней примерки, повторные клики
+    уносили бы его через всю карту шагами по шесть клеток.
+
+    budget — сколько клеток ОСТАЛОСЬ (этап 21, решение пользователя): «если игрок из 6
+    дальности потратил 3, а после активировал что-то, то его дальность из той точки где
+    он активировал будет уже на 3 меньше». Действие не обнуляет движение и не
+    восстанавливает его: остаток переносится через действие вместе с новым якорём.
+    None значит «полная скорость» — так ходят враги и так считается начало раунда.
 
     Правила стоимости (вариант DMG «1-2-1-2», решение пользователя вместо
     упрощения PHB): ортогональный шаг стоит 1, диагональный — попеременно 1 и 2
@@ -1603,7 +2002,12 @@ def reachable_cells(battle, unit_name, dash=False, origin=None):
     pos = origin if origin is not None else (unit.get("pos") or [0, 0])
     speed = unit.get("speed")
     speed = speed if isinstance(speed, int) and speed > 0 else BATTLE_DEFAULT_SPEED
-    budget = speed * (2 if dash else 1)
+    if isinstance(budget, int) and not isinstance(budget, bool):
+        # Остаток движения приходит уже посчитанным. Отрицательный (порча состояния)
+        # означает «идти некуда», а не «иди назад».
+        budget = max(0, budget)
+    else:
+        budget = speed * (2 if dash else 1)
     width = battle.get("width", 20)
     height = battle.get("height", 20)
     walls = set((w[0], w[1]) for w in battle.get("walls") or [])
@@ -1652,14 +2056,14 @@ def reachable_cells(battle, unit_name, dash=False, origin=None):
     return {cell: cost for cell, cost in reached.items() if cell not in occupied}
 
 
-def validate_move(battle, unit_name, target_pos, dash=False, origin=None):
+def validate_move(battle, unit_name, target_pos, dash=False, origin=None, budget=None):
     """Проверяет ход юнита на карте. Возвращает (ok, причина).
 
     Дальность считается тем же аппаратом, что рисует подсветку у клиента
     (reachable_cells): если бы валидация и подсветка считали по-разному, игрок
     видел бы доступную клетку и получал отказ по ней. Один источник геометрии.
 
-    origin — якорь начала раунда, см. reachable_cells.
+    origin — якорь начала отрезка движения, budget — остаток клеток; см. reachable_cells.
 
     Причина «клетка занята» возвращается КОДОМ (MOVE_CELL_TAKEN), а не свободной фразой:
     по ней сервер отличает отказ, который стоит повторить после чужого хода, от
@@ -1682,11 +2086,35 @@ def validate_move(battle, unit_name, target_pos, dash=False, origin=None):
     anchor = origin if origin is not None else (unit.get("pos") or [0, 0])
     if [tx, ty] == [anchor[0], anchor[1]]:
         return True, ""
-    reach = reachable_cells(battle, unit_name, dash=dash, origin=anchor)
+    reach = reachable_cells(battle, unit_name, dash=dash, origin=anchor, budget=budget)
     if (tx, ty) not in reach:
-        budget = (unit.get("speed") or BATTLE_DEFAULT_SPEED) * (2 if dash else 1)
-        return False, f"слишком далеко или путь перекрыт (бюджет {budget})"
+        if isinstance(budget, int) and not isinstance(budget, bool):
+            # Остаток называется числом: «слишком далеко» после потраченного движения
+            # выглядит как ошибка игры, если не сказать, сколько шагов осталось.
+            return False, (f"слишком далеко или путь перекрыт "
+                           f"(осталось шагов: {max(0, budget)})")
+        limit = (unit.get("speed") or BATTLE_DEFAULT_SPEED) * (2 if dash else 1)
+        return False, f"слишком далеко или путь перекрыт (бюджет {limit})"
     return True, ""
+
+
+def move_cost(battle, unit_name, target_pos, origin=None, budget=None):
+    """Во сколько клеток обошёлся ход в эту точку. Недостижимая — None.
+
+    Нужна учёту остатка движения (этап 21): сервер должен ЗНАТЬ цену уже сделанного
+    шага, чтобы вычесть её из бюджета. Считается тем же reachable_cells, что и
+    подсветка с валидацией, — цена шага обязана быть одна во всех трёх местах.
+    """
+    if not (isinstance(target_pos, (list, tuple)) and len(target_pos) >= 2):
+        return None
+    anchor = origin
+    if anchor is None:
+        unit = (battle.get("units") or {}).get(unit_name)
+        anchor = (unit or {}).get("pos") or [0, 0]
+    if [target_pos[0], target_pos[1]] == [anchor[0], anchor[1]]:
+        return 0
+    reach = reachable_cells(battle, unit_name, origin=anchor, budget=budget)
+    return reach.get((target_pos[0], target_pos[1]))
 
 
 def apply_move(battle, unit_name, target_pos):
@@ -1833,46 +2261,128 @@ def clean_mana(value):
     return value
 
 
+# Куда наводится заклинание. Слова, а не флаги: их читает и сервер (что просить у
+# игрока), и клиент (протокол), и запись каталога — а новый вид наведения не должен
+# требовать правки сигнатур.
+TARGET_NONE = "нет"      # ни цели, ни клетки: «Свет» горит сам по себе
+TARGET_SELF = "себя"     # только на себя, цель спрашивать не надо («Щит»)
+TARGET_UNIT = "существо" # конкретный юнит на карте («Мистический снаряд»)
+TARGET_CELL = "клетка"   # точка поля, возможно пустая («Огненный шар»)
+# Радиус Огненного шара в клетках. КНИЖНЫЕ 4 (20 футов при клетке 5 футов) — решение
+# пользователя: «брать книжные, пока минимально отходим от ДнД». Круг радиуса 4 — это
+# 49 клеток на поле 15×15, то есть пятая часть карты: заклинание третьего круга обязано
+# ощущаться как событие, и цена ошибки в наведении соответствующая — свои горят тоже.
+FIREBALL_RADIUS = 4
+
+
 # Каталог заклинаний v1 (два класса — волшебник и воин; у воина заклинаний нет).
 # effect: что делает КОД при касте. "fact" — только факт для рассказчика,
 # "shield" — эффект «щит» на 1 раунд (+2 КД через armor_class).
 # damage: формула урона для броска сервером. None — заклинание без урона.
 # Модель НЕ видит этот каталог: она получает готовый факт применения с уже
 # посчитанным уроном, потому что бросок кубика — работа кода, а не рассказчика.
+#
+# Прицеливание (этап 21). Четыре поля, и все четыре — про ПОЛЕ, а не про эффект:
+#
+# target — кого просить у игрока: TARGET_SELF (на себя), TARGET_UNIT (существо),
+#   TARGET_CELL (клетка поля), TARGET_NONE (ни того, ни другого). Разница между
+#   «Мистическим снарядом» и «Огненным шаром» именно здесь: снаряд летит в врага,
+#   шар взрывается в точке, и точка может быть пустой.
+# range — дальность в клетках. Отсутствие поля значит SPELL_REACH (одно число на
+#   каталог, решение пользователя); «Прикосновение» напишет range=1.
+# radius — радиус площади. ОТСУТСТВИЕ поля и есть признак точечного заклинания:
+#   больше нигде в коде разницы «точечное/площадное» нет, и добавить дыхание дракона
+#   значит дописать radius, а не новую ветку.
+# friendly_fire — задевает ли своих (решение пользователя: «да, задевает»). Живёт
+#   в записи, потому что это свойство заклинания: у лечащей площади его не будет.
+# save — код характеристики спасброска или отсутствие поля («спасброска нет»).
+#   При успехе урон делится (rules.SAVE_HALVES) — вариант Б, решение пользователя.
 SPELLBOOK = {
     "Свет": {"circle": 0, "type": "action", "effect": "fact", "damage": None,
+             "target": TARGET_NONE,
              "description": "палочка вспыхивает мягким светом, освещая проход"},
     "Мистический снаряд": {"circle": 1, "type": "action", "effect": "fact",
                            "damage": "3d4", "damage_kind": "силовой",
+                           "target": TARGET_UNIT,
                            "description": "три дротика чистой силы несутся к цели, "
                                           "не зная промаха"},
     "Щит": {"circle": 1, "type": "reaction", "effect": "shield", "damage": None,
+            "target": TARGET_SELF,
             "description": "мерцающий барьер встаёт между вами и опасностью"},
     "Огненный шар": {"circle": 3, "type": "action", "effect": "fact",
                      "damage": "8d6", "damage_kind": "огненный",
+                     "target": TARGET_CELL, "radius": FIREBALL_RADIUS,
+                     "friendly_fire": True, "save": "ЛОВ",
                      "description": "сгусток пламени срывается с пальцев и взрывается "
                                     "вспышкой, опаляя всё вокруг"},
 }
 
 
 def roll_damage(formula, roller=None):
-    """Бросает урон по формуле NdM. Возвращает (сумма, список кубиков).
+    """Бросает урон по формуле NdM или NdM+K. Возвращает (сумма, список кубиков).
 
     Кубик кидает СЕРВЕР, а не модель: иначе урон был бы литературным приёмом,
     а не механикой, и «критический удар» случался бы там, где интереснее сюжету.
+
+    Плоская прибавка (+K) нужна бестиарию: у существ 5e урон записан именно так
+    («1d6+2» у гоблина), и выбрасывать её значило бы тихо ослаблять всех книжных
+    монстров. В список кубиков она НЕ попадает — там только то, что выпало, потому
+    что крит удваивает кубики и не должен удваивать прибавку.
     """
     if not isinstance(formula, str) or "d" not in formula:
         return 0, []
-    head, _, tail = formula.partition("d")
+    body = formula.strip()
+    flat = 0
+    match = re.search(r"([+-]\s*\d+)\s*$", body)
+    if match:
+        try:
+            flat = int(match.group(1).replace(" ", ""))
+        except ValueError:
+            flat = 0
+        body = body[:match.start()]
+    head, _, tail = body.partition("d")
     try:
         count, sides = int(head), int(tail)
     except ValueError:
         return 0, []
     count = max(1, min(count, 40))
     sides = max(2, min(sides, 100))
+    flat = max(-20, min(20, flat))
     roll = roller or (lambda n: random.randint(1, n))
     dice = [roll(sides) for _ in range(count)]
-    return sum(dice), dice
+    return sum(dice) + flat, dice
+
+
+def match_spell(player, text):
+    """Разбирает «Заклинание [цель]» по книге игрока. Возвращает (info, остаток).
+
+    (None, "") — ничего похожего в изученных нет.
+
+    Разбор нужен именно здесь, а не в сервере: имена заклинаний многословны
+    («Мистический снаряд»), и отделить имя от цели можно ТОЛЬКО зная каталог. Ищется
+    самое ДЛИННОЕ совпадение по началу строки — иначе «Огненный шар» распался бы на
+    «Огненный» и цель «шар», если однажды в книге появится односложный «Огненный».
+
+    Ищется по книге ИГРОКА, а не по всему каталогу: /cast Огненный шар от волшебника
+    первого уровня — это «ты такого не знаешь», а не «неверная цель».
+    """
+    raw = " ".join(str(text or "").split())
+    if not isinstance(player, dict) or not raw:
+        return None, ""
+    folded = _yo(raw).lower()
+    best = None
+    for name in player.get("spells") or []:
+        info = spell_info(name) if isinstance(name, str) else None
+        if info is None:
+            continue
+        key = _yo(info["name"]).lower()
+        if folded == key or folded.startswith(key + " "):
+            if best is None or len(key) > len(_yo(best["name"]).lower()):
+                best = info
+    if best is None:
+        return None, ""
+    rest = raw[len(best["name"]):].strip() if len(raw) > len(best["name"]) else ""
+    return best, rest
 
 
 def spell_info(name):
@@ -1882,6 +2392,139 @@ def spell_info(name):
         if _yo(book_name) == target:
             return {**info, "name": book_name}
     return None
+
+
+def spell_target(info):
+    """Куда наводится заклинание: TARGET_* по записи каталога.
+
+    Отдельная функция, а не чтение поля на местах: у старой записи (или у той, что
+    допишут не подумав) поля может не быть, и «неизвестно куда» должно падать в
+    безопасное TARGET_NONE — заклинание без цели применится на себя и никого не ранит,
+    тогда как выдуманная цель ударила бы по случайному юниту.
+    """
+    if not isinstance(info, dict):
+        return TARGET_NONE
+    value = str(info.get("target") or "").strip()
+    return value if value in (TARGET_NONE, TARGET_SELF, TARGET_UNIT, TARGET_CELL) \
+        else TARGET_NONE
+
+
+def spell_range(info):
+    """Дальность заклинания в клетках. Своё поле сильнее общего числа.
+
+    Общее число (rules.SPELL_REACH) — решение пользователя: одна дальность на каталог,
+    исключение пишется полем. Так «Прикосновение» получит range=1, не заводя таблицы
+    дальностей на четыре записи.
+    """
+    if isinstance(info, dict):
+        value = info.get("range")
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return value
+    return rules.SPELL_REACH
+
+
+def spell_radius(info):
+    """Радиус площади в клетках. Ноль — заклинание точечное.
+
+    Ноль, а не None: он складывается и сравнивается без проверок на местах, а
+    «площадь радиусом ноль» — это ровно одна клетка, то есть точечное попадание.
+    Отсутствие поля radius в записи и есть признак точечного заклинания.
+    """
+    if isinstance(info, dict):
+        value = info.get("radius")
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return min(value, BATTLE_FIXED_SIZE)
+    return 0
+
+
+def spell_friendly_fire(info):
+    """Задевает ли заклинание своих. По умолчанию НЕТ.
+
+    Решение пользователя — «да, задевает» — записано в самом заклинании (Огненный шар),
+    а не сделано поведением по умолчанию: у лечащей или защитной площади дружественный
+    огонь был бы прямо противоположен смыслу, и тихо получить его она не должна.
+    """
+    return bool(isinstance(info, dict) and info.get("friendly_fire"))
+
+
+def spell_save_stat(info):
+    """Код характеристики спасброска от заклинания или "" — спасброска нет."""
+    if isinstance(info, dict):
+        code = str(info.get("save") or "").strip()
+        if code in rules.STAT_CODES:
+            return code
+    return ""
+
+
+def area_cells(battle, center, radius):
+    """Клетки площади: КРУГ радиуса вокруг центра, обрезанный стенами и картой.
+
+    Возвращает список [x, y] в порядке обхода (по строкам), центр ВКЛЮЧЁН.
+
+    Круг по евклидову расстоянию, а НЕ квадрат по cell_distance, и это важное отличие
+    от дальности. Дальность считается «шахматным королём» (диагональ = один шаг), потому
+    что она про досягаемость на сетке; площадь взрыва — про физику, и клетка «через две
+    диагонали» дальше от вспышки, чем клетка «через две по прямой». Квадрат при радиусе 4
+    накрыл бы 81 клетку из 225, то есть треть карты, причём углами, до которых пламя
+    объективно не доходит; круг даёт 49 — ровно тот книжный Огненный шар, который
+    страшно бросать себе под ноги, но который не сжигает всю пещеру.
+
+    Стена площадь РЕЖЕТ (has_line_of_sight от центра): пламя не заворачивает за камень.
+    Проверка идёт от ЦЕНТРА взрыва, а не от заклинателя, потому что взрывается снаряд
+    в точке, а не рука в тылу; линия «заклинатель → центр» проверяется отдельно, там,
+    где решается право применить.
+
+    Сама клетка-стена в площадь не входит: гореть камню нечем, а рисовать красным
+    непроходимое значило бы обещать игроку, что там кто-то может стоять.
+    """
+    if not isinstance(battle, dict):
+        return []
+    if not (isinstance(center, (list, tuple)) and len(center) >= 2):
+        return []
+    radius = max(0, int(radius or 0))
+    cx, cy = int(center[0]), int(center[1])
+    width = int(battle.get("width") or BATTLE_FIXED_SIZE)
+    height = int(battle.get("height") or BATTLE_FIXED_SIZE)
+    walls = {(w[0], w[1]) for w in battle.get("walls") or []}
+    limit = radius * radius
+    cells = []
+    for y in range(cy - radius, cy + radius + 1):
+        for x in range(cx - radius, cx + radius + 1):
+            if not (0 <= x < width and 0 <= y < height):
+                continue
+            if (x - cx) ** 2 + (y - cy) ** 2 > limit:
+                continue
+            if (x, y) in walls:
+                continue
+            if not has_line_of_sight(battle, [cx, cy], [x, y]):
+                continue
+            cells.append([x, y])
+    return cells
+
+
+def units_in_area(battle, cells, skip=()):
+    """Имена юнитов, стоящих в этих клетках. Порядок — как в units, детерминированно.
+
+    skip — кого не считать (обычно сам заклинатель: своим же шаром в упор он себя
+    не поджигает, потому что стоит вне пятна… а если стоит внутри — поджигает, и
+    решает это вызывающий, а не эта функция).
+
+    Отдельно от area_cells, потому что клетки нужны и БЕЗ юнитов: клиент подсвечивает
+    площадь при наведении, когда никто в неё ещё не попал.
+    """
+    if not isinstance(battle, dict):
+        return []
+    spots = {(c[0], c[1]) for c in cells or []
+             if isinstance(c, (list, tuple)) and len(c) >= 2}
+    skip = {str(name) for name in (skip or ())}
+    hit = []
+    for name, unit in (battle.get("units") or {}).items():
+        if name in skip or not isinstance(unit, dict):
+            continue
+        pos = unit.get("pos") or []
+        if len(pos) >= 2 and (pos[0], pos[1]) in spots:
+            hit.append(name)
+    return hit
 
 
 def circle_unlock_level(circle):
@@ -1904,9 +2547,13 @@ def spellbook_view(player):
     по его уровню: заклинание чужого/закрытого круга в витрине показывать нельзя.
 
     Каждая запись самодостаточна для отрисовки квадрата и тултипа:
-    {name, circle, cost, damage, damage_kind, description}. Доступность по манне
-    (серый/цветной) клиент считает сам из текущей манны карточки — она меняется
-    каждый ход, а каталог нет.
+    {name, circle, cost, damage, damage_kind, description} плюс прицеливание
+    {target, range, radius, friendly_fire} (протокол 19). Прицеливание нужно клиенту,
+    чтобы знать, ЧТО спрашивать после клика по квадрату: цель, клетку или ничего, —
+    и чтобы подсветить площадь при наведении. Правила при этом остаются на сервере:
+    клиент не решает, законна ли клетка, он только рисует и спрашивает.
+    Доступность по манне (серый/цветной) клиент считает сам из текущей манны карточки —
+    она меняется каждый ход, а каталог нет.
     """
     if not isinstance(player, dict):
         return []
@@ -1933,37 +2580,89 @@ def spellbook_view(player):
             "damage": info.get("damage"),
             "damage_kind": info.get("damage_kind") or "",
             "description": info.get("description") or "",
+            "target": spell_target(info),
+            "range": spell_range(info),
+            "radius": spell_radius(info),
+            "friendly_fire": spell_friendly_fire(info),
         })
     # Порядок стабильный: по кругу, затем по имени — клиент рисует группами кругов.
     view.sort(key=lambda entry: (entry["circle"], entry["name"]))
     return view
 
 
-def cast_spell(player, name, round_number=0, roller=None):
-    """Кастует заклинание из изученных. Единственный путь применения.
+def action_budget(player):
+    """Сколько действий и дополнительных действий у персонажа за раунд.
 
-    Проверяет известность, открытость круга уровнем и манну (стоимость = 2^(круг−1)).
-    Эффект применяет здесь же: fact — ничего кроме записи, shield — эффект со сроком
-    один раунд (+2 КД через armor_class). Урон бросает сервер, а не модель.
-    Возвращает разложенный результат.
+    Пока это только ВИТРИНА: заявка по-прежнему одна на раунд, экономика действий
+    не разведена (скилл ещё не стал самостоятельной заявкой). Функция здесь, а не в
+    клиенте, потому что число зависит от класса и уровня — правила знает сервер.
+
+    База 5e: одно действие и одно дополнительное. Прибавка берётся из профиля
+    класса (extra_actions) — шов под прокачку воина, у которого действий станет
+    больше одного. Возвращает {"actions": N, "bonus": M}.
     """
     if not isinstance(player, dict):
-        return {"ok": False, "reason": "no_spell"}
+        return {"actions": 1, "bonus": 1}
+    profile = class_profile(player.get("class_name"))
+    extra = int(profile.get("extra_actions") or 0)
+    return {"actions": max(1, 1 + extra), "bonus": 1}
+
+
+def can_cast(player, name):
+    """Право применить заклинание, БЕЗ побочных эффектов. Возвращает (info, отказ).
+
+    Отказ — тот же словарь, что у cast_spell ({"ok": False, "reason": …}), или None.
+    Нужна порядку проверок в сервере: наводить заклинание (цель, дальность, стена) можно
+    только после того, как выяснено, что оно вообще доступно, — а списывать манну надо
+    ПОСЛЕ наводки, иначе игрок платил бы за заклинание, которое не легло. Без этой
+    функции пришлось бы либо списывать манну заранее, либо повторять проверку круга
+    в сервере, то есть держать правило в двух местах.
+    """
+    if not isinstance(player, dict):
+        return None, {"ok": False, "reason": "no_spell"}
     known = [n for n in player.get("spells") or [] if isinstance(n, str)]
     info = next((spell_info(n) for n in known if spell_info(n)
                  and _yo(spell_info(n)["name"]) == _yo(name)), None)
     if info is None:
-        return {"ok": False, "reason": "no_spell"}
+        return None, {"ok": False, "reason": "no_spell"}
     level = int(player.get("level") or 1)
     if level < circle_unlock_level(info["circle"]):
-        return {"ok": False, "reason": "circle_locked", "circle": info["circle"]}
+        return info, {"ok": False, "reason": "circle_locked", "circle": info["circle"]}
     cost = CIRCLE_COST[info["circle"] - 1] if info["circle"] >= 1 else 0
     if player.get("mana", 0) < cost:
-        return {"ok": False, "reason": "no_mana", "cost": cost}
+        return info, {"ok": False, "reason": "no_mana", "cost": cost}
+    return info, None
+
+
+def cast_spell(player, name, round_number=0, roller=None):
+    """Кастует заклинание из изученных. Единственный путь применения.
+
+    Проверяет известность, открытость круга уровнем и манну (стоимость = 2^(круг−1))
+    через can_cast — те же проверки, что сервер делает ДО наводки, одним кодом.
+    Эффект применяет здесь же: fact — ничего кроме записи, shield — эффект со сроком
+    один раунд (+2 КД через armor_class). Урон бросает сервер, а не модель.
+    Возвращает разложенный результат.
+
+    В результат едет и ПРИЦЕЛИВАНИЕ (target/range/radius/friendly_fire/save_stat,
+    этап 21): манну списала эта функция, а урон разносит сервер, и спрашивать каталог
+    второй раз он не должен — иначе появилось бы второе место, знающее про заклинания.
+
+    Внимание к порядку: геометрию (достаёт ли до цели) проверяет ВЫЗЫВАЮЩИЙ, ДО вызова.
+    Здесь манна уже списывается, и отказ по дальности после списания означал бы плату
+    за заклинание, которого не было.
+    """
+    info, refusal = can_cast(player, name)
+    if refusal is not None:
+        return refusal
+    cost = CIRCLE_COST[info["circle"] - 1] if info["circle"] >= 1 else 0
     player["mana"] = player.get("mana", 0) - cost
     result = {"ok": True, "spell": info["name"], "circle": info["circle"],
               "cost": cost, "type": info["type"], "description": info["description"],
-              "mana_left": player.get("mana", 0)}
+              "mana_left": player.get("mana", 0),
+              "target": spell_target(info), "range": spell_range(info),
+              "radius": spell_radius(info),
+              "friendly_fire": spell_friendly_fire(info),
+              "save_stat": spell_save_stat(info)}
     if info.get("damage"):
         total, dice = roll_damage(info["damage"], roller)
         result["damage"] = total
@@ -1976,15 +2675,621 @@ def cast_spell(player, name, round_number=0, roller=None):
     return result
 
 
+# ---------------------------------------------------------------------------
+# Бой: попадание и урон (шаг 3). Единый путь для обеих сторон.
+#
+# Инвариант «модель предлагает — код решает» здесь доведён до предела: модель НЕ видит
+# ни КД, ни кубика, ни модификаторов. Она получает готовый факт («Аня попала, 7 урона»)
+# ДО генерации прозы — иначе рассказчик написал бы «гоблин взмахом поранил Аню» там,
+# где код уже посчитал промах. Это то же требование связности, что у mechanics_block.
+# ---------------------------------------------------------------------------
+
+# Боевые параметры врага на карте. У игрока их нет и быть не должно: его КД считается
+# из карточки (armor_class), бонус атаки — из характеристик. У врага карточки нет вовсе,
+# поэтому числа прописываются в юнит при постройке поля.
+#
+# Потолки живут ЗДЕСЬ, в одном месте, и применяются при чистке карты, а не только при
+# постройке: иначе «гоблин с КД 25» пришёл бы в игру через правку сейва или через
+# следующий источник параметров, и предел пришлось бы дублировать.
+UNIT_HP_MAX = 999
+UNIT_AC_MIN = 5
+UNIT_AC_MAX = 17
+UNIT_ATTACK_MIN = -5
+UNIT_ATTACK_MAX = 7
+# Пределы модификатора спасброска врага (этап 21). Тот же коридор, что у бонуса атаки,
+# и по той же причине: одно место, где написан предел, и он применяется при чистке
+# карты, а не только при постройке.
+UNIT_SAVE_MIN = -3
+UNIT_SAVE_MAX = 7
+# Урон по умолчанию, если у врага формула не прописана: слабый удар, а не ноль. Ноль
+# означал бы безвредного противника, и бой с ним нельзя проиграть.
+UNIT_DEFAULT_DAMAGE = "1d4"
+# Оружие игрока v1: одна формула на всех. Таблица оружия — отдельная задача, а до неё
+# честнее одно видимое число, чем разные числа, выведенные из свободного текста сумки.
+# Модификатор характеристики прибавляется к урону по правилам 5e (СИЛ в ближнем бою,
+# ЛОВ в дальнем), бонус владения к урону НЕ идёт — он только к попаданию.
+PLAYER_WEAPON_DAMAGE = "1d6"
+
+
+def clean_unit_combat(unit):
+    """Боевые поля юнита из сырого словаря. Возвращает только то, что законно.
+
+    Отсутствующее поле не подставляется значением по умолчанию: «hp нет» и «hp равен
+    нулю» — разные вещи, и юнит без hp (старый сейв, поле построено до шага 3) должен
+    остаться без hp, а не оказаться мгновенно мёртвым.
+
+    Здоровье собирается в локальных переменных и попадает в словарь ОДНИМ литералом,
+    а не присваиванием по ключу: структурная проверка «единственный путь изменения hp»
+    (stage9, блок Z) смотрит именно на присваивания по ключу, и обходить её здесь было бы
+    ровно тем сортом исключения, из-за которого правило перестаёт быть правилом.
+    """
+    if not isinstance(unit, dict):
+        return {}
+    clean = {}
+    for field, low, high in (("ac", UNIT_AC_MIN, UNIT_AC_MAX),
+                             ("attack_bonus", UNIT_ATTACK_MIN, UNIT_ATTACK_MAX),
+                             ("save", UNIT_SAVE_MIN, UNIT_SAVE_MAX)):
+        value = unit.get(field)
+        if isinstance(value, int) and not isinstance(value, bool):
+            clean[field] = max(low, min(high, value))
+    damage = unit.get("damage")
+    if isinstance(damage, str) and roll_damage(damage, lambda n: 1)[1]:
+        clean["damage"] = damage.strip()[:8]
+    if "ranged" in unit:
+        clean["ranged"] = bool(unit.get("ranged"))
+
+    def _number(field, low, high):
+        value = unit.get(field)
+        if isinstance(value, int) and not isinstance(value, bool):
+            return max(low, min(high, value))
+        return None
+
+    health = _number("hp", 0, UNIT_HP_MAX)
+    top = _number("max_hp", 1, UNIT_HP_MAX)
+    # hp без max_hp и наоборот: достраиваем второе тем же числом. Полумера здесь хуже
+    # обоих полных вариантов — полоса здоровья на карте рисуется по отношению hp/max_hp.
+    if health is not None and top is None:
+        top = max(1, health)
+    if top is not None and health is None:
+        health = top
+    if health is None:
+        return clean
+    return {**clean, "hp": min(health, top), "max_hp": top}
+
+
+def is_enemy_unit(entity):
+    """Это боец с карты, а не карточка игрока?
+
+    Признак — прописанный КД. Одно место, где написано это различие, потому что от него
+    зависят все три источника боевых чисел: КД, бонус атаки и урон. У игрока КД считается
+    из карточки (armor_class) и в данных не лежит; у врага карточки нет вовсе, поэтому
+    числа прописаны прямо в юните при постройке поля.
+    """
+    return isinstance(entity, dict) and isinstance(entity.get("ac"), int) \
+        and not isinstance(entity.get("ac"), bool)
+
+
+def unit_ac(entity):
+    """КД цели: готовое число юнита сильнее вывода из карточки.
+
+    Одна функция на обе стороны, потому что бросок попадания обязан быть один.
+    """
+    if is_enemy_unit(entity):
+        return int(entity["ac"])
+    return armor_class(entity)
+
+
+def unit_attack_bonus(entity, ranged=False):
+    """Бонус к броску попадания или None, если считать по карточке.
+
+    None, а не ноль: ноль — это законный бонус (враг с attack_bonus 0), и подменять им
+    «считай сам» значило бы лишить игроков модификатора характеристики.
+    """
+    if isinstance(entity, dict) and isinstance(entity.get("attack_bonus"), int) \
+            and not isinstance(entity.get("attack_bonus"), bool):
+        return int(entity["attack_bonus"])
+    return None
+
+
+def unit_damage_formula(entity):
+    """Формула урона NdM. У врага своя, у игрока — оружие по умолчанию."""
+    if isinstance(entity, dict) and isinstance(entity.get("damage"), str) \
+            and entity["damage"].strip():
+        return entity["damage"].strip()
+    # Враг без формулы: слабый удар, а не безвредность — бой с безвредным
+    # противником нельзя проиграть.
+    return UNIT_DEFAULT_DAMAGE if is_enemy_unit(entity) else PLAYER_WEAPON_DAMAGE
+
+
+def damage_bonus(entity, ranged=False):
+    """Прибавка к урону. У врага её нет (всё уже в формуле), у игрока — модификатор.
+
+    Бонус ВЛАДЕНИЯ к урону не идёт: в 5e он только к попаданию. Поэтому здесь
+    ability_mod, а не rules.ability_bonus.
+    """
+    if not isinstance(entity, dict) or is_enemy_unit(entity):
+        return 0
+    return ability_mod(entity, "ЛОВ" if ranged else "СИЛ")
+
+
+def unit_save_bonus(entity):
+    """Модификатор спасброска существа или None — «считай по карточке».
+
+    ОДНО число на все спасброски (решение пользователя, вариант Б: «одно число save
+    в тирах и бестиарии»). Разводить спасброски по шести характеристикам значило бы
+    просить у модели или выдумывать шесть чисел на каждого гоблина; книжные монстры
+    почти всегда имеют один заметный спасбросок, и это число его и изображает.
+
+    None, а не ноль, по той же причине, что в unit_attack_bonus: ноль — законный
+    модификатор, и подменять им «считай по карточке» значило бы лишить игрока
+    его Ловкости, когда площадь однажды полетит в отряд.
+    """
+    if isinstance(entity, dict):
+        value = entity.get("save")
+        if isinstance(value, int) and not isinstance(value, bool):
+            return max(UNIT_SAVE_MIN, min(UNIT_SAVE_MAX, int(value)))
+    return None
+
+
+def spell_save_dc(player):
+    """Порог спасброска против заклинаний ЭТОГО игрока: 8 + владение + характеристика.
+
+    Заклинательную характеристику знает профиль класса (spell_stat: ИНТ у волшебника),
+    поэтому берётся из карточки, а арифметика остаётся в rules — там же, где живут
+    все прочие пороги.
+    """
+    if not isinstance(player, dict):
+        return rules.SPELL_SAVE_BASE + rules.PROFICIENCY_BONUS
+    stat = str(player.get("spell_stat") or "")
+    if stat not in rules.STAT_CODES:
+        stat = class_profile(player.get("class_name")).get("stat") or ""
+    return rules.spell_save_dc(player, stat)
+
+
+# ---------------------------------------------------------------------------
+# Откуда берутся боевые числа врага (решение пользователя)
+#
+# Два источника, в строгом порядке: сначала БЕСТИАРИЙ, потом таблица тиров.
+#
+# «чтобы это применялось к монстрам которых нет в нашей базе сервера, если же мы добавим
+# базу в сервер, то основа будет браться от туда» — поэтому bestiary_entry ищется первым
+# по имени, и таблица тиров работает только для незнакомых существ. Бестиарий пока
+# намеренно маленький: это заготовка с местом под пополнение существами из DnD, а не
+# попытка перенести Monster Manual целиком.
+#
+# Модель в обоих случаях называет СЛОВО, а не числа: «(обычный, дальний)». Дизбаланс вроде
+# «КД 25 у обычного гоблина» становится невозможен по построению, а не отлавливается
+# проверкой; строка словами и в токенах дешевле четырёх чисел. Сырые числа с обрезкой в
+# коридор дали бы то же самое, но с лишним шагом и с тяготением модели к круглому «КД 15»
+# у всех подряд.
+# ---------------------------------------------------------------------------
+
+# Тиры угрозы. Ключ — слово, которое пишет модель. Числа масштабируются уровнем отряда L:
+# hp = база + шаг×L. Взято как есть по решению пользователя («берем как есть, если не
+# устроит исправим»), поэтому таблица стоит одним литералом — правится в одном месте.
+#
+# save — ОДИН модификатор спасброска на все виды (этап 21, вариант Б). Растёт вместе с
+# угрозой, но медленно: разница между слабым и вожаком должна быть в здоровье и уроне,
+# а не в том, что вожак перестаёт бояться Огненного шара.
+ENEMY_TIERS = {
+    "слабый": {"hp": 4, "hp_per_level": 1, "ac": 11, "attack": 2, "damage": "1d6",
+               "save": 0},
+    "обычный": {"hp": 8, "hp_per_level": 2, "ac": 13, "attack": 3, "damage": "1d8",
+                "save": 1},
+    "сильный": {"hp": 15, "hp_per_level": 3, "ac": 15, "attack": 5, "damage": "2d6",
+                "save": 2},
+    "вожак": {"hp": 25, "hp_per_level": 5, "ac": 16, "attack": 6, "damage": "2d8",
+              "save": 3},
+}
+DEFAULT_TIER = "обычный"
+# Синонимы тиров: модель называет угрозу своими словами, и «главарь» с «вожаком» —
+# одно и то же существо. Неизвестное слово падает в «обычный», а не в отказ: враг,
+# названный в прозе, должен встать на поле.
+_TIER_SYNONYMS = {
+    "слабый": ("слабый", "слабак", "мелкий", "рядовой", "прислужник", "мелочь",
+               "хилый", "трус"),
+    "обычный": ("обычный", "рядовой боец", "средний", "обыкновенный", "простой"),
+    "сильный": ("сильный", "крепкий", "элитный", "элита", "ветеран", "мощный",
+                "здоровяк", "тяжелый"),
+    "вожак": ("вожак", "главарь", "лидер", "босс", "предводитель", "командир",
+              "матриарх", "альфа"),
+}
+# Роли: чем враг бьёт. Дальность одним числом для всех (решение пользователя), разряды
+# оружия добавятся позже одной строкой — на поле 15×15 разница между 8 и 12 клетками
+# не играет, а лишний параметр пришлось бы просить у модели.
+ROLE_MELEE = "ближний"
+ROLE_RANGED = "дальний"
+_ROLE_SYNONYMS = {
+    ROLE_RANGED: ("дальний", "лучник", "стрелок", "арбалетчик", "метатель", "маг",
+                  "колдун", "заклинатель", "шаман", "дальнобойный"),
+    ROLE_MELEE: ("ближний", "рукопашный", "мечник", "воин", "боец", "громила",
+                 "берсерк", "копейщик"),
+}
+
+# Бестиарий (заготовка, шаг 3). Существа DnD с книжными числами: если враг найден здесь,
+# тир не применяется вовсе — база берётся отсюда, как решил пользователь. Уровень отряда
+# книжные числа НЕ масштабирует: смысл бестиария в том, что гоблин всегда гоблин, и
+# отряд девятого уровня должен чувствовать разницу между ним и огром.
+#
+# Поля те же, что у юнита на карте: hp, ac, attack (бонус попадания), damage, role, save.
+# save — модификатор спасброска, взят как книжный модификатор Ловкости существа: гоблин
+# ловок (+2) и уворачивается от огня, зомби неповоротлив (−2) и горит целиком. Одно число
+# на все виды спасбросков — то же упрощение, что в таблице тиров.
+# Пополняется свободно — это словарь, а не код.
+BESTIARY = {
+    "гоблин": {"hp": 7, "ac": 15, "attack": 4, "damage": "1d6+2", "role": ROLE_MELEE,
+               "save": 2},
+    "скелет": {"hp": 13, "ac": 13, "attack": 4, "damage": "1d6+2", "role": ROLE_MELEE,
+               "save": 2},
+    "зомби": {"hp": 22, "ac": 8, "attack": 3, "damage": "1d6+1", "role": ROLE_MELEE,
+              "save": -2},
+    "орк": {"hp": 15, "ac": 13, "attack": 5, "damage": "1d12+3", "role": ROLE_MELEE,
+            "save": 1},
+    "волк": {"hp": 11, "ac": 13, "attack": 4, "damage": "2d4+2", "role": ROLE_MELEE,
+             "save": 2},
+    "крыса": {"hp": 1, "ac": 10, "attack": 0, "damage": "1d4", "role": ROLE_MELEE,
+              "save": 0},
+    "бандит": {"hp": 11, "ac": 12, "attack": 3, "damage": "1d6+1", "role": ROLE_MELEE,
+               "save": 1},
+    "огр": {"hp": 59, "ac": 11, "attack": 6, "damage": "2d8+4", "role": ROLE_MELEE,
+            "save": -1},
+    "тролль": {"hp": 84, "ac": 15, "attack": 7, "damage": "2d6+4", "role": ROLE_MELEE,
+               "save": 1},
+    "гоблин-лучник": {"hp": 7, "ac": 15, "attack": 4, "damage": "1d6+2",
+                      "role": ROLE_RANGED, "save": 2},
+    "утопленник": {"hp": 22, "ac": 8, "attack": 3, "damage": "1d6+1",
+                   "role": ROLE_MELEE, "save": -2},
+}
+
+
+def _match_word(text, table, default):
+    """Слово из таблицы синонимов по свободному тексту. Неизвестное — default."""
+    folded = _yo(str(text or "")).lower()
+    if not folded.strip():
+        return default
+    for key, synonyms in table.items():
+        for word in synonyms:
+            if _yo(word) in folded:
+                return key
+    return default
+
+
+def enemy_tier(text):
+    """Тир угрозы по слову модели. Неизвестное слово — «обычный», а не отказ."""
+    return _match_word(text, _TIER_SYNONYMS, DEFAULT_TIER)
+
+
+def enemy_role(text):
+    """Роль (ближний/дальний) по слову модели. По умолчанию ближний бой."""
+    return _match_word(text, _ROLE_SYNONYMS, ROLE_MELEE)
+
+
+def bestiary_entry(name):
+    """Существо из бестиария по имени или None.
+
+    Имя приходит от модели со всем, что она к нему приписала: «Гоблин-лучник 2»,
+    «скелет-стражник». Поэтому ищется ВХОЖДЕНИЕ ключа, и более длинные ключи проверяются
+    первыми — иначе «гоблин-лучник» нашёлся бы как «гоблин» и потерял дальний бой.
+    Номер в имени («Гоблин 2») не мешает: цифры в ключах не участвуют.
+    """
+    folded = _yo(str(name or "")).lower()
+    if not folded.strip():
+        return None
+    for key in sorted(BESTIARY, key=len, reverse=True):
+        if _yo(key) in folded:
+            return {**BESTIARY[key], "name": key}
+    return None
+
+
+def enemy_stats(name, tier=None, role=None, level=1):
+    """Боевые числа врага: бестиарий, иначе таблица тиров. Возвращает поля юнита.
+
+    {"hp", "max_hp", "ac", "attack_bonus", "damage", "ranged", "source"}. source —
+    «bestiary» или тир словом; уходит хосту в журнал, чтобы было видно, откуда числа,
+    когда бой покажется слишком лёгким или слишком злым.
+
+    Роль (ближний/дальний) слушается ВСЕГДА, даже для книжного существа: «Гоблин с луком»
+    и «Гоблин с дубиной» — одно существо с разным оружием, и решать это модели уместно.
+    Остальные числа книжного существа уровнем отряда не масштабируются: гоблин всегда
+    гоблин, иначе бестиарий терял бы смысл.
+
+    Потолки (UNIT_AC_MAX, UNIT_ATTACK_MAX) накладывает clean_unit_combat — один предел
+    на все источники, включая правку сейва руками.
+    """
+    level = max(1, int(level or 1))
+    known = bestiary_entry(name)
+    if known:
+        stats = {"hp": known["hp"], "ac": known["ac"],
+                 "attack_bonus": known["attack"], "damage": known["damage"],
+                 "save": known.get("save", 0),
+                 "ranged": (enemy_role(role) if role else known["role"]) == ROLE_RANGED,
+                 "source": "bestiary"}
+    else:
+        key = enemy_tier(tier)
+        row = ENEMY_TIERS[key]
+        stats = {"hp": row["hp"] + row["hp_per_level"] * level, "ac": row["ac"],
+                 "attack_bonus": row["attack"], "damage": row["damage"],
+                 "save": row.get("save", 0),
+                 "ranged": enemy_role(role) == ROLE_RANGED, "source": key}
+    return clean_unit_combat({**stats, "max_hp": stats["hp"]}) | {"source": stats["source"]}
+
+
+# ---------------------------------------------------------------------------
+# Тактические намерения врагов (этап 20). Модель называет, ЗАЧЕМ противник идёт в клетку,
+# закрытым словом — и это ключ ко всему разделению обязанностей.
+#
+# Свободная формулировка не годится: она стала бы вторым рассказом об одном событии,
+# и проверить её нечем — ровно та болезнь, из-за которой проза расходилась с механикой.
+# Закрытый список работает как тиры врагов: слово от модели, смысл в коде. И главное,
+# он ПРОВЕРЯЕМ: «отступает» с шагом навстречу игроку — противоречие, которое код видит
+# и правит по факту движения, а не просит не допускать.
+INTENT_CLOSE = "сближается"
+INTENT_ATTACK = "атакует"
+INTENT_RETREAT = "отступает"
+INTENT_COVER = "в укрытие"
+INTENT_FLANK = "обходит"
+INTENT_HOLD = "держит дистанцию"
+INTENT_FINISH = "добивает"
+INTENT_CALL = "зовёт подмогу"
+INTENT_WAIT = "ждёт"
+DEFAULT_INTENT = INTENT_WAIT
+# Синонимы: модель говорит своими словами, а «бежит» и «отступает» — одно намерение.
+# Порядок проверки — порядок словаря, поэтому длинные и однозначные слова стоят раньше.
+_INTENT_SYNONYMS = {
+    INTENT_FINISH: ("добивает", "добить", "дожимает", "заканчивает раненого"),
+    INTENT_COVER: ("в укрытие", "укрытие", "прячется", "за стену", "за колонну",
+                   "укрывается", "спрятаться"),
+    INTENT_FLANK: ("обходит", "обход", "фланг", "во фланг", "с тыла", "за спину",
+                   "окружает"),
+    INTENT_HOLD: ("держит дистанцию", "дистанцию", "издалека", "стреляет",
+                  "не подпускает", "на расстоянии"),
+    INTENT_RETREAT: ("отступает", "отход", "отходит", "назад", "бежит", "убегает",
+                     "спасается", "выходит из боя"),
+    INTENT_CLOSE: ("сближается", "сближение", "подходит", "наступает", "бросается",
+                   "идёт на", "атакует в движении", "рвётся"),
+    INTENT_ATTACK: ("атакует", "нападает", "бьёт", "рубит", "стреляет в упор",
+                    "удар"),
+    INTENT_CALL: ("зовёт подмогу", "зовёт", "подмогу", "трубит", "кричит",
+                  "поднимает тревогу"),
+    INTENT_WAIT: ("ждёт", "стоит", "на месте", "выжидает", "не двигается"),
+}
+# Настроение: с каким лицом враг это делает. Нужно против расхождения, на которое прямо
+# указал пользователь: тактический отход не должен описываться как паническое бегство.
+MOOD_CALM = "спокоен"
+MOOD_ANGRY = "зол"
+MOOD_WARY = "осторожен"
+MOOD_AFRAID = "напуган"
+MOOD_DESPERATE = "в отчаянии"
+MOOD_CONFIDENT = "уверен"
+DEFAULT_MOOD = MOOD_CALM
+_MOOD_SYNONYMS = {
+    MOOD_DESPERATE: ("в отчаянии", "отчаян", "обречён", "терять нечего"),
+    MOOD_AFRAID: ("напуган", "страх", "боится", "в панике", "паника", "трусит"),
+    MOOD_WARY: ("осторожен", "осторожно", "настороже", "опасается", "сторожк"),
+    MOOD_CONFIDENT: ("уверен", "нагл", "самоуверен", "торжеству", "предвкуша"),
+    MOOD_ANGRY: ("зол", "ярост", "взбешён", "рычит", "в бешенстве", "разъярён"),
+    MOOD_CALM: ("спокоен", "спокойно", "холодно", "ровно", "невозмутим"),
+}
+
+
+def enemy_intent(text):
+    """Намерение врага по слову модели. Неизвестное — «ждёт», а не отказ.
+
+    Безопасное значение выбрано намеренно: «ждёт» ничего не обещает прозе. Если бы
+    неизвестное слово падало в «атакует», модель молчанием получала бы атаку, которой
+    не заявляла, — то есть код сочинял бы событие.
+    """
+    return _match_word(text, _INTENT_SYNONYMS, DEFAULT_INTENT)
+
+
+def enemy_mood(text):
+    """Настроение врага по слову модели. Неизвестное — «спокоен»."""
+    return _match_word(text, _MOOD_SYNONYMS, DEFAULT_MOOD)
+
+
+# Намерения, которые означают ОТДАЛЕНИЕ от врага. Ими проверяется, не разошлось ли слово
+# с движением: «отступает» ближе к игроку — противоречие.
+AWAY_INTENTS = (INTENT_RETREAT, INTENT_COVER, INTENT_HOLD)
+# Намерения, которые означают ПРИБЛИЖЕНИЕ.
+TOWARD_INTENTS = (INTENT_CLOSE, INTENT_ATTACK, INTENT_FINISH)
+
+
+def verify_intent(intent, before, after, targets):
+    """Согласует намерение с фактическим шагом. Возвращает слово, которое пойдёт в прозу.
+
+    Здесь весь смысл закрытого словаря. Пользователь описал болезнь прямо: «враг
+    тактически отступил, а нейросеть такая: враг в панике убегает от тебя». Раньше
+    поймать это было нечем — намерение жило только в прозе. Теперь намерение приходит
+    словом, шаг приходит координатами, и код СВЕРЯЕТ их: если слово говорит «отступает»,
+    а фигурка встала ближе к ближайшему игроку, врёт слово, потому что фигурку двигает код.
+
+    Правится, а не отбрасывается: враг всё равно куда-то пошёл, и рассказать об этом
+    надо верно. Приближение с «отступает» становится «сближается», отдаление с
+    «атакует» — «отступает». Стоял на месте — намерение остаётся любым: «держит
+    дистанцию» и «ждёт» на месте законны, как и «атакует» с текущей клетки.
+    """
+    if not targets or not before or not after:
+        return intent
+    was = min(cell_distance(before, spot) for spot in targets)
+    now = min(cell_distance(after, spot) for spot in targets)
+    if now < was and intent in AWAY_INTENTS:
+        return INTENT_CLOSE
+    if now > was and intent in TOWARD_INTENTS:
+        return INTENT_RETREAT
+    return intent
+
+
+def party_level(players, names=None):
+    """Уровень отряда для масштаба тиров: НАИБОЛЬШИЙ уровень среди бойцов.
+
+    Наибольший, а не средний: смысл масштаба в том, чтобы бой не был тривиальным для
+    сильнейшего, а средний уровень в смешанном отряде занижал бы врагов ровно там, где
+    сильный персонаж и так решает бой один.
+    """
+    if not isinstance(players, dict):
+        return 1
+    levels = [max(1, int(player.get("level") or 1))
+              for name, player in players.items()
+              if isinstance(player, dict) and (names is None or name in names)]
+    return max(levels) if levels else 1
+
+
+def enemy_units(battle):
+    """Живые противники на поле: словарь имя → юнит. Мёртвых здесь нет по построению.
+
+    Живые, а не «все»: убитый враг снимается с поля тем же вызовом, который свёл его hp
+    к нулю (apply_unit_hp), поэтому присутствие на карте И ЕСТЬ жизнь. Отдельного поля
+    «мёртв» намеренно нет — иначе труп остался бы препятствием, а два признака смерти
+    однажды разъехались бы.
+
+    Признак противника — НЕ отсутствие is_player, а именно `is_player is False`
+    вместе с проверкой словаря: битый сейв с юнитом-строкой не должен считаться врагом
+    и держать бой открытым вечно.
+    """
+    units = (battle or {}).get("units") if isinstance(battle, dict) else None
+    if not isinstance(units, dict):
+        return {}
+    return {name: unit for name, unit in units.items()
+            if isinstance(unit, dict) and not unit.get("is_player")}
+
+
+def battle_over(battle):
+    """Бой кончился по факту: поле построено, а живых противников на нём не осталось.
+
+    Это ответ на вопрос «кто решает конец боя». До этапа 20 решала МОДЕЛЬ: сервер ждал
+    метки ТИП: покой, и пока рассказчик её не написал, бой продолжался с пустым полем —
+    а если он писал её раньше времени, бой обрывался при трёх живых гоблинах. Оба исхода
+    — та же болезнь, от которой лечится вся боевая база: числа и факты ведёт код, слова
+    остаются модели.
+
+    Требование `ready` обязательно. Поле строится отдельным запросом, и между активацией
+    боя и приходом блока КАРТА врагов на карте нет вовсе — без этой проверки бой
+    заканчивался бы в тот же миг, когда начался.
+    """
+    if not isinstance(battle, dict):
+        return False
+    if not (battle.get("active") and battle.get("ready")):
+        return False
+    return not enemy_units(battle)
+
+
+def unit_wound_word(unit):
+    """Состояние врага СЛОВОМ по доле оставшегося здоровья. Пустая строка — «цел».
+
+    Слово, а не число, потому что число модели знать незачем: она не считает урон и не
+    должна ссылаться на hp в прозе. А слово нужно против того же лудонарративного
+    диссонанса, из-за которого броски уходят в промпт ДО генерации: без него рассказчик
+    описывает «бодрый натиск» существа, в котором осталась единица здоровья.
+
+    Порогов три, а не пять: чем мельче шкала, тем чаще модель начнёт пересказывать её
+    вместо описания сцены.
+    """
+    if not isinstance(unit, dict):
+        return ""
+    health, top = unit.get("hp"), unit.get("max_hp")
+    if not isinstance(health, int) or isinstance(health, bool) or health <= 0:
+        return ""
+    if not isinstance(top, int) or isinstance(top, bool) or top <= 0:
+        return ""
+    share = health / top
+    if share >= 0.99:
+        return ""
+    if share >= 0.5:
+        return "ранен"
+    if share >= 0.25:
+        return "тяжело ранен"
+    return "едва держится"
+
+
+def apply_unit_hp(battle, name, delta):
+    """ЕДИНСТВЕННЫЙ путь изменения здоровья врага на карте. Разложенный результат.
+
+    У врагов нет карточки, спасбросков и состояния «при смерти»: ноль здоровья — это
+    смерть сразу, и фигурка снимается с поля тем же вызовом. Так и должно быть — три
+    раунда агонии существуют ради того, чтобы отряд успел спасти товарища, а спасать
+    гоблина никто не станет.
+
+    Снятие с поля живёт здесь, а не в сервере, ровно по той же причине, по которой
+    apply_hp держит машину состояний: иначе «убит» и «исчез с карты» разъехались бы,
+    и мёртвый враг остался бы стоять препятствием.
+    """
+    units = (battle or {}).get("units") if isinstance(battle, dict) else None
+    unit = units.get(name) if isinstance(units, dict) else None
+    if not isinstance(unit, dict):
+        return {"ok": False, "reason": "no_unit"}
+    if unit.get("is_player"):
+        # Игрок на карте — это карточка; ЕГО здоровье меняет только apply_hp.
+        return {"ok": False, "reason": "is_player"}
+    if not isinstance(unit.get("hp"), int) or isinstance(unit.get("hp"), bool):
+        return {"ok": False, "reason": "no_hp"}
+    if isinstance(delta, bool) or not isinstance(delta, int) or not delta:
+        return {"ok": False, "reason": "no_change"}
+    was = int(unit["hp"])
+    top = int(unit.get("max_hp") or was or 1)
+    now = max(0, min(top, was + delta))
+    combat = clean_unit_combat({**unit, "hp": now, "max_hp": top})
+    unit.update(combat)
+    result = {"ok": True, "name": name, "delta": delta, "was": was, "hp": now,
+              "max_hp": top, "dead": now <= 0}
+    if now <= 0:
+        units.pop(name, None)
+    return result
+
+
+def resolve_attack(attacker, defender, ranged=False, rng=None, roller=None):
+    """Атака: бросок попадания, затем урон. Один путь для игрока и для врага.
+
+    Возвращает разложенный результат: {"ok", "attack": {…}, "damage", "damage_dice",
+    "damage_bonus", "formula"}. Здоровье НЕ применяет — цель может быть карточкой
+    (apply_hp) или юнитом на карте (apply_unit_hp), и выбор делает вызывающий, потому
+    что только он знает, кого бьют.
+
+    Крит удваивает КУБИКИ, а не итог: модификатор прибавляется один раз, как в 5e.
+    Промах даёт нулевой урон, а не отсутствие поля: рассказчику нужен факт «промахнулся»,
+    и ноль читается однозначнее, чем None.
+
+    Дальность и прямая видимость сюда НЕ входят: это свойства ПОЛЯ, а не броска, и
+    проверять их обязан вызывающий до обращения сюда (шаг 3). reach в отчёте броска
+    лежит подсказкой — сколько клеток достаёт эта атака.
+    """
+    ac = unit_ac(defender)
+    attack = rules.attack_check(attacker, ac, ranged=ranged, rng=rng,
+                               bonus=unit_attack_bonus(attacker, ranged))
+    formula = unit_damage_formula(attacker)
+    result = {"ok": attack["ok"], "attack": attack, "formula": formula,
+              "damage": 0, "damage_dice": [], "damage_bonus": 0}
+    if not attack["ok"]:
+        return result
+    total, dice = roll_damage(formula, roller)
+    if attack["crit_success"]:
+        for _ in range(rules.CRIT_DICE_MULTIPLIER - 1):
+            extra, extra_dice = roll_damage(formula, roller)
+            total += extra
+            dice += extra_dice
+    bonus = damage_bonus(attacker, ranged)
+    # Урон не может лечить: сумма кубиков с отрицательным модификатором остаётся
+    # минимум единицей, как в 5e.
+    result["damage"] = max(1, total + bonus)
+    result["damage_dice"] = dice
+    result["damage_bonus"] = bonus
+    return result
+
+
 # Классы (этап 17). Профиль — всё, что код знает о классе: алиас ресурса в клиенте,
 # профильная характеристика для пула манны, база HP за уровень, стартовые заклинания.
 # Нераспознанный свободный текст класса даёт нейтральный профиль по умолчанию.
+# extra_actions — надбавка к действию за раунд СВЕРХ базового одного. Сейчас у всех
+# ноль; поле стоит здесь как шов под прокачку воина («потом действий может быть
+# больше чем 1, будет зависеть от прокачки»), чтобы прибавка считалась в одном месте.
 CLASS_PROFILES = {
     "волшебник": {"alias": "манна", "stat": "ИНТ", "hp_per_level": 4,
-                  "spells": ("Свет", "Мистический снаряд", "Щит")},
-    "воин": {"alias": "выносливость", "stat": "ТЕЛ", "hp_per_level": 6, "spells": ()},
+                  "spells": ("Свет", "Мистический снаряд", "Щит"),
+                  "extra_actions": 0},
+    "воин": {"alias": "выносливость", "stat": "ТЕЛ", "hp_per_level": 6, "spells": (),
+             "extra_actions": 0},
 }
-DEFAULT_PROFILE = {"alias": "манна", "stat": "ТЕЛ", "hp_per_level": 6, "spells": ()}
+DEFAULT_PROFILE = {"alias": "манна", "stat": "ТЕЛ", "hp_per_level": 6, "spells": (),
+                   "extra_actions": 0}
 # Синонимы классов: «колдун» играет как волшебник (заклинатель ИНТ).
 _CLASS_SYNONYMS = {
     "волшебник": ("маг", "колдун", "чародей", "волшебни"),
@@ -2364,6 +3669,73 @@ def clean_mechanics(entries):
     return clean[-MECHANICS_LIMIT:]
 
 
+def clean_battle_log(rounds):
+    """Лог боя: список раундов, каждый — {"round": N, "lines": [строки]}.
+
+    Чистится так же строго, как остальное состояние: битый сейв не должен ни ронять
+    сервер, ни раздувать промпт. Вытесняется САМОЕ СТАРОЕ — свежие раунды нужнее и
+    тактику (что игрок делал только что), и рассказчику (о чём писать сейчас).
+
+    Пустой раунд не хранится: строка «в этом раунде ничего не произошло» стоила бы
+    токенов и не сообщала бы ничего.
+    """
+    if not isinstance(rounds, list):
+        return []
+    clean = []
+    for entry in rounds:
+        if not isinstance(entry, dict):
+            continue
+        number = entry.get("round")
+        if not isinstance(number, int) or isinstance(number, bool) or number < 1:
+            continue
+        lines = [" ".join(text.split())[:BATTLE_LOG_CHARS]
+                 for text in (entry.get("lines") if isinstance(entry.get("lines"), list) else [])
+                 if isinstance(text, str) and text.strip()]
+        if not lines:
+            continue
+        clean.append({"round": number, "lines": lines[:BATTLE_LOG_LINES]})
+    return clean[-BATTLE_LOG_ROUNDS:]
+
+
+def log_battle_line(state, round_number, text, replace_prefix=None):
+    """Дописывает строку в лог текущего раунда боя. Единственный путь пополнения.
+
+    Строки те же, что уходят игрокам в чат, и это не экономия усилий, а тот же принцип,
+    по которому mechanics живёт готовыми фразами: одна формулировка на чат, на память
+    тактика и на прозу рассказчика. Разойтись трём описаниям одного удара просто негде,
+    когда описание одно.
+
+    Раунды не заводятся заранее: строка приходит — раунд появляется. Иначе лог полнился
+    бы пустыми раундами мирных сцен.
+
+    replace_prefix — заменить строку текущего раунда, начинающуюся так же. Нужно ровно
+    для перемещения игрока: клетку он примеряет сколько угодно раз, пока не заявил
+    действие, и десять кликов дали бы десять строк «перешёл» об одном шаге. Заменяется
+    ТОЛЬКО в текущем раунде: прошлые раунды — уже история, править её нельзя.
+    """
+    if not isinstance(state, dict) or not isinstance(round_number, int):
+        return
+    text = " ".join(str(text or "").split())
+    if not text:
+        return
+    log = state.get("battle_log")
+    if not isinstance(log, list):
+        log = []
+        state["battle_log"] = log
+    if log and log[-1].get("round") == round_number:
+        lines = log[-1].setdefault("lines", [])
+        if replace_prefix:
+            for index, existing in enumerate(lines):
+                if existing.startswith(replace_prefix):
+                    lines[index] = text
+                    state["battle_log"] = clean_battle_log(log)
+                    return
+        lines.append(text)
+    else:
+        log.append({"round": round_number, "lines": [text]})
+    state["battle_log"] = clean_battle_log(log)
+
+
 def clean_private(private):
     """Личные блоки: имя игрока -> текст, который видит только он.
 
@@ -2538,6 +3910,9 @@ def normalize(state):
     # переписывались каждый раунд и смысла вне текущей сцены не имели.
     state.pop("options", None)
     state["mechanics"] = clean_mechanics(state.get("mechanics"))
+    # Лог боя (этап 20): память о схватке. В сейве живёт затем, чтобы перезапуск сервера
+    # посреди боя не отнимал у противников память о том, что игрок делал в прошлых раундах.
+    state["battle_log"] = clean_battle_log(state.get("battle_log"))
     state["knowledge"] = clean_knowledge(state.get("knowledge"))[-KNOWLEDGE_LIMIT:]
     # Миграция идёт после проверки типов: к этому моменту events заведомо список.
     _migrate_digest(state)

@@ -21,7 +21,7 @@ CALLS = []
 MODE = {"v": "ok"}
 
 
-async def fake_scene(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0):
+async def fake_scene(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0, role=None):
     # secret появился на этапе 3 (/secret), разобранная сцена вместо строки — тоже.
     CALLS.append({"actions": dict(actions), "rolls": dict(rolls), "model": model,
                   "round": state["round"], "story_in": state["story"], "secret": set(secret)})
@@ -204,7 +204,7 @@ async def main():
         await a.drain(2.0); await b.drain(2.0)
 
         print("== новый игрок входит во время генерации ==")
-        async def slow(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0):
+        async def slow(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0, role=None):
             await asyncio.sleep(2.0)
             return parse_scene("медленная сцена", list(state["players"])), None, model
         srv.generate_scene = slow

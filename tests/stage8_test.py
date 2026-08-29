@@ -357,7 +357,7 @@ def server():
 
 
 def fake_scene(text):
-    async def fake(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0):
+    async def fake(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0, role=None):
         return parse_scene(text, list(state["players"])), None, "модель"
     return fake
 
@@ -431,7 +431,7 @@ async def scenario():
     module = __import__("dnd.server", fromlist=["generate_scene"])
     saved = module.generate_scene
 
-    async def broken(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0):
+    async def broken(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0, role=None):
         return None, "квота кончилась", None
 
     module.generate_scene = broken

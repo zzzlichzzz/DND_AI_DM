@@ -547,6 +547,14 @@ MAP_ENEMIES_MAX = 12
 # 20×20 независимо от того, что модель описала в прозе.
 _MAP_SIZE = re.compile(r"(\d{1,2})\s*(?:[x×хX*]|на)\s*(\d{1,2})")
 _MAP_TERRAIN_WORDS = ("болото", "вода", "огонь")
+# Тир и роль врага в скобках: «ВРАГ: Гоблин-лучник 15,3 (обычный, дальний)». Скобки
+# нужны потому, что имя врага — свободный текст, и без обёртки слово тира было бы
+# неотличимо от части имени («Сильный удар» — это кто, тир или прозвище?).
+# Только КРУГЛЫЕ: квадратные модель ставит вокруг координат («Скелет 1 [9, 8]»), и
+# принимать их здесь значило бы съедать позицию врага. Пометка обязана содержать букву —
+# «(9, 8)» это координаты в круглых скобках, а не описание угрозы.
+_ENEMY_TRAITS = re.compile(r"\(([^()]{0,40})\)")
+_HAS_LETTER = re.compile(r"[^\W\d_]", re.UNICODE)
 
 
 def _clean_enemy_name(text, ordinal):
@@ -587,14 +595,69 @@ def _split_odd_chains(text):
     return "".join(result)
 
 
+def _mask_traits(text):
+    """Возвращает (текст без скобочных пометок, список (начало, конец, содержимое)).
+
+    Пометки не удаляются, а ЗАМЕНЯЮТСЯ пробелами той же длины: позиции координат в
+    строке остаются прежними, поэтому имя врага по-прежнему вырезается по смещениям
+    пар, и разбор нескольких противников в одной строке не сдвигается.
+    """
+    spans = []
+    masked = list(str(text or ""))
+    for match in _ENEMY_TRAITS.finditer(str(text or "")):
+        content = match.group(1).strip()
+        # Без букв это не описание угрозы, а координаты в круглых скобках.
+        if not _HAS_LETTER.search(content):
+            continue
+        spans.append((match.start(), match.end(), content))
+        for index in range(match.start(), match.end()):
+            masked[index] = " "
+    return "".join(masked), spans
+
+
+def _traits_for(spans, pair_start, pair_end, next_start):
+    """Пометка, относящаяся к этой паре координат, или пустая строка.
+
+    Сначала ищется пометка ПОСЛЕ координат («Гоблин 5,10 (слабый, ближний)») — так пишет
+    модель, если её попросить, — потом перед ними («(сильный) Огр 3,4»): порядок слов в
+    русском свободный, и требовать один вариант значило бы терять параметры врага там,
+    где модель их честно назвала.
+    """
+    for start, end, content in spans:
+        if pair_end <= start < next_start:
+            return content
+    for start, end, content in spans:
+        if end <= pair_start:
+            return content
+    return ""
+
+
+def _enemy_entry(name, pos, traits):
+    """Запись врага. Пустая пометка НЕ кладётся ключом вовсе.
+
+    Не «traits»: «» — потому что запись без пометки обязана выглядеть точно как до
+    шага 3: её сверяют золотые наборы этапа 18, и переворачивать их из-за поля, которого
+    в строке не было, значило бы менять тесты вместо кода.
+    """
+    entry = {"name": name, "pos": pos}
+    return {**entry, "traits": traits} if traits else entry
+
+
 def _parse_enemy_line(tail, ordinal):
-    """Строка «Гоблин-лучник 15,3» → список из {"name", "pos"}. Пустой список — не строка врага.
+    """Строка «Гоблин-лучник 15,3 (обычный, дальний)» → список {"name", "pos", "traits"}.
+
+    Пустой список — не строка врага; ключ traits появляется только когда пометка есть.
 
     Список, а не одна запись: модель регулярно кладёт нескольких противников в одну
     строку («ВРАГ: Гоблин 5,10; Орк 6,11»), и прежний разбор молча оставлял первого.
     Имя каждого — текст ПЕРЕД его парой координат, то есть между концом предыдущей
     пары и началом этой. Так «Гоблин 2 15,3» сохраняет номер в имени, а «Утопленник 5, 10»
     не утаскивает координату в имя из-за пробела после запятой.
+
+    traits — скобочная пометка тира и роли («обычный, дальний»). Слова, а не числа:
+    боевые параметры врага выдаёт таблица в коде (state.enemy_stats), потому что дизбаланс
+    вроде «КД 25 у обычного гоблина» должен быть невозможен по построению, а не
+    отлавливаться проверкой. Здесь только доставка строки — разбор слов живёт в состоянии.
 
     Безымянная пара после первой ПРОПУСКАЕТСЯ: «ВРАГ: Гоблин 5,5 5,6» — это скорее
     вторая клетка того же противника, чем новый враг без имени. Безымянная ПЕРВАЯ пара
@@ -608,20 +671,23 @@ def _parse_enemy_line(tail, ordinal):
     «Скелет 1, 15, 10» — номер в имени, слитый с координатами одной запятой, —
     расшивается заранее в _split_odd_chains по чётности цепочки.
     """
-    text = _split_odd_chains(str(tail or ""))
+    text, spans = _mask_traits(_split_odd_chains(str(tail or "")))
     entries = []
     end = 0
-    for match in _COORD_PAIR.finditer(text):
-        x, y = int(match.group(1)), int(match.group(2))
-        head = text[end:match.start()]
-        end = match.end()
+    pairs = [(m.start(), m.end(), int(m.group(1)), int(m.group(2)))
+             for m in _COORD_PAIR.finditer(text)]
+    for index, (start, stop, x, y) in enumerate(pairs):
+        head = text[end:start]
+        end = stop
         if not _in_range(x, y):
             continue
         bare = not " ".join(head.split()).strip(",;:.-—([{")
         if bare and entries:
             continue
-        entries.append({"name": _clean_enemy_name(head, ordinal + len(entries)),
-                        "pos": [x, y]})
+        next_start = pairs[index + 1][0] if index + 1 < len(pairs) else len(text) + 1
+        entries.append(_enemy_entry(_clean_enemy_name(head, ordinal + len(entries)),
+                                    [x, y],
+                                    _traits_for(spans, start, stop, next_start)))
     if entries:
         return entries
     numbers = _COORD_NUMBER.findall(text)
@@ -633,7 +699,8 @@ def _parse_enemy_line(tail, ordinal):
     # Обрезаем имя по позиции предпоследнего числа именно с конца строки: имя может
     # содержать цифры, и резать надо по координатам, а не по первой цифре.
     cut = text.rindex(numbers[-2], 0, text.rindex(numbers[-1]))
-    return [{"name": _clean_enemy_name(text[:cut], ordinal), "pos": [x, y]}]
+    return [_enemy_entry(_clean_enemy_name(text[:cut], ordinal), [x, y],
+                         _traits_for(spans, cut, len(text), len(text) + 1))]
 
 
 def parse_map_block(argument, lines):
@@ -723,17 +790,22 @@ MOVES_MAX = 12
 
 
 def parse_move_block(argument, lines):
-    """Разбирает тело блока ХОД в список перемещений {"name", "pos"}.
+    """Разбирает тело блока ХОД в список перемещений {"name", "pos", "traits"}.
 
     Возвращает список (возможно пустой). Строки тела:
-        Утопленник1: 6,13
-        Гоблин 2: 5,7
+        Утопленник1: 6,13 (отступает, осторожен)
+        Гоблин 2: 5,7 (сближается, зол)
 
     Имя — всё до пары координат, ровно как у строки врага в parse_map_block: так
     «Гоблин 2» сохраняет номер, а «Утопленник 5, 10» не утаскивает координату в имя.
     Кого можно двигать (только неигрока) и куда (в пределах скорости, не в стену, не в
     занятую клетку) — решает сервер через validate_move. Здесь только форма: парсер о
     сетке и дистанциях не знает.
+
+    traits — скобочная пометка «намерение, настроение» (этап 20). Разбор слов живёт в
+    состоянии (enemy_intent, enemy_mood), здесь только доставка строки: то же разделение,
+    что у тира и роли в блоке КАРТА. Пометки нет — ключа traits нет вовсе, и запись
+    выглядит точно как до этапа 20 (её сверяют золотые наборы этапа 18).
 
     Первая строка блока может прийти в аргументе маркера («ХОД: Гоблин 5,5»), поэтому
     argument тоже разбирается как строка тела.
@@ -756,14 +828,17 @@ def parse_move_block(argument, lines):
         line = _BULLET.sub("", str(raw or "").strip().strip("*_#"))
         if not line:
             continue
-        # Строка врага и строка хода устроены одинаково: имя плюс пара координат,
-        # поэтому разбор переиспользуется целиком.
+        # Строка врага и строка хода устроены одинаково: имя, пара координат и скобочная
+        # пометка, поэтому разбор переиспользуется целиком.
         for entry in _parse_enemy_line(line, len(moves) + 1):
             key = _fold(entry["name"])
             if key in seen:
                 continue
             seen.add(key)
-            moves.append({"name": entry["name"], "pos": entry["pos"]})
+            move = {"name": entry["name"], "pos": entry["pos"]}
+            if entry.get("traits"):
+                move["traits"] = entry["traits"]
+            moves.append(move)
             if len(moves) >= MOVES_MAX:
                 return moves
     return moves

@@ -23,7 +23,7 @@ state_mod.STATE_FILE = tmp
 CALLS = []
 
 
-async def fake_scene(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0):
+async def fake_scene(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0, role=None):
     # secret появился на этапе 3 (/secret), разобранная сцена вместо строки — тоже.
     CALLS.append({"actions": actions, "rolls": rolls, "model": model, "round": state["round"],
                   "secret": set(secret)})

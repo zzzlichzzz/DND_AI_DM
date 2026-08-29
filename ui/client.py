@@ -42,7 +42,12 @@ DEFAULT_PORT = "8765"
 # Версия протокола, которую понимает этот клиент. Сервер присылает свою в limits;
 # несовпадение не рвёт подключение, но честно предупреждат в журнале — разъехавшиеся
 # сборки были причиной «у друга всё видно, а у меня пусто».
-CLIENT_PROTO = 16
+#
+# 19: у заклинаний появилось прицеливание (target/range/radius/friendly_fire в spellbook),
+# у бюджета действий — потраченное (used/reaction_used/move_left), и сервер шлёт тип
+# «confirm» (подтверждение дружественного огня). Старый клиент не сможет ни навести
+# Огненный шар, ни увидеть, что действие израсходовано.
+CLIENT_PROTO = 19
 # Столько же, сколько обрезает сервер, иначе клиент и сервер зовут игрока по-разному.
 NAME_LIMIT = 32
 HINT_OFFLINE = "Подключись, затем опиши персонажа: /desc, /traits, /skills"
@@ -55,12 +60,33 @@ INK, DIM, GOLD, PALE_GOLD = "#f4f1ea", "#aeb6c5", "#d5a85b", "#e8d9b5"
 # conditions здесь НЕТ: это список эффектов со сроками, его печатает conditions_text.
 SHEET_ORDER = (("description", ""), ("traits", "характер"), ("skills", "умения"),
                ("inventory", "при себе"), ("mood", "настроение"))
-# Высота панели боя по умолчанию и ширина-заглушка для подбора клетки до первого
-# показа. Прежняя карта влезала целиком в 260px по высоте — теперь высоту выбирает
-# игрок ползунком, а по умолчанию панель на треть ниже (176), чтобы текст сцены
-# не задыхался.
+# Размеры панели боя. Карта лежит ПОВЕРХ текста сцены в правом верхнем углу, а
+# текст её обтекает — слева, снизу и слева-снизу (решение пользователя). Раньше
+# область сцены делилась сплиттером на две колонки, и под квадратным полем
+# оставался пустой столбец во всю высоту; теперь под картой сразу идёт текст.
+# MAP_DEFAULT_WIDTH/HEIGHT — заявочный размер кадра до первого замера, он же
+# размер-заглушка при подборе клетки. MAP_SCENE_SHARE — доля ПЛОЩАДИ области
+# сцены под карту («всего четверть пространства сцены»). MAP_SIDE_LIMIT —
+# предохранитель по каждой стороне: на вытянутом окне четверть площади сама по
+# себе позволила бы полю занять всю высоту или всю ширину, и обтекать было бы
+# нечем. MAP_GUTTER_PX — зазор между картой и текстом, чтобы буквы не липли к
+# рамке поля.
+MAP_DEFAULT_WIDTH = 320
 MAP_DEFAULT_HEIGHT = 176
-MAP_FALLBACK_WIDTH = 480
+MAP_FALLBACK_WIDTH = 320
+MAP_SCENE_SHARE = 0.25
+MAP_SIDE_LIMIT = 0.6
+MAP_GUTTER_PX = 12
+# Сдвиг карты от кромки текста. Отрицательный x — вглубь от правого края (anchor="ne").
+# Режим отсчёта задан явно (`bordermode="outside"`), потому что по умолчанию place
+# считает от ВНУТРЕННЕЙ области и прибавляет отступы текста (padx/pady=14): после
+# отказа от ScrolledText карта уехала бы на 17px вниз от кромки, а не на 2, как
+# согласовано визуально.
+MAP_PLACE_X = -2
+MAP_PLACE_Y = 2
+# Тег обтекания в тексте сцены: строки под ним получают правый отступ равный
+# ширине карты, и переносятся раньше, оставляя место под поле боя.
+STORY_WRAP_TAG = "beside_map"
 
 # Копия dnd/rules.py:STAT_CODES и dnd/server.py:LIMITS_MESSAGE. Клиенту запрещено
 # импортировать dnd (инвариант 2), а живое подключение сверяет числа сообщением limits —
@@ -763,20 +789,57 @@ class DndClient:
         body.add(right, minsize=220)
         # Метки «Текущая сцена» над полем сцены больше нет: это единственный крупный
         # блок текста слева, подпись лишь занимала строку и поясняла очевидное.
-        # Сплиттер между полем боя и текстом сцены: ползунок (саш) отдаёт игроку
-        # выбор, что ему важнее видеть в этот момент. Вне боя верхняя панель спрятана
-        # (paneconfigure hide), и сцена занимает всё; при бое панель возвращается
-        # с той высотой, которую игрок выставил ранее.
-        self.scene_split = tk.PanedWindow(left, orient="vertical", bg="#171a21",
-                                          sashwidth=6, sashrelief="flat")
-        self.scene_split.pack(fill="both", expand=True)
-        self.map_wrap = tk.Frame(self.scene_split, bg="#11141a", height=MAP_DEFAULT_HEIGHT)
+        #
+        # КОМПОНОВКА СЦЕНЫ: текст занимает область целиком, карта боя лежит ПОВЕРХ
+        # него в правом верхнем углу, а текст её ОБТЕКАЕТ — слева, снизу и слева-снизу
+        # (решение пользователя). Прошлая версия делила область сплиттером на две
+        # колонки: карта справа, текст слева. Поле квадратное, поэтому под картой
+        # оставался пустой столбец во всю высоту — ровно то, что пользователь просил
+        # убрать. Сплиттера здесь больше нет: обтекание в двух колонках недостижимо,
+        # одна панель не может быть L-образной.
+        #
+        # Обтекание сделано правым отступом (tag -rmargin) у верхних строк текста:
+        # они переносятся раньше, оставляя справа полосу под карту; ниже карты отступ
+        # снимается и строки идут во всю ширину. Это тот же приём, которым обтекание
+        # рисует браузер, только границу приходится считать самим — см. reflow_story.
+        self.scene_area = tk.Frame(left, bg="#171a21")
+        self.scene_area.pack(fill="both", expand=True)
         # Заявочная высота минимальна НАМЕРЕННО: это нижний предел раскладки, а не
         # видимый размер — сцена растягивается через expand на всё, что осталось.
-        # Большая заявка суммировалась с журналом и картой в высоту, которой нет
-        # даже на большом мониторе.
-        self.story = scrolledtext.ScrolledText(self.scene_split, height=2, wrap="word", bg="#20252f", fg="#f4f1ea", insertbackground="white", relief="flat", padx=14, pady=14, font=("Segoe UI", 12))
+        # Большая заявка суммировалась с журналом в высоту, которой нет даже на
+        # большом мониторе. width заявочная по той же причине: без неё Text просит
+        # 80 знаков (~700px) и раздувает левую колонку.
+        # Сцена — обычный tk.Text, а НЕ ScrolledText (решение пользователя): полосы
+        # прокрутки у неё быть не должно. Прокрутка при этом работает — колесо, Home/End
+        # и клавиши листания висят на биндингах класса Text и от полосы не зависят.
+        # Раньше здесь стоял ScrolledText, и белая полоса справа мешала: она отъедала
+        # ширину у текста и лезла в глаза посреди сцены. Журналы в правой колонке
+        # полосы сохранили — там она к месту, записи листают часто и целенаправленно.
+        self.story = tk.Text(self.scene_area, height=2, width=20, wrap="word", bg="#20252f", fg="#f4f1ea", insertbackground="white", relief="flat", padx=14, pady=14, font=("Segoe UI", 12))
         self.story.configure(state="disabled")
+        self.story.pack(fill="both", expand=True)
+        # Тег обтекания: правый отступ строк рядом с картой. Значение выставляется
+        # в reflow_story по фактическому размеру поля.
+        self.story.tag_configure(STORY_WRAP_TAG, rmargin=0)
+        # Прокрутка сцены двигает строки под неподвижной картой, поэтому обтекание
+        # надо пересчитывать. У чистого Text обработчик свободен (двигать ползунок
+        # больше некому), поэтому вешаем свой напрямую.
+        self.story.configure(yscrollcommand=self._on_story_scroll)
+        # Карта боя создаётся ПОСЛЕ текста, чтобы лежать выше него в порядке
+        # наложения, и размещается через place — единственный менеджер, который
+        # позволяет виджету висеть над упакованным соседом. Кадр держит РОВНО размер
+        # поля: пустоты под картой больше нет, ниже сразу идёт текст сцены.
+        self.map_wrap = tk.Frame(self.scene_area, bg="#11141a",
+                                 width=MAP_DEFAULT_WIDTH, height=MAP_DEFAULT_HEIGHT)
+        # Размер кадра держим ЗА холстом: без этого Frame берёт запрос у ребёнка,
+        # холст — у подобранной клетки, а клетка считается от размера кадра.
+        # Замкнутый круг раздувал карту и отжимал текст сцены до пары слов в строке.
+        self.map_wrap.pack_propagate(False)
+        # Смена размера области сцены меняет и подобранную клетку, и границу
+        # обтекания. Слушаем ОБЛАСТЬ, а не холст: холст теперь сам следует за
+        # клеткой, и его Configure — следствие, а не причина.
+        self._map_last_box = (0, 0)
+        self.scene_area.bind("<Configure>", self._on_scene_resize)
         # Личный блок отличается цветом и курсивом: иначе игрок не видит границу между
         # тем, что знают все, и тем, что знает только он.
         self.story.tag_configure("private_header", foreground=GOLD, spacing1=12, spacing3=4,
@@ -801,18 +864,9 @@ class DndClient:
         # рядом с «Мой журнал»: два потока текста (личные записи и общий журнал)
         # теснились под сценой и отъедали высоту у поля боя. Теперь левая колонка —
         # только сцена, карта и ввод. Метки «Журнал» здесь тоже больше нет.
-        # Сцена добавляется в сплиттер ПОСЛЕ нижнего блока: pack раздаёт место по
-        # порядку упаковки, и только так нижний блок гарантированно получает своё
-        # раньше. В тесноте сцена жмётся (она прокручивается), а ввод и журнал
-        # остаются на месте.
-        # Порядок панелей: КАРТА сверху, текст под ней — саш между ними двигает
-        # игрок. Карта добавляется первой, чтобы быть верхним сегментом.
-        self.scene_split.add(self.map_wrap, minsize=70, sticky="nsew")
-        self.scene_split.add(self.story, stretch="always", minsize=64,
-                             sticky="nsew")
-        # Карта вне боя спрятана, но панель жива: высота, выставленная ползунком,
-        # сохраняется до следующего боя.
-        self.scene_split.paneconfigure(self.map_wrap, hide=True)
+        # Карта вне боя просто снимается с place, а её кадр остаётся жив: холст,
+        # прокрутка и подобранная клетка доживают до следующего боя.
+        self.map_wrap.place_forget()
         # Кнопки «Завершить раунд» здесь БОЛЬШЕ НЕТ: раунд начинается сам, когда заявились
         # все, кто мог. Она была лишним шагом — игроки всё равно жали её сразу после
         # последней заявки. Команда /go на сервере осталась: ею хост запускает раунд
@@ -823,6 +877,10 @@ class DndClient:
         # видна всегда — вкладки переключают только правую колонку.
         self.battle_canvas = None
         self._unit_anims = {}
+        # Заклинание, которым игрок целится прямо сейчас, или None. Запись — та же, что
+        # пришла в spellbook: клиенту нужны из неё radius (что подсветить) и target
+        # (что спрашивать). Правила по-прежнему на сервере — прицел только рисует.
+        self.aiming = None
         # Поколение анимации на юнит: защита от расслоения при быстрых кликах.
         self._anim_gen = {}
         self.active_tab = "группа"
@@ -892,14 +950,17 @@ class DndClient:
             self.journal_buttons[key] = button
         journal_body = tk.Frame(group, bg="#20252f")
         journal_body.pack(fill="x")
-        self.knowledge = scrolledtext.ScrolledText(journal_body, height=8, wrap="word", bg="#11141a",
+        # width заявочная и НАМЕРЕННО мала: по умолчанию ScrolledText просит 80 знаков
+        # (~520px), и правая колонка раздувалась до половины окна, хотя карточки игроков
+        # свёрстаны под wraplength=200. Отобранная ширина уходит тексту сцены и карте.
+        self.knowledge = scrolledtext.ScrolledText(journal_body, height=8, width=24, wrap="word", bg="#11141a",
                                                   fg=DIM, relief="flat", state="disabled",
                                                   font=("Segoe UI", 9), padx=6, pady=6)
         self.knowledge.tag_configure("secret", foreground=GOLD)
         self.knowledge.tag_configure("common", foreground=DIM)
         self.knowledge.tag_configure("nothing", foreground="#6b7280", font=("Segoe UI", 9, "italic"))
         # Журнал игры (общий поток): переехал из-под сцены сюда, в подвкладку.
-        self.log = scrolledtext.ScrolledText(journal_body, height=8, wrap="word", bg="#11141a",
+        self.log = scrolledtext.ScrolledText(journal_body, height=8, width=24, wrap="word", bg="#11141a",
                                              fg="#aeb6c5", relief="flat", state="disabled",
                                              font=("Segoe UI", 9), padx=6, pady=6)
         # Прибыль и убыль предметов красим: с этапа 8 сумку меняет рассказчик, и в общем
@@ -924,6 +985,14 @@ class DndClient:
         skills = self.tabs["скиллы"]
         tk.Label(skills, text="Способности", fg="#f4f1ea", bg="#20252f",
                  font=("Segoe UI", 13, "bold"), anchor="w").pack(fill="x", pady=(4, 8))
+        # Строка ресурсов ОДНОЙ линией над витриной (запрос пользователя):
+        # «Манна[5\10], действие[1\1], доп.действие[1\1]». Здесь, а не в карточке
+        # игрока, потому что решение «чем ударить» принимается глядя на квадраты, и
+        # остаток ресурсов должен быть в том же взгляде. Числа приходят от сервера:
+        # манна из карточки, бюджет действий полем action_budget (протокол 17).
+        self.resources_label = tk.Label(skills, text="", fg="#aeb6c5", bg="#20252f",
+                                        anchor="w", font=("Segoe UI", 9))
+        self.resources_label.pack(fill="x", pady=(0, 8))
         # Контейнер перерисовывается целиком в render_skills при каждом state:
         # серый/цветной статус квадрата зависит от текущей манны.
         self.skills_body = tk.Frame(skills, bg="#20252f")
@@ -1011,10 +1080,9 @@ class DndClient:
     def _draw_battle_map(self, battle):
         width = battle.get("width", 20)
         height = battle.get("height", 20)
-        # Клетка подгоняется под ДОСТУПНУЮ ширину панели, а не под выдуманный лимит:
-        # карта тянется на всю колонку, и сжимать её до 380px значило бы дарить
-        # половину окна пустоте. Высота карты фиксирована ползунком (сашем) сплиттера,
-        # поэтому по вертикали карта может не влезть — это нормально, поле листается.
+        # Клетка подбирается под ЧЕТВЕРТЬ площади сцены (половина стороны по каждой
+        # оси): карта лежит поверх текста в правом верхнем углу, а текст её обтекает.
+        # Кадр держит РОВНО размер поля — пустоты под картой нет, ниже сразу текст.
         if self.battle_canvas is None:
             self.battle_canvas = tk.Canvas(
                 self.map_wrap, bg="#11141a", highlightthickness=1,
@@ -1022,8 +1090,14 @@ class DndClient:
                 height=MAP_DEFAULT_HEIGHT)
             cv_new = self.battle_canvas
             cv_new.bind("<Button-1>", self._on_canvas_click)
+            # Движение мыши нужно только прицелу: он рисует красную площадь под
+            # курсором. Обработчик дешёвый и выходит сразу, когда прицел выключен.
+            cv_new.bind("<Motion>", self._on_canvas_motion)
+            # Правая кнопка снимает прицел: выйти из режима, не выстрелив.
+            cv_new.bind("<Button-3>", lambda _e: self.cancel_aim("прицел снят"))
             # Прокрутка поля: колесо — вверх/вниз, Shift+колесо и наклон колеса —
-            # вбок. Средняя кнопка (нажатое колесо) тащит карту как рукой.
+            # вбок. Средняя кнопка (нажатое колесо) тащит карту как рукой. Остаётся
+            # на случай, когда окно слишком узкое и поле всё же не влезло целиком.
             for seq in ("<MouseWheel>", "<Shift-MouseWheel>"):
                 cv_new.bind(seq, self._on_map_wheel)
             # Button-4/5 — прокрутка колесом на Linux-подобных платформах.
@@ -1033,26 +1107,42 @@ class DndClient:
             cv_new.bind("<Shift-Button-5>", lambda e: cv_new.xview_scroll(3, "units"))
             cv_new.bind("<Button-2>", lambda e: cv_new.scan_mark(e.x, e.y))
             cv_new.bind("<B2-Motion>", lambda e: cv_new.scan_dragto(e.x, e.y, gain=1))
-            # Смена ширины панели меняет подобранную клетку — перерисовываемся.
-            cv_new.bind("<Configure>", self._on_map_resize)
             cv_new.configure(yscrollincrement=36, xscrollincrement=36)
-            cv_new.pack(fill="both", expand=True)
+            # Холст заполняет кадр целиком, а кадр подогнан под поле: лишнего холста
+            # под сеткой не остаётся. Ужимать холст по содержимому нельзя —
+            # pack_propagate у кадра выключен именно чтобы разорвать круг
+            # «кадр от холста, холст от клетки, клетка от кадра».
+            cv_new.pack(side="top", fill="both", expand=True)
             self._battle_w = width
             self._battle_h = height
             self._battle_cell = max(10, min(28, MAP_FALLBACK_WIDTH // width))
-            self._map_last_w = 0
+            self._map_last_box = (0, 0)
             self._unit_anims = {}
             self._anim_gen = {}
 
         cv = self.battle_canvas
 
-        # Если размер карты или ширина панели сменились — пересборка и новая клетка.
-        avail_w = cv.winfo_width()
-        if avail_w <= 80:
-            # Холст ещё не отображён (первый кадр): берём типичную ширину колонки,
-            # следующий <Configure> после показа уточнит клетку сам.
-            avail_w = MAP_FALLBACK_WIDTH
-        cell = max(10, min(28, avail_w // width))
+        # Бюджет карты — ЧЕТВЕРТЬ ПЛОЩАДИ сцены (MAP_SCENE_SHARE). Считаем через
+        # площадь, а не «половина стороны по каждой оси»: поле квадратное, сцена —
+        # нет, и от половины ширины с половиной высоты выходила бы то седьмая часть
+        # площади, то треть, смотря какое окно. Наибольшая клетка, при которой поле
+        # укладывается в долю площади: cell = sqrt(share*W*H / (w*h)).
+        # Спрашиваем размер У ОБЛАСТИ СЦЕНЫ, а не у холста: холст теперь сам зависит
+        # от подобранной клетки, и его размер — это прошлый кадр, а не свободное место.
+        scene_w = self.scene_area.winfo_width()
+        scene_h = self.scene_area.winfo_height()
+        if scene_w <= 80:
+            scene_w = MAP_FALLBACK_WIDTH * 2
+        if scene_h <= 80:
+            scene_h = MAP_DEFAULT_HEIGHT * 2
+        area_budget = scene_w * scene_h * MAP_SCENE_SHARE
+        by_area = int((area_budget / max(1, width * height)) ** 0.5)
+        # Предохранители по сторонам: на вытянутом окне доля площади сама по себе
+        # позволила бы карте занять всю высоту или всю ширину, и текст остался бы
+        # без места для обтекания.
+        by_side = min(int(scene_w * MAP_SIDE_LIMIT) // width,
+                      int(scene_h * MAP_SIDE_LIMIT) // height)
+        cell = max(10, min(28, by_area, by_side))
         map_px_w = width * cell
         map_px_h = height * cell
         if cell != getattr(self, "_battle_cell", 0) or \
@@ -1064,6 +1154,13 @@ class DndClient:
             self._battle_cell = cell
             self._battle_w = width
             self._battle_h = height
+        # Кадр ровно по полю плюс рамка холста (highlightthickness по 1 с каждой
+        # стороны). Если поле не влезло даже минимальной клеткой — кадр ограничен
+        # сторонами сцены, а остаток поля листается колесом.
+        frame_w = min(int(scene_w * MAP_SIDE_LIMIT), map_px_w + 2)
+        frame_h = min(int(scene_h * MAP_SIDE_LIMIT), map_px_h + 2)
+        self.map_wrap.configure(width=frame_w, height=frame_h)
+        self._place_battle_map(frame_w, frame_h)
         try:
             # Вся карта живёт в scrollregion; видимое окно в неё листается колесом.
             cv.configure(scrollregion=(0, 0, map_px_w, map_px_h))
@@ -1174,32 +1271,43 @@ class DndClient:
                                      font=("Segoe UI", max(6, cell // 4)))
             # Записываем СРАЗУ, а не по завершении: следующее состояние может прийти
             # раньше конца анимации, и оно обязано найти живую фигурку, а не удалённую.
+            # Параметры кадра лежат здесь же: кадр — МЕТОД класса, и ему передаётся
+            # одна запись вместо десятка позиционных аргументов.
             record = {"oval_id": oval_id, "text_id": text_id,
-                      "from_x": start_px, "from_y": start_py}
+                      "from_x": start_px, "from_y": start_py,
+                      "canvas": cv, "radius": r, "steps": steps,
+                      "interval": interval_ms,
+                      "start": (start_px, start_py),
+                      "target": (target_px, target_py)}
             self._unit_anims[key] = record
+            self._animate_unit(record, key, gen, 0)
 
-            def animate(step, oid=oval_id, tid=text_id, sx=start_px, sy=start_py,
-                        ex=target_px, ey=target_py, nm=key, g=gen, rec=record):
-                # Чужое поколение — эта цепочка пережита новой волной, молча гасим.
-                if self._anim_gen.get(nm) != g:
-                    return
-                t = step / steps
-                cx = sx + (ex - sx) * t
-                cy = sy + (ey - sy) * t
-                try:
-                    cv.coords(oid, cx - r, cy - r, cx + r, cy + r)
-                    cv.coords(tid, cx, cy + r + 8)
-                except tk.TclError:
-                    # Холст пересобрали посреди анимации — кадр просто пропускаем.
-                    return
-                rec["from_x"], rec["from_y"] = cx, cy
-                if step < steps:
-                    rec["after_id"] = self.root.after(
-                        interval_ms, lambda s=step + 1: animate(s))
-                else:
-                    rec.pop("after_id", None)
-
-            animate(0)
+        # Полоски здоровья врагов. Отдельным слоем и БЕЗ анимации: полоска нужна для
+        # решения «добивать или отойти», и читаться она должна сразу, а не догонять
+        # фигурку 300 мс. Числа приходят от сервера готовыми (клиент не импортирует dnd);
+        # у игроков полоски нет — их здоровье видно в панели отряда цифрами.
+        cv.delete("hp_layer")
+        bar_h = max(2, cell // 6)
+        for name, unit in units.items():
+            if unit.get("is_player"):
+                continue
+            hp = unit.get("hp")
+            top = unit.get("max_hp")
+            if not isinstance(hp, int) or not isinstance(top, int) or top <= 0:
+                continue
+            share = max(0.0, min(1.0, hp / top))
+            x0 = unit["pos"][0] * cell + 2
+            x1 = (unit["pos"][0] + 1) * cell - 2
+            y0 = unit["pos"][1] * cell + 1
+            cv.create_rectangle(x0, y0, x1, y0 + bar_h,
+                                fill="#3a1c1c", outline="", tags="hp_layer")
+            if share > 0:
+                # Цвет по остатку: зелёный, жёлтый, красный. Тот же смысл, что у слова
+                # состояния в промпте, — видно, кто на исходе, без чтения чисел.
+                color = "#4caf50" if share > 0.5 else ("#d4a017" if share > 0.25
+                                                       else "#e0555f")
+                cv.create_rectangle(x0, y0, x0 + (x1 - x0) * share, y0 + bar_h,
+                                    fill=color, outline="", tags="hp_layer")
 
         # Порядок слоёв: подсветка ниже юнитов, сетка ниже подсветки. Иначе синие
         # квадраты рисуются поверх фигурок и прячут их.
@@ -1222,6 +1330,47 @@ class DndClient:
                     pass
             cv.delete(info["oval_id"])
             cv.delete(info["text_id"])
+
+    def _animate_unit(self, record, key, gen, step):
+        """Один кадр анимации юнита. Метод, а НЕ вложенная функция — и это баг-фикс.
+
+        Раньше кадр был замыканием, объявленным внутри цикла по юнитам, и рекурсивный
+        вызов шёл через `lambda s=step+1: animate(s)`. Имя `animate` в этой lambda
+        разрешалось ПОЗДНО — в момент срабатывания таймера, из окружения цикла, где
+        оно к тому времени указывало на замыкание ПОСЛЕДНЕГО юнита. Поэтому второй
+        кадр первого врага двигал уже второго врага (своими sx/sy по умолчанию), а
+        первый застывал на месте после нулевого кадра. Отсюда жалоба живой партии:
+        «один противник походил, второй долго стоит, пока что-то не случится» —
+        второй доезжал только на следующей полной перерисовке, то есть на следующем
+        состоянии от сервера. Модель тут не виновата: запрос был один и правильный,
+        ломалась именно отрисовка.
+
+        Проверка поколения остаётся: колбэки, уже стоящие в очереди Tk, отменить
+        нельзя, но им можно запретить работать.
+        """
+        if self._anim_gen.get(key) != gen:
+            return
+        cv = record["canvas"]
+        r = record["radius"]
+        steps = record["steps"]
+        sx, sy = record["start"]
+        ex, ey = record["target"]
+        t = step / steps
+        cx = sx + (ex - sx) * t
+        cy = sy + (ey - sy) * t
+        try:
+            cv.coords(record["oval_id"], cx - r, cy - r, cx + r, cy + r)
+            cv.coords(record["text_id"], cx, cy + r + 8)
+        except tk.TclError:
+            # Холст пересобрали посреди анимации — кадр просто пропускаем.
+            return
+        record["from_x"], record["from_y"] = cx, cy
+        if step < steps:
+            record["after_id"] = self.root.after(
+                record["interval"],
+                lambda: self._animate_unit(record, key, gen, step + 1))
+        else:
+            record.pop("after_id", None)
 
     def _highlight_reach(self, cv, cell):
         """Рисует достижимые клетки из списка, присланного сервером.
@@ -1265,15 +1414,144 @@ class DndClient:
         except tk.TclError:
             pass
 
-    def _on_map_resize(self, event):
-        """Смена ширины панели меняет подобранную клетку — перерисовка.
+    def _place_battle_map(self, frame_w, frame_h):
+        """Кладёт карту в правый верхний угол ТЕКСТА сцены и обновляет обтекание.
+
+        place, а не pack: только он даёт виджету висеть НАД упакованным соседом.
+        in_=self.story принципиально: якорь берётся от самого текстового поля — карта
+        обязана стоять у кромки ТЕКСТА, а не у кромки области, у которой могут быть
+        свои отступы.
+
+        bordermode="outside" задан явно. По умолчанию place отсчитывает от внутренней
+        области, куда Tk включает `padx/pady` текста (по 14), и карта уезжала на 17px
+        вниз от кромки вместо согласованных двух. Пока сцена была ScrolledText, разницы
+        не было видно: там текст лежал во вложенном кадре, и отступы в отсчёт не попадали.
+        """
+        try:
+            self.map_wrap.place(in_=self.story, relx=1.0, x=MAP_PLACE_X, y=MAP_PLACE_Y,
+                                anchor="ne", bordermode="outside")
+        except tk.TclError:
+            return
+        self.reflow_story(frame_w, frame_h)
+
+    def hide_battle_map(self):
+        """Снимает карту с места и распускает обтекание текста.
+
+        Кадр и холст остаются живы: подобранная клетка и позиция прокрутки
+        доживают до следующего боя.
+        """
+        try:
+            self.map_wrap.place_forget()
+        except tk.TclError:
+            pass
+        self.reflow_story(0, 0)
+
+    def reflow_story(self, frame_w, frame_h):
+        """Обтекание: строки сцены рядом с картой получают правый отступ.
+
+        Обтекания в tkinter нет, поэтому считаем сами. Приём: тег с -rmargin
+        сужает строки, к которым применён, — они переносятся раньше, и справа
+        остаётся полоса под карту. Тег нужен только на строках, попадающих в высоту
+        карты; ниже её текст идёт во всю ширину. Так и получается L-образная область
+        текста: слева от карты, под ней и слева-снизу.
+
+        Здесь тег вешается на ВЕСЬ текст, а лишнее снимается вторым проходом
+        (_trim_story_wrap) в момент простоя Tk. Разделение обязательно: границу
+        считать можно только по фактической геометрии строк, а она пересчитывается
+        уже после того, как тег изменил перенос. Считать её же в этом вызове —
+        значит спрашивать раскладку, которой ещё нет: первая попытка так и дала
+        границу в 14 символов вместо четырнадцати строк.
+        """
+        story = getattr(self, "story", None)
+        if story is None:
+            return
+        try:
+            story.tag_remove(STORY_WRAP_TAG, "1.0", "end")
+            if frame_w <= 0 or frame_h <= 0:
+                story.tag_configure(STORY_WRAP_TAG, rmargin=0)
+                self._wrap_limit_px = 0
+                return
+            story.tag_configure(STORY_WRAP_TAG, rmargin=frame_w + MAP_GUTTER_PX)
+            story.tag_add(STORY_WRAP_TAG, "1.0", "end")
+            self._wrap_limit_px = frame_h + 2
+            self.root.after_idle(self._trim_story_wrap)
+        except tk.TclError:
+            pass
+
+    def _trim_story_wrap(self):
+        """Оставляет отступ обтекания только на строках, стоящих РЯДОМ с картой.
+
+        Границы считаются в ЭКРАННЫХ координатах поля, а не от начала текста:
+        карта висит у верхнего края и при прокрутке не двигается, поэтому обтекать
+        её должны те строки, которые сейчас видны в верхней части поля. Первая
+        строка берётся по индексу «@0,0» — это верхняя видимая, а не первая в
+        тексте; без этого прокрученная сцена теряла обтекание целиком и заезжала
+        под карту.
+
+        Идём по ОТОБРАЖАЕМЫМ строкам: при wrap="word" абзац — одна логическая
+        строка, и логические индексы здесь бесполезны.
+        """
+        story = getattr(self, "story", None)
+        limit = getattr(self, "_wrap_limit_px", 0)
+        if story is None or limit <= 0:
+            return
+        if getattr(self, "_wrap_busy", False):
+            # Перевешивание тега само меняет раскладку и дёргает прокрутку, а та
+            # просит новый пересчёт. Без этого замка проход вызывал бы сам себя.
+            return
+        self._wrap_busy = True
+        try:
+            top = story.index("@0,0")
+            index = top
+            for _ in range(400):
+                info = story.dlineinfo(index)
+                if info is None:
+                    break
+                if info[1] >= limit:
+                    break
+                nxt = story.index(f"{index} + 1 display lines")
+                if nxt == index:
+                    break
+                index = nxt
+            # Обтекание ровно на видимой верхней полосе: ниже карты отступ не нужен.
+            #
+            # Со строк ВЫШЕ окна тег не снимается, и это не небрежность. Снятие правого
+            # отступа меняет перенос, то есть высоту текста, лежащего выше видимой
+            # области, — а прокрутка Tk отсчитывается от этой высоты. После такой правки
+            # первая доля yview уезжала в минус (замерено −0.10), и следующее колесо
+            # крутило от испорченного начала отсчёта: сцена «прокручивалась вверх» из
+            # нулевого положения. Строки выше окна всё равно не видны, а лишний отступ
+            # на них ничего не портит: вернувшись к верху, игрок увидит те же обтекающие
+            # строки, что и раньше.
+            story.tag_add(STORY_WRAP_TAG, top, index)
+            story.tag_remove(STORY_WRAP_TAG, index, "end")
+        except tk.TclError:
+            pass
+        finally:
+            self._wrap_busy = False
+
+    def _on_story_scroll(self, first, last):
+        """Прокрутка сцены сдвигает строки под неподвижной картой.
+
+        Полосы прокрутки у сцены нет намеренно (см. создание self.story), поэтому
+        обработчик занят только пересчётом обтекания: двигать ползунок больше некому.
+        Без пересчёта достаточно было прокрутить длинную сцену на пару строк, чтобы
+        широкие строки уехали под карту.
+        """
+        if getattr(self, "_wrap_limit_px", 0) > 0 and not getattr(self, "_wrap_busy", False):
+            self.root.after_idle(self._trim_story_wrap)
+
+    def _on_scene_resize(self, event):
+        """Смена размера области сцены меняет и клетку, и обтекание — перерисовка.
 
         Debounce через after_idle: Configure сыплется пачками при перетаскивании
-        саша и границ окна, полная перерисовка на каждый пиксель не нужна.
+        границ окна и саша между колонками, полная перерисовка на каждый пиксель
+        не нужна.
         """
-        if event.width == getattr(self, "_map_last_w", 0):
+        box = (event.width, event.height)
+        if box == getattr(self, "_map_last_box", (0, 0)):
             return
-        self._map_last_w = event.width
+        self._map_last_box = box
         self.root.after_idle(self._redraw_map_after_resize)
 
     def _redraw_map_after_resize(self):
@@ -1311,9 +1589,28 @@ class DndClient:
         gx, gy = int(cv.canvasx(event.x) // cell), int(cv.canvasy(event.y) // cell)
         if not (0 <= gx < battle.get("width", 20) and 0 <= gy < battle.get("height", 20)):
             return
+        # Прицеливание заклинанием перехватывает клик ПЕРВЫМ: пока прицел включён, карта
+        # означает «куда колдую», а не «куда иду» и не «кого бью». Иначе клик по врагу
+        # с наведённым шаром ушёл бы обычной атакой.
+        if isinstance(self.aiming, dict):
+            self.finish_aim(gx, gy, units)
+            return
         here = units[self.name].get("pos") or [0, 0]
         if [gx, gy] == [here[0], here[1]]:
             return
+        # Клик по врагу — АТАКА, а не попытка встать в его клетку. Отдельной кнопки нет
+        # намеренно: цель выбирается там, где игрок на неё смотрит, а занятая клетка всё
+        # равно недостижима для хода, то есть этот клик раньше просто ничего не делал.
+        # Право на удар (дальность, стена, осталось ли действие) проверяет СЕРВЕР —
+        # клиент не знает правил и не должен угадывать отказ.
+        for unit_name, unit in units.items():
+            if unit.get("is_player"):
+                continue
+            pos = unit.get("pos") or []
+            if len(pos) >= 2 and [pos[0], pos[1]] == [gx, gy]:
+                diag.info(f"атака {self.name} -> {unit_name} [{gx},{gy}]")
+                self.send(f"/attack {unit_name}")
+                return
         reach = {(c[0], c[1]) for c in (self.state.get("reach") or [])}
         if (gx, gy) not in reach:
             # Пустой reach — частая причина «клик не работает»: либо заявка уже
@@ -1328,6 +1625,73 @@ class DndClient:
             return
         diag.info(f"перемещение {self.name}: [{here[0]},{here[1]}] -> [{gx},{gy}]")
         self.send(f"/battle move {self.name} {gx} {gy}")
+
+    def finish_aim(self, gx, gy, units):
+        """Клик по карте с наведённым заклинанием: отправляет /cast и снимает прицел.
+
+        Законность (дальность, стена, осталось ли действие, кого накроет) проверяет
+        СЕРВЕР — клиент правил не знает. Он лишь переводит клик в понятную команду:
+        по существу — имя цели, по клетке — координаты.
+        """
+        entry = self.aiming if isinstance(self.aiming, dict) else {}
+        name = str(entry.get("name") or "")
+        kind = str(entry.get("target") or "нет")
+        if kind == "существо":
+            for unit_name, unit in (units or {}).items():
+                if unit.get("is_player"):
+                    continue
+                pos = unit.get("pos") or []
+                if len(pos) >= 2 and [pos[0], pos[1]] == [gx, gy]:
+                    diag.info(f"каст {name} по {unit_name} [{gx},{gy}]")
+                    self.send(f"/cast {name} {unit_name}")
+                    self.cancel_aim()
+                    return
+            # Пустая клетка при наведении на существо — не команда, а промах мышью.
+            # Прицел остаётся включённым: игрок явно хотел выбрать цель.
+            self.status.configure(text=f"{name} наводится на существо — щёлкни по врагу")
+            return
+        diag.info(f"каст {name} в клетку [{gx},{gy}]")
+        self.send(f"/cast {name} {gx} {gy}")
+        self.cancel_aim()
+
+    def _on_canvas_motion(self, event):
+        """Подсветка площади под курсором, пока включён прицел.
+
+        Красным, как и договорено: «наведение Огненного шара показывает площадь красным».
+        Геометрию клиент считает САМ и только для картинки — круг того же радиуса, что
+        прислал сервер. Стены он при этом не учитывает: обрезание площади камнем — это
+        правило, и решает его сервер при применении. Показывать «предполагаемый» круг
+        честнее, чем угадывать правило и разойтись с настоящим взрывом.
+        """
+        if not isinstance(self.aiming, dict) or self.battle_canvas is None:
+            return
+        radius = int(self.aiming.get("radius") or 0)
+        cv = self.battle_canvas
+        cv.delete("aim_layer")
+        if radius <= 0:
+            return
+        cell = getattr(self, "_battle_cell", 16)
+        battle = (self.state or {}).get("battle") or {}
+        width = battle.get("width", 20)
+        height = battle.get("height", 20)
+        cx, cy = int(cv.canvasx(event.x) // cell), int(cv.canvasy(event.y) // cell)
+        if not (0 <= cx < width and 0 <= cy < height):
+            return
+        limit = radius * radius
+        for y in range(cy - radius, cy + radius + 1):
+            for x in range(cx - radius, cx + radius + 1):
+                if not (0 <= x < width and 0 <= y < height):
+                    continue
+                if (x - cx) ** 2 + (y - cy) ** 2 > limit:
+                    continue
+                cv.create_rectangle(x * cell + 1, y * cell + 1,
+                                    (x + 1) * cell - 1, (y + 1) * cell - 1,
+                                    outline="#e0555f", width=1, fill="#4a1414",
+                                    tags="aim_layer")
+        # Ниже фигурок, но выше сетки: пятно не должно прятать тех, кого накроет.
+        cv.tag_lower("aim_layer")
+        cv.tag_lower("move_radius")
+        cv.tag_lower("grid_layer")
 
     def open_settings(self):
         """Окно настроек партии. Пока здесь только сложность, окно заводится с запасом:
@@ -1554,6 +1918,11 @@ class DndClient:
             self.story.insert("end", f"\n{PRIVATE_HEADER}\n", "private_header")
             self.story.insert("end", private, "private")
         self.story.configure(state="disabled")
+        # Текст заменён целиком, вместе с ним стёрся и тег обтекания — вешаем заново
+        # по текущему размеру карты. Без этого новая сцена заезжала бы под поле боя.
+        if self.map_wrap.winfo_manager() == "place":
+            self.reflow_story(self.map_wrap.winfo_reqwidth(),
+                              self.map_wrap.winfo_reqheight())
         self.mirror_private(private)
 
     def mirror_private(self, private):
@@ -1698,6 +2067,7 @@ class DndClient:
             mana = int(me.get("mana") or 0)
         except (TypeError, ValueError):
             mana = 0
+        self.render_resources(me)
         # spellbook уже отобран сервером (известные + открытые по уровню). Раскладываем
         # по кругам для разделительных полос; порядок внутри — как прислал сервер.
         spellbook = self.state.get("spellbook") if isinstance(self.state, dict) else None
@@ -1764,19 +2134,136 @@ class DndClient:
                 face = tk.Label(cell, text=name[:1].upper(), fg=fg, bg="#2d3440",
                                 font=("Segoe UI", 12, "bold"))
                 face.pack(expand=True, fill="both")
+                # Клик по квадрату: заклинание без цели уходит сразу, наводимое включает
+                # прицеливание по карте (этап 21). Куда наводить, говорит сервер полем
+                # target — клиент правил не знает и не угадывает.
+                if affordable:
+                    face.bind("<Button-1>",
+                              lambda _e, item=entry: self.begin_aim(item))
                 # Тултип: название → стоимость → урон → описание, разделённые линиями.
                 damage = entry.get("damage")
                 damage_kind = entry.get("damage_kind") or ""
                 cost_text = "бесплатно" if cost == 0 else f"{cost} манны"
                 damage_line = (f"{damage} {damage_kind}".strip() if damage else "нет")
                 line = "\u2500" * 22
+                # Прицеливание в тултипе: игрок должен видеть, что шар накроет круг
+                # радиусом 4 и задевает своих, ДО того как ткнёт им в толпу.
+                aim = {"существо": "цель на карте", "клетка": "точка на карте",
+                       "себя": "на себя", "нет": "без цели"}.get(
+                    str(entry.get("target") or "нет"), "без цели")
+                radius = int(entry.get("radius") or 0)
+                reach = int(entry.get("range") or 0)
+                aim_line = aim + (f", дальность {reach}" if reach and aim not in
+                                  ("на себя", "без цели") else "")
+                if radius:
+                    aim_line += (f", радиус {radius}"
+                                 + (", задевает своих"
+                                    if entry.get("friendly_fire") else ""))
                 text = (f"{name}\n{line}\n"
                         f"Стоимость: {cost_text}\n{line}\n"
                         f"Урон: {damage_line}\n{line}\n"
+                        f"Наведение: {aim_line}\n{line}\n"
                         f"{entry.get('description') or ''}")
                 # Тултип на заполняющем ярлыке, а не на рамке: <Leave> рамки срабатывает
                 # при переходе курсора на дочерний виджет, и тултип на рамке мигал бы.
                 Tooltip(face, text)
+
+    def begin_aim(self, entry):
+        """Клик по квадрату способности: применить сразу или включить прицеливание.
+
+        Куда наводить, решает СЕРВЕР полем target: клиент не импортирует dnd и правил
+        не знает. «себя»/«нет» уходят немедленно (цель спрашивать нечего), «существо»
+        и «клетка» включают режим прицела — следующий клик по карте отправит /cast.
+
+        Повторный клик по тому же квадрату прицел снимает: способ выйти из режима,
+        не делая случайного выстрела.
+        """
+        if not isinstance(entry, dict):
+            return
+        name = str(entry.get("name") or "").strip()
+        if not name:
+            return
+        kind = str(entry.get("target") or "нет")
+        if kind not in ("существо", "клетка"):
+            diag.info(f"каст без наведения: {name}")
+            self.send(f"/cast {name}")
+            return
+        current = (self.aiming or {}).get("name") if self.aiming else None
+        if current == name:
+            self.cancel_aim("прицел снят")
+            return
+        self.aiming = dict(entry)
+        what = "цель" if kind == "существо" else "клетку"
+        self.status.configure(text=f"{name}: выбери {what} на карте "
+                                   f"(ещё раз по способности — отмена)")
+        diag.info(f"прицеливание {name} ({kind}, радиус {entry.get('radius')})")
+        # Красная подсветка площади рисуется при движении мыши по карте: без неё
+        # игрок не увидит, кого накроет, пока не выстрелит.
+        if self.battle_canvas is not None:
+            self.battle_canvas.configure(cursor="crosshair")
+
+    def cancel_aim(self, reason=""):
+        """Выключает режим прицеливания и убирает подсветку площади."""
+        self.aiming = None
+        if self.battle_canvas is not None:
+            try:
+                self.battle_canvas.delete("aim_layer")
+                self.battle_canvas.configure(cursor="")
+            except tk.TclError:
+                pass
+        if reason:
+            self.status.configure(text=reason)
+
+    def render_resources(self, me):
+        """Строка ресурсов над витриной способностей.
+
+        Одной линией, как просил пользователь: «Манна[5\\10], действие[1\\1],
+        доп.действие[1\\1]». Слово ресурса берётся из карточки (mana_alias): у
+        волшебника «манна», у воина «выносливость» — в сейве это одно поле, но
+        игрок должен видеть своё слово.
+
+        Бюджет действий приходит готовым полем action_budget (протокол 19): сколько
+        действий даёт класс с уровнем и сколько уже потрачено, знает сервер. С этапа 21
+        это НЕ витрина — слева от дроби стоит остаток, а рядом печатаются реакция и
+        остаток шагов, потому что теперь действие действительно тратится (/attack,
+        /cast, /disengage), и врать этой строке больше нечем.
+        """
+        label = getattr(self, "resources_label", None)
+        if label is None:
+            return
+        me = me if isinstance(me, dict) else {}
+
+        def number(value, default=0):
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                return default
+
+        alias = str(me.get("mana_alias") or "манна").capitalize()
+        mana_max = number(me.get("mana_max"))
+        budget = self.state.get("action_budget") if isinstance(self.state, dict) else None
+        budget = budget if isinstance(budget, dict) else {}
+        actions = max(1, number(budget.get("actions"), 1))
+        bonus = max(0, number(budget.get("bonus"), 1))
+        used = max(0, min(actions, number(budget.get("used"), 0)))
+        parts = []
+        if mana_max > 0:
+            parts.append(f"{alias}[{number(me.get('mana'))}\\{mana_max}]")
+        parts.append(f"действие[{actions - used}\\{actions}]")
+        parts.append(f"доп.действие[{bonus}\\{bonus}]")
+        # Реакция и остаток шагов печатаются только в бою: вне поля они бессмысленны,
+        # а строка ресурсов не должна пухнуть в мирной сцене.
+        move_left = budget.get("move_left")
+        if isinstance(move_left, int):
+            reaction_left = 1 - max(0, min(1, number(budget.get("reaction_used"), 0)))
+            parts.append(f"реакция[{reaction_left}\\1]")
+            parts.append(f"шаги[{move_left}]")
+        if budget.get("disengaged"):
+            parts.append("отход")
+        try:
+            label.configure(text=", ".join(parts))
+        except tk.TclError:
+            pass
 
     def render_players(self, players):
         for widget in self.players.winfo_children():
@@ -1916,15 +2403,11 @@ class DndClient:
             # Подсветка активной сложности в окне настроек: сервер прислал слово — красим
             # его кнопку. Окно может быть закрыто — метод просто не найдёт кнопок.
             self.refresh_diff_buttons()
-            # Тактическая карта: показываем/прячем панель в сплиттере и рисуем.
-            # Холст при конце боя НЕ уничтожается: ползунком выставленная высота
-            # и позиция прокрутки доживают до следующего боя.
+            # Тактическая карта: кладём её поверх сцены или снимаем. Холст при конце
+            # боя НЕ уничтожается: подобранная клетка и позиция прокрутки доживают
+            # до следующего боя.
             battle = state.get("battle")
             if isinstance(battle, dict) and battle.get("active"):
-                try:
-                    self.scene_split.paneconfigure(self.map_wrap, hide=False)
-                except tk.TclError:
-                    pass
                 # Снимок состояния карты в журнал: «карта без противников» иначе
                 # неотличимо от «клиент карту не получил» и от «модель её не строила».
                 units = battle.get("units") or {}
@@ -1937,10 +2420,7 @@ class DndClient:
                 self.draw_battle_map(battle)
             elif self.battle_canvas is not None:
                 diag.info("карта выключена, панель спрятана")
-                try:
-                    self.scene_split.paneconfigure(self.map_wrap, hide=True)
-                except tk.TclError:
-                    pass
+                self.hide_battle_map()
             self.set_story(str(state.get("story", "")), str(state.get("private") or ""))
             self.render_players(state.get("players"))
             self.render_knowledge(state.get("knowledge"))
@@ -1979,12 +2459,41 @@ class DndClient:
             # Смерть и падение при смерти — отдельный тег: это событие другого веса,
             # чем «-2 HP», и терять его в общем потоке журнала нельзя.
             self.add_log(self.text_of(message), self.hp_tag(message))
+        elif kind == "confirm":
+            # Подтверждение опасного действия (протокол 19): сервер посчитал, что
+            # площадь накроет своих, и прислал готовую команду с «!» на конце. Решает
+            # ИГРОК, а не клиент: он видит имена и жмёт «Да» или «Нет».
+            self.ask_confirm(message)
         elif kind == "error":
             # Префикс только при непустом тексте: иначе в журнале появлялось бы голое
             # «ОШИБКА:» без объяснения, что пугает игрока сильнее, чем молчание.
             self.add_log("ОШИБКА: " + self.text_of(message) if self.text_of(message) else "")
         else:
             self.add_log(self.text_of(message))
+
+    def ask_confirm(self, message):
+        """Спрашивает подтверждение у игрока и отправляет присланную команду.
+
+        Команду формирует СЕРВЕР и присылает целиком: клиент не должен собирать её сам,
+        иначе он знал бы формат подтверждения, то есть частичку правил. Его дело —
+        показать текст и вернуть команду обратно, если игрок согласился.
+        """
+        text = self.text_of(message)
+        command = str(message.get("command") or "").strip()
+        self.add_log(text, "loss")
+        if not command:
+            return
+        try:
+            agreed = messagebox.askyesno("Подтверждение", text, parent=self.root)
+        except tk.TclError:
+            agreed = False
+        if agreed:
+            diag.info(f"подтверждено: {command}")
+            self.send(command)
+        else:
+            diag.info(f"отменено: {command}")
+            self.status.configure(text="Отменено")
+            self.cancel_aim()
 
     @staticmethod
     def hp_tag(message):

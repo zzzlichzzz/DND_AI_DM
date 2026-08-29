@@ -22,7 +22,7 @@ try:
     from . import prompt as prompt_builder
     from . import rules
     from .google_backend import (HOST, SceneError, fold_event, generate_scene, list_models,
-                                 model_chain, pending_compression, request_text)
+                                 model_chain, next_model, pending_compression, request_text)
     from .config import load_config
     from .parse import match_name
     from .state import (_stat_code, CONDITION_CHARS, CONDITION_DEFAULT_ROUNDS,
@@ -43,20 +43,31 @@ try:
                         correct_scene_type,
                         effective_max_hp, find_gear_template, gear_line,
                         apply_map_block, MAP_BUILD_ATTEMPTS, player_start_cells,
+                        apply_unit_hp, enemy_stats, party_level, resolve_attack,
+                        can_attack, attack_reach, cell_distance, is_enemy_unit,
+                        can_reach_cell, area_cells, units_in_area, match_spell,
+                        spell_save_dc, unit_save_bonus, can_cast,
+                        spell_target, spell_range, spell_radius,
+                        spell_friendly_fire,
+                        TARGET_NONE, TARGET_SELF, TARGET_UNIT, TARGET_CELL,
+                        player_ranged, log_battle_line, unit_wound_word,
+                        enemy_intent, enemy_mood, verify_intent, AWAY_INTENTS,
+                        battle_over, enemy_units,
                         reachable_cells, same_place, suggest_grid,
+
                         knowledge_for, load_state,
                         merge_knowledge, new_player, offer_stats, rounds_word, save_state,                         mana_max_for_level, SCENE_TYPES, clean_battle, default_battle,
-                        set_hp, spellbook_view,
+                        set_hp, spellbook_view, action_budget,
                         set_stat, stabilize, state_of, stats_line, tick_conditions,
                         trim_events, use_gear,
-                        validate_move)
+                        validate_move, move_cost)
 except ImportError:
     # Поддержка прямого запуска файла из каталога dnd.
     import net
     import prompt as prompt_builder
     import rules
     from google_backend import (HOST, SceneError, fold_event, generate_scene, list_models,
-                                model_chain, pending_compression, request_text)
+                                model_chain, next_model, pending_compression, request_text)
     from config import load_config
     from parse import match_name
     from state import (_stat_code, CONDITION_CHARS, CONDITION_DEFAULT_ROUNDS,
@@ -79,13 +90,23 @@ except ImportError:
                        correct_scene_type,
                        effective_max_hp, find_gear_template, gear_line,
                        apply_map_block, MAP_BUILD_ATTEMPTS, player_start_cells,
+                       apply_unit_hp, enemy_stats, party_level, resolve_attack,
+                       can_attack, attack_reach, cell_distance, is_enemy_unit,
+                       can_reach_cell, area_cells, units_in_area, match_spell,
+                       spell_save_dc, unit_save_bonus, can_cast,
+                       spell_target, spell_range, spell_radius,
+                       spell_friendly_fire,
+                       TARGET_NONE, TARGET_SELF, TARGET_UNIT, TARGET_CELL,
+                       player_ranged, log_battle_line, unit_wound_word,
+                       enemy_intent, enemy_mood, verify_intent, AWAY_INTENTS,
+                       battle_over, enemy_units,
                        reachable_cells, same_place, suggest_grid,
                        knowledge_for, load_state,
                        merge_knowledge, new_player, offer_stats, rounds_word, save_state, SCENE_TYPES,
-                       set_hp, spellbook_view,
+                       set_hp, spellbook_view, action_budget,
                        set_stat, stabilize, state_of, stats_line, tick_conditions,
                        trim_events, use_gear,
-                       validate_move)
+                       validate_move, move_cost)
 
 LISTEN_HOST = "0.0.0.0"
 PORT = int(os.getenv("DND_PORT", "8765"))
@@ -108,6 +129,8 @@ HELP_TEXT = ("/go начать раунд, не дожидаясь осталь�
              "/think ЧИСЛО уровень рассуждений модели (0=выкл, 512=средне), "
               "/battle start|end|move ИМЯ X Y — тактическая карта, "
               "/enemy ИМЯ X Y [скорость] — враг на карту (хост), "
+              "/attack ЦЕЛЬ — ударить врага на карте (основное действие, одно за раунд), "
+              "/disengage — отход: движение без ответных атак (тратит действие), "
              "/тип (/type) БОЙ|ТОРГОВЛЯ|ПОКОЙ тип сцены вручную (обычно её ставит рассказчик), "
              "/know ТЕКСТ записать в свой журнал, /knowledge что записано, /forget НОМЕР, "
              "/event НАЗВАНИЕ свернуть законченную арку, /events что уже свёрнуто, "
@@ -142,7 +165,17 @@ SHEET_COMMANDS = {"/desc": ("description", "Описание"),
 # Версия протокола сервер→клиент. Растёт при изменениях схемы state/сообщений; клиент,
 # увидев чужой номер, предупредит в журнале, что сборки разъехались — вместо тихих
 # «у друга всё видно, а у меня пусто».
-PROTO_VERSION = 16
+#
+# 18: у врагов на карте появились боевые поля (hp/max_hp/ac/attack_bonus/damage/ranged).
+# Клиент рисует по ним полоску здоровья, и старая сборка её просто не покажет — то есть
+# игрок не увидит, кого добивать. Номер поднят именно поэтому: схема юнита изменилась.
+#
+# 19: заклинания стали наводимыми. В spellbook приехало прицеливание (target, range,
+# radius, friendly_fire), в action_budget — потраченное за раунд (used, what,
+# reaction_used, move_left, disengaged), и появился новый тип сообщения «confirm»
+# (подтверждение дружественного огня перед применением площади). Старый клиент не
+# сумеет ни навести Огненный шар, ни показать, что действие израсходовано.
+PROTO_VERSION = 19
 # Пределы, которые клиент должен знать до ввода, одним сообщением с числами. Схему полей
 # сервер НЕ присылает — но без чисел клиент разрешит 400 символов, сервер молча обрежет
 # до 120, и игрок потеряет хвост, не поняв почему.
@@ -174,6 +207,16 @@ BATTLE_THINKING_BUDGET = 1024
 # Чего этот бюджет НЕ обещает: связность вне боя замером не проверена. Известно только,
 # что расход мал и лимит вывода не страдает; выигрыш в качестве прозы — предположение.
 PEACE_THINKING_BUDGET = 512
+# Потолок размышлений для ПОСТРОЕНИЯ поля боя (решение пользователя: «около 3к токенов
+# на подумать»). Построение отличается от ведения боя не степенью, а видом задачи: там
+# нужно выбрать клетку для трёх фигурок, здесь — спроектировать место целиком, увязав
+# форму пещеры с прозой сцены и расстановку врагов с формой. Живая игра показала, что
+# на боевом бюджете 1024 получается одно и то же открытое поле с парой стенок.
+MAP_THINKING_BUDGET = 3072
+# Потолок размышлений комментатора (решение пользователя: «до 256 токенов пусть
+# занимается комментированием более осознано»). Ему не нужно решать тактику — исход
+# боя уже посчитан кодом и лежит в логе; думать надо ровно о том, как это описать.
+NARRATOR_THINKING_BUDGET = 256
 # Клиенту нужны только эти поля. История и конспект — серверный контекст для модели;
 # рассылать их значит гонять сотни килобайт каждому игроку каждый раунд.
 # options убраны вместе с блоком ДЕЙСТВИЯ: варианты «что попробовать» модель больше
@@ -203,6 +246,8 @@ COMMAND_META = {
     "/think ЧИСЛО": True,
     "/battle start|end|move ИМЯ X Y": True,
     "/enemy ИМЯ X Y [скорость]": True,
+    "/attack ЦЕЛЬ": False,
+    "/disengage": False,
     "/help": True, "/quit": True,
 }
 KNOWN_COMMANDS = tuple(COMMAND_META)
@@ -297,9 +342,55 @@ class GameServer:
         # Юниты, переместившиеся в текущем раунде: {имя: [x, y]}.
         # Один ход перемещения за раунд, без исключений. Сбрасывается началом раунда.
         self.moved_this_round = {}
-        # Позиция каждого юнита на начало раунда: бюджет хода считается от неё,
-        # сколько бы раз игрок ни переставлял маркер до отправки заявки.
+        # Позиция каждого юнита на начало ОТРЕЗКА движения: бюджет хода считается от неё,
+        # сколько бы раз игрок ни переставлял маркер до отправки заявки. После траты
+        # действия якорь переносится в текущую клетку (см. spend_action) — движение в 5e
+        # можно разрывать вокруг действия, и вторая половина шагов считается уже оттуда.
         self.move_anchor = {}
+        # Сколько клеток движения ОСТАЛОСЬ от якоря: {имя: число}. Отсутствие записи
+        # значит «полная скорость».
+        #
+        # Требование пользователя: «если игрок из 6 дальности потратил 3, а после
+        # активировал что-то, то его дальность из той точки где он активировал будет уже
+        # на 3 меньше». То есть действие не обнуляет движение и не восстанавливает его —
+        # остаток переносится ЧЕРЕЗ действие вместе с новым якорём.
+        self.move_left = {}
+        # Позиция на САМОЕ начало раунда: {имя: [x, y]}. Отдельно от якоря, потому что
+        # якорь переезжает после действия, а провоцированную атаку надо считать по паре
+        # «где стоял в начале раунда → где стоит в конце». Путь между ними не разбирается
+        # (осознанное упрощение: примерка клеток бесплатна и повторяема).
+        self.round_origin = {}
+        # Кто уже потратил ДЕЙСТВИЕ в этом раунде: {имя: чем именно}. Действие за раунд
+        # одно (правило 5e), и тратят его /attack, /cast и /disengage — с этапа 21 строка
+        # «действие[1\1]» в клиенте перестала быть витриной.
+        # Сбрасывается началом раунда рядом с gear_used и moved_this_round: «действия
+        # восстанавливаются на следующий ход» — требование пользователя, и все
+        # ограничители снимаются в одном месте, чтобы одно из них не забылось.
+        self.acted_this_round = {}
+        # Кто потратил РЕАКЦИЮ в этом раунде: {имя: на кого}. Одна на раунд у каждого,
+        # включая врагов. Провоцированная атака — реакция, и тот же счётчик потом обслужит
+        # Щит: в 5e это одна и та же ячейка, и разводить их значило бы позволить магу
+        # и ударить уходящего, и закрыться в один раунд.
+        self.reaction_used = {}
+        # Кто в этом раунде объявил Отход (Disengage): его движение не провоцирует атак.
+        # Множество, а не словарь: кроме факта, знать нечего.
+        self.disengaged = set()
+        # Позиции врагов ДО их хода в этом раунде: {имя: [x, y]}. Заполняется
+        # apply_enemy_moves, читается провоцированными атаками игроков — иначе «ушёл
+        # из-под меча» не отличить от «стоял на месте».
+        self.enemy_before = {}
+        # Намерение и настроение каждого врага за этот раунд: {имя: (намерение, настроение)}.
+        # Заполняется apply_enemy_moves при разборе блока ХОД, уже сверенное с фактическим
+        # шагом. Живёт в памяти, как заявки: это факт одного раунда, а не состояние мира.
+        self.enemy_intents = {}
+        # Были ли в этом бою противники на поле. Нужно концу боя по факту (шаг 4):
+        # «живых врагов нет» заканчивает бой только тогда, когда они там были. Иначе бой,
+        # начавшийся с пустого поля (модель трижды не расставила врагов, и хост собирался
+        # добить расстановку через /enemy), закрывался бы сам, не начавшись.
+        #
+        # Живёт в памяти, а не в сейве: признак возвращается первым же взглядом на поле
+        # с живым врагом, а пустое поле — ровно тот случай, который должен ждать хоста.
+        self.battle_had_foes = False
         # Сколько раз подряд просили у модели карту и не получили годной. Живёт
         # в памяти сервера, а не в сейве: это счётчик текущего боя.
         self.map_attempts = 0
@@ -342,9 +433,15 @@ class GameServer:
             # От якоря, а не от текущей позиции: подсветка обязана оставаться той же,
             # пока игрок примеряет разные клетки, — иначе радиус «ехал» бы за маркером
             # и следующий клик уводил дальше разрешённого.
+            #
+            # Остаток шагов (этап 21) тоже от сервера: после действия якорь переезжает
+            # в текущую клетку, а бюджет уменьшается на пройденное — подсветка обязана
+            # показывать именно то, что осталось, иначе игрок увидит шесть клеток и
+            # получит отказ по четвёртой.
             anchor = self.move_anchor.get(name)
             view["reach"] = [[x, y] for (x, y) in
-                             reachable_cells(battle_now, name, origin=anchor)]
+                             reachable_cells(battle_now, name, origin=anchor,
+                                             budget=self.movement_left(name))]
         else:
             view["reach"] = []
         view["private"] = (self.state.get("private") or {}).get(name, "")
@@ -369,10 +466,37 @@ class GameServer:
         # книги не шлём — вкладка показывает только свои способности.
         me = (self.state.get("players") or {}).get(name)
         view["spellbook"] = spellbook_view(me) if isinstance(me, dict) else []
+        # Бюджет действий за раунд (протокол 19) — готовыми числами: сколько действий и
+        # доп.действий даёт класс с уровнем, считает сервер. Клиент печатает это строкой
+        # над витриной способностей.
+        #
+        # С этапа 21 это НЕ витрина: рядом едут потраченные (used/reaction_used) и остаток
+        # движения, потому что теперь действие действительно тратится (/attack, /cast,
+        # /disengage), и строка «действие[1\1]» обязана перестать врать. Считает сервер по
+        # той же причине, по которой он считает reach: правила знает только он.
+        budget = action_budget(me) if isinstance(me, dict) else {"actions": 1, "bonus": 1}
+        spent = 1 if name in self.acted_this_round else 0
+        battle_units = battle_now.get("units") or {}
+        my_unit = battle_units.get(name) if isinstance(battle_units, dict) else None
+        left = self.movement_left(name)
+        if left is None and isinstance(my_unit, dict):
+            left = my_unit.get("speed") or BATTLE_DEFAULT_SPEED
+        view["action_budget"] = {
+            **budget,
+            "used": min(spent, int(budget.get("actions") or 1)),
+            "what": self.acted_this_round.get(name, ""),
+            "reaction_used": 1 if name in self.reaction_used else 0,
+            "move_left": left if isinstance(left, int) else None,
+            "disengaged": name in self.disengaged,
+        }
         return view
 
     async def send_state(self, writer=None):
         """Состояние собирается под каждого получателя, поэтому broadcast здесь не годится."""
+        # Рассылка идёт после каждого изменения поля, поэтому здесь же и запоминаем, что
+        # противники на нём стояли: концу боя по факту нужен именно этот признак, а
+        # проверять его в момент гибели последнего врага уже поздно — он снят с карты.
+        self.note_battle_foes()
         for target in ([writer] if writer is not None else list(self.clients)):
             message = {"type": "state", "state": self.state_for(self.clients.get(target, ""))}
             try:
@@ -598,6 +722,10 @@ class GameServer:
             await self.battle_cmd(writer, name, command.partition(" ")[2])
         elif command.partition(" ")[0] == "/enemy":
             await self.enemy_cmd(writer, name, command.partition(" ")[2])
+        elif command.partition(" ")[0] == "/attack":
+            await self.attack_cmd(writer, name, command.partition(" ")[2])
+        elif command.partition(" ")[0] == "/disengage":
+            await self.disengage_cmd(writer, name, command.partition(" ")[2])
         elif command.partition(" ")[0] == "/cast":
             await self.cast_spell_cmd(writer, name, command.partition(" ")[2])
         elif command.partition(" ")[0] == "/xp":
@@ -647,13 +775,18 @@ class GameServer:
         """/think ЧИСЛО — установить thinking-бюджет модели.
 
         Больше размышлений = точнее тактика и геометрия на карте, но дороже по токенам.
-        Ноль означает не «выключить», а «решай по типу сцены»: в бою тогда действует
-        BATTLE_THINKING_BUDGET, вне боя — PEACE_THINKING_BUDGET. Отдельного «выключить
-        насовсем» нет намеренно: на карте без размышлений модель считает дистанции хуже,
-        а вне боя размышления почти ничего не стоят.
+        Ноль означает не «выключить», а «решай по задаче»: в бою тогда действует
+        BATTLE_THINKING_BUDGET, вне боя — PEACE_THINKING_BUDGET, при построении поля —
+        MAP_THINKING_BUDGET (там задача другого рода: спроектировать место целиком).
+        Отдельного «выключить насовсем» нет намеренно: на карте без размышлений модель
+        считает дистанции хуже, а вне боя размышления почти ничего не стоят.
 
         Число — потолок, а не заказ: по замеру при 512 модель тратила ~120 токенов мыслей,
         при 1024 — ~940. Ставить меньше 512 смысла нет, это почти ноль.
+
+        Ручной потолок НЕ распространяется на построение поля: хост задаёт его для прозы,
+        а урезать проектирование карты до 512 значило бы вернуть пустые поля, из-за которых
+        MAP_THINKING_BUDGET и появился.
         """
         word = argument.strip()
         if not word.lstrip("-").isdigit():
@@ -667,7 +800,8 @@ class GameServer:
         label = (f"по типу сцены (в бою {BATTLE_THINKING_BUDGET}, "
                  f"вне боя {PEACE_THINKING_BUDGET})" if budget == 0
                  else f"потолок {budget}")
-        await self.system(f"{name} установил рассуждения: {label}.")
+        await self.system(f"{name} установил рассуждения: {label}. "
+                          f"Построение поля боя думает {MAP_THINKING_BUDGET} независимо.")
         await self.send_state()
 
     async def set_difficulty(self, writer, name, argument):
@@ -733,6 +867,13 @@ class GameServer:
         await self.system(f"{name} установил тип сцены: {canonical}.")
         await self.send_state()
 
+    def player_spots(self, battle=None):
+        """Клетки игроков на поле. Нужны, чтобы судить «ближе» и «дальше» от отряда."""
+        battle = battle if battle is not None else (self.state.get("battle") or {})
+        return [list(unit["pos"]) for unit in (battle.get("units") or {}).values()
+                if unit.get("is_player") and isinstance(unit.get("pos"), (list, tuple))
+                and len(unit["pos"]) >= 2]
+
     def apply_enemy_moves(self, moves):
         """Применяет перемещения врагов из блока ХОД. Возвращает (применённые, отбитые).
 
@@ -761,13 +902,32 @@ class GameServer:
         карте стоит «Прислужник 2», и терять из-за пробела целый ход противника незачем.
         Сопоставление идёт только с НЕигроками, иначе опечатка в имени врага могла бы
         указать на фигуру игрока.
+
+        НАМЕРЕНИЯ (этап 20) складываются в self.enemy_intents: {имя: (намерение, настроение)}.
+        Они не возвращаются вместе с ходами намеренно — форма (имя, клетка) сверяется
+        золотыми наборами этапа 19в, а намерение нужно другому месту (логу и прозе).
+        Каждое сверяется с фактическим шагом через state.verify_intent: слово от модели
+        против координат от кода, и при расхождении правится слово.
         """
         battle = self.state.get("battle") or {}
+        self.enemy_intents = {}
+        # Позиции врагов ДО хода нужны провоцированным атакам (этап 21): без них
+        # «ушёл из-под меча» не отличить от «стоял на месте». Пишется здесь, потому что
+        # это единственное место, где враги двигаются.
+        self.enemy_before = {}
         if not (battle.get("active") and battle.get("ready")):
             return [], []
         units = battle.get("units") or {}
+        for unit_name, unit in units.items():
+            if isinstance(unit, dict) and not unit.get("is_player"):
+                self.enemy_before[unit_name] = list((unit.get("pos") or [])[:2])
         applied, rejected = [], []
         pending = []
+        # Намерения и позиции ДО хода: слово сверяется с шагом, а шаг виден только
+        # по сравнению «откуда» и «куда».
+        wanted = {}
+        before = {}
+        targets = self.player_spots(battle)
         for move in moves or []:
             raw_name = move.get("name")
             pos = move.get("pos")
@@ -781,6 +941,9 @@ class GameServer:
                 # игроков модель не двигает, их переставляют сами игроки.
                 rejected.append((raw_name, "нет такого врага на карте"))
                 continue
+            traits = move.get("traits")
+            wanted[name] = (enemy_intent(traits), enemy_mood(traits))
+            before[name] = list(unit.get("pos") or [])
             target = [int(pos[0]), int(pos[1])]
             if target == list(unit.get("pos") or []):
                 # Остался на месте — законно, но применять нечего. Промпт просит строку
@@ -807,6 +970,14 @@ class GameServer:
                 rejected.extend((name, MOVE_CELL_TAKEN) for name, _cell in blocked)
                 break
             pending = blocked
+        # Сверка намерения с фактом. Делается ПОСЛЕ всех проходов: до них неизвестно,
+        # сдвинулся ли враг вообще — отбитый ход означает, что слово «сближается»
+        # относится к шагу, которого не было.
+        for name, (intent, mood) in wanted.items():
+            unit = units.get(name) or {}
+            after = list(unit.get("pos") or [])
+            self.enemy_intents[name] = (
+                verify_intent(intent, before.get(name), after, targets), mood)
         return applied, rejected
 
     def roll_battle_initiative(self, battle):
@@ -837,6 +1008,55 @@ class GameServer:
         return (f"Инициатива: отряд d20={party['roll']}{party['mod']:+d} "
                 f"= {party['total']}, противники d20={foes['roll']}{foes['mod']:+d} "
                 f"= {foes['total']}. {who} действует первым.")
+
+    def intent_mark(self, unit_name):
+        """« (отступает, спокоен)» для лога, или пустая строка.
+
+        Намерение уже сверено с фактическим шагом в apply_enemy_moves, поэтому здесь
+        только печать. Идёт в лог рядом с клеткой, а не отдельным каналом: тот, кто
+        пишет прозу, должен прочитать манёвр и его смысл в одном месте, иначе снова
+        начнёт домысливать — «отступил» превратится в «убежал в панике».
+        """
+        pair = self.enemy_intents.get(unit_name)
+        return f" ({pair[0]}, {pair[1]})" if pair else ""
+
+    def wound_mark(self, unit_name):
+        """«, тяжело ранен» для лога, или пустая строка. Состояние врага СЛОВОМ.
+
+        Чисел здоровья врага в логе нет намеренно: лог читают обе модели, а hp и КД
+        противника им не показывают с шага 2 боевой базы — эти числа ведёт код, и
+        ссылаться на них модели незачем. Слово при этом нужно: без него рассказчик пишет
+        «гоблин бодро налетает» про того, в ком осталась единица.
+        """
+        unit = ((self.state.get("battle") or {}).get("units") or {}).get(unit_name)
+        word = unit_wound_word(unit) if isinstance(unit, dict) else ""
+        return f", {unit_name} {word}" if word else ""
+
+    def battle_model(self):
+        """Имя модели для боевых запросов: тактик и построение поля.
+
+        Настройка `battle_model` (secrets.json / DND_BATTLE_MODEL) по умолчанию ставит
+        3.5 flash lite — решение пользователя по внешнему замеру (100/100 против 97/100
+        у основной). Пустая настройка означает «та же, что основная», поэтому здесь
+        просто возврат к self.model, а не отдельная ветка на вызовах.
+        """
+        return getattr(self.settings, "battle_model", "") or self.model
+
+    def log_battle(self, text, replace_prefix=None):
+        """Кладёт строку в лог боя текущего раунда. Пишется ТОЛЬКО во время боя.
+
+        Отдельно от remember_mechanics, потому что у двух списков разный срок жизни:
+        mechanics стирается в конце раунда (иначе рассказчику пересказывались бы одни и
+        те же броски), а лог живёт всю схватку и служит памятью о ней. Часто одно и то же
+        событие идёт в оба: как факт «этого раунда» и как строка истории боя.
+
+        Проверка активности здесь, а не на местах: вызовов много, и забыть её в одном
+        из них означало бы лог, который растёт в мирной сцене.
+        """
+        if not (self.state.get("battle") or {}).get("active"):
+            return
+        log_battle_line(self.state, self.state.get("round"), text,
+                        replace_prefix=replace_prefix)
 
     def remember_mechanics(self, text):
         """Кладёт факт для промпта следующей генерации, с предохранителем по числу строк.
@@ -1034,6 +1254,10 @@ class GameServer:
                    f"против {(check or {}).get('dc')} — успех"
         elif source == "host":
             head = f"{actor} задаёт здоровье, {name}: {hp}/{max_hp}"
+        elif source == "attack" and delta < 0:
+            # Имя нападавшего в строке обязательно: эта же фраза уходит в промпт, и без
+            # неё рассказчик знает, что кого-то ранили, но не знает кто — и додумывает.
+            head = f"{actor} попал по {name}: {abs(delta)} урона"
         elif delta < 0:
             # «Урон», а не «получает N HP»: второе читается как прибавка здоровья.
             head = f"{name} получает {abs(delta)} урона"
@@ -1092,6 +1316,14 @@ class GameServer:
         # об этом обязана.
         if source != "scene" or result["state"] != result["was_state"]:
             self.remember_mechanics(mechanics_text or message["message"])
+        # В лог боя идёт то, что случилось С ИГРОКОМ по чужой воле: удар врага и любой
+        # переход состояния (упал при смерти, поднялся, умер). Лечение зельем и правка
+        # хоста — не события схватки, и рассказывать о них как о ходе боя незачем.
+        #
+        # Строка та же, что уехала игрокам: удар врага записывается ОДИН раз и здесь,
+        # а не в enemy_attacks, иначе в логе появились бы два описания одного удара.
+        if source == "attack" or result["state"] != result["was_state"]:
+            self.log_battle(message["message"])
 
     async def edit_sheet(self, writer, name, command):
         """Правка своей карточки: /desc, /traits, /skills. Без аргумента показывает текущее."""
@@ -1649,8 +1881,15 @@ class GameServer:
             srv_battle["walls"] = []
             srv_battle["terrain"] = {}
             self.map_attempts = 0
+            # Противников на новом поле ещё нет: до их расстановки бой не заканчивается
+            # сам по себе. См. battle_finished — без этого сброса ручной старт закрывался
+            # бы первым же раундом, если прошлая схватка успела оставить признак.
+            self.battle_had_foes = False
             srv_battle["units"] = {n: u for n, u in (srv_battle.get("units") or {}).items()
                                    if u.get("is_player")}
+            # Лог прошлой схватки в новую не переносится: он память ОБ ЭТОМ бое, и
+            # «Гоблин убит» из позавчерашней стычки только запутал бы обе модели.
+            self.state["battle_log"] = []
             # Игроки без позиции встают на карту: столбцом у левого края по центру
             # высоты. Врагов расставит модель блоком КАРТА, хост может добавить /enemy.
             newcomers = [pname for pname, pdata in self.state["players"].items()
@@ -1674,11 +1913,14 @@ class GameServer:
                               f"Поле построит рассказчик в следующем раунде.")
             await self.system(self.initiative_phrase(initiative))
         elif sub == "end":
-            self.state["battle"]["active"] = False
-            # Инициатива живёт один бой, как и при автоматическом завершении по типу сцены.
-            self.state["battle"]["initiative"] = {}
+            # Ручное завершение идёт тем же путём, что автоматическое: карта, инициатива,
+            # счётчики и тип сцены снимаются в close_battle. Хост вправе закончить бой
+            # при живых противниках — это его стол, и код ему не судья; в отличие от
+            # модели, которой мирный тип при живых врагах не принимается.
+            calmed = self.close_battle()
             save_state(self.state)
-            await self.system(f"{name} завершил бой на карте.")
+            await self.system(f"{name} завершил бой на карте."
+                              + (f" Тип сцены: {calmed}." if calmed else ""))
         elif sub == "move" and len(parts) >= 4:
             unit_name = parts[1]
             try:
@@ -1697,23 +1939,43 @@ class GameServer:
                                          "message": f"{unit_name} уже заявил действие — "
                                                     f"позиция закрыта до конца раунда."})
                 return
-            # Якорь: позиция на НАЧАЛО раунда. Бюджет всегда считается от него, иначе
-            # повторные клики складывались бы в марш через всю карту.
+            # Якорь: позиция на начало ОТРЕЗКА движения. До действия это позиция начала
+            # раунда, после действия — клетка, в которой действие случилось (см.
+            # spend_action). Бюджет всегда считается от якоря и от ОСТАТКА клеток, иначе
+            # повторные клики складывались бы в марш через всю карту, а удар в середине
+            # хода возвращал бы полную скорость.
             unit = (battle.get("units") or {}).get(unit_name)
             if unit is None:
                 await self.send(writer, {"type": "error",
                                          "message": f"{unit_name} не на карте."})
                 return
             anchor = self.move_anchor.setdefault(unit_name, list(unit.get("pos") or [0, 0]))
+            # Позиция на начало раунда запоминается ОТДЕЛЬНО от якоря и только раз:
+            # по ней считается провоцированная атака («ушёл из-под меча»), а якорь
+            # к концу раунда может уже переехать.
+            self.round_origin.setdefault(unit_name, list(unit.get("pos") or [0, 0]))
             dash = "dash" in argument.lower()
             ok, reason = validate_move(battle, unit_name, [tx, ty], dash=dash,
-                                       origin=anchor)
+                                       origin=anchor,
+                                       budget=self.movement_left(unit_name))
             if not ok:
                 await self.send(writer, {"type": "error",
                                          "message": f"Ход отклонён: {reason}."})
                 return
             apply_move(battle, unit_name, [tx, ty])
             self.moved_this_round[unit_name] = [tx, ty]
+            # Перемещение — событие боя, и в лог оно идёт СРАЗУ, а не в конце раунда:
+            # позиция могла бы понадобиться тактику уже сейчас (второй игрок ещё думает).
+            # Строка ЗАМЕНЯЕТСЯ по префиксу с именем: игрок примеряет клетки сколько
+            # угодно раз, и десять кликов не должны стать десятью строками об одном шаге.
+            # Показывается путь «откуда → куда» от начала РАУНДА, а не от якоря: после
+            # удара якорь переезжает, и путь от него выглядел бы как топтание на месте,
+            # тогда как тактику нужно видеть именно сближение или отход.
+            origin = self.round_origin.get(unit_name) or anchor
+            dash_mark = " бегом" if dash else ""
+            self.log_battle(f"{unit_name}: перешёл [{origin[0]},{origin[1]}] → "
+                            f"[{tx},{ty}]{dash_mark}.",
+                            replace_prefix=f"{unit_name}: перешёл ")
             save_state(self.state)
             # Рассылка без объявления в чат: примерка позиции — не событие, а
             # координация. Иначе десять кликов дали бы десять строк системных сообщений.
@@ -1723,12 +1985,26 @@ class GameServer:
                                      "message": "Формат: /battle start|end|"
                                                 "move ИМЯ X Y [dash]"})
 
+    def battle_level(self, battle=None):
+        """Уровень отряда для масштаба врагов: по тем, кто РЕАЛЬНО на поле.
+
+        По участникам боя, а не по всем карточкам: игрок, вошедший в лобби и не
+        вставший на карту, не должен делать противников злее. Ровно тот же принцип,
+        по которому считается средний модификатор инициативы (side_average_mod).
+        """
+        battle = battle if isinstance(battle, dict) else (self.state.get("battle") or {})
+        names = [name for name, unit in (battle.get("units") or {}).items()
+                 if isinstance(unit, dict) and unit.get("is_player")]
+        return party_level(self.state.get("players") or {}, names or None)
+
     async def enemy_cmd(self, writer, name, argument):
         """/enemy ИМЯ X Y [скорость] — поставить врага на карту (только хост).
 
-        Враги живут только на карте: у них нет карточки в state["players"], потому что
-        их здоровьем и судьбой управляет рассказчик словами, а не код. Карта — про
-        ПОЗИЦИИ, не про механику врагов.
+        Враги живут только на карте: карточки в state["players"] у них нет. Но боевые
+        числа с шага 3 у них есть, и берутся они из ТОГО ЖЕ источника, что при постройке
+        поля (enemy_stats: бестиарий по имени, иначе таблица тиров). Иначе враг, которого
+        хост поставил руками, был бы неуязвим — по нему нельзя было бы попасть, потому
+        что бить некого.
         """
         if name != self.state.get("host"):
             await self.send(writer, {"type": "error",
@@ -1762,18 +2038,551 @@ class GameServer:
             await self.send(writer, {"type": "error",
                                      "message": f"Клетка вне карты {width}×{height}."})
             return
+        stats = enemy_stats(enemy_name, level=self.battle_level(battle))
         battle["units"][enemy_name] = {"pos": [tx, ty], "is_player": False,
-                                       "speed": speed}
+                                       "speed": speed,
+                                       **{key: value for key, value in stats.items()
+                                          if key != "source"}}
         save_state(self.state)
-        await self.system(f"{name} ставит {enemy_name} на [{tx}, {ty}].")
+        await self.system(f"{name} ставит {enemy_name} на [{tx}, {ty}] "
+                          f"({stats['hp']} хп, КД {stats['ac']}).")
         await self.send_state()
 
-    async def cast_spell_cmd(self, writer, name, argument):
-        """/cast Заклинание [цель] — применить заклинание. Кнопка пула шлёт её же.
+    def attack_refusal(self, reason, target, reach, what="атака"):
+        """Фраза отказа по коду причины. Коды живут в state.can_reach_cell, слова здесь.
 
-        Проверки в порядке важности: заклинание изучено, круг открыт уровнем,
-        манны хватает. Списывает манну, кладёт факт механикой раунда — рассказчик
-        описывает плетение магии словами, но исход решает код.
+        Так же, как hp_refusal: один код — одна формулировка, и тесты сверяют код,
+        а не текст.
+
+        what — чем именно не достали («атака», «заклинание»). Один набор слов на удар и
+        на заклинание, потому что причина у них ОДНА И ТА ЖЕ (геометрию считает
+        can_reach_cell для обоих), и две формулировки про стену разъехались бы.
+        """
+        if reason == "далеко":
+            return (f"{target} слишком далеко: твоя {what} достаёт на {reach} "
+                    f"{'клетку' if reach == 1 else 'клеток'}.")
+        if reason == "стена":
+            return f"между тобой и {target} стена — ни ударить, ни выстрелить."
+        if reason == "сам себя":
+            return "себя бить не надо."
+        return f"ударить {target} не получилось ({reason})."
+
+    def action_refusal(self, name):
+        """Отказ «действие на этот раунд уже потрачено» с указанием, на что именно.
+
+        Одна формулировка на все траты действия (/attack, /cast, /disengage): игрок
+        должен видеть не «нельзя», а ЧЕМ он занят, — иначе выбор между ударом и
+        заклинанием выглядит случайным запретом.
+        """
+        return (f"Действие на этот раунд уже потрачено "
+                f"({self.acted_this_round.get(name, 'действие')}). "
+                f"Оно восстановится в следующем раунде.")
+
+    def movement_left(self, name):
+        """Сколько клеток движения осталось у юнита от текущего якоря. None — полная скорость.
+
+        None, а не число скорости: reachable_cells сама знает скорость юнита, и дублировать
+        её здесь значило бы завести второе место, где написано, кто как быстро ходит.
+        """
+        value = self.move_left.get(name)
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    def spend_action(self, name, what):
+        """Тратит действие раунда и ЗАКРЕПЛЯЕТ пройденное движение.
+
+        Второе здесь не побочный эффект, а суть требования пользователя: «если игрок из 6
+        дальности потратил 3, а после активировал что-то, то его дальность из той точки где
+        он активировал будет уже на 3 меньше». Поэтому в момент действия считается цена
+        уже сделанного шага (move_cost тем же аппаратом, что подсветка и валидация), она
+        вычитается из остатка, а якорь переезжает в текущую клетку. Движение в 5e можно
+        разрывать вокруг действия — и вторая половина шагов пойдёт уже отсюда.
+
+        Одна функция на все траты (/attack, /cast, /disengage): если бы каждая команда
+        двигала якорь сама, одна из них однажды забыла бы это сделать, и игрок получил бы
+        полную скорость после удара.
+        """
+        self.acted_this_round[name] = what
+        battle = self.state.get("battle") or {}
+        unit = ((battle.get("units") or {}).get(name))
+        if not isinstance(unit, dict):
+            return
+        here = list(unit.get("pos") or [0, 0])
+        anchor = self.move_anchor.get(name)
+        if anchor is None:
+            # Игрок не двигался: якорь ставится сейчас, остаток — полная скорость.
+            self.move_anchor[name] = here
+            return
+        spent = move_cost(battle, name, here, origin=anchor,
+                          budget=self.movement_left(name))
+        if spent is None:
+            # Клетка недостижима от якоря (перестройка поля, правка сейва). Считаем
+            # движение израсходованным целиком: выдумать цену пути честнее нельзя,
+            # а «бесплатно» подарило бы игроку полный ход.
+            spent = self.movement_left(name)
+            spent = spent if spent is not None else \
+                (unit.get("speed") or BATTLE_DEFAULT_SPEED)
+        left = self.movement_left(name)
+        if left is None:
+            left = unit.get("speed") or BATTLE_DEFAULT_SPEED
+        self.move_left[name] = max(0, left - int(spent))
+        self.move_anchor[name] = here
+
+    def battle_stand(self, name):
+        """Где игрок стоит в идущем бою. Возвращает (battle, units, me, отказ словами).
+
+        Одна проверка на все боевые команды (/attack, /cast, /disengage): «бой идёт»,
+        «поле готово», «я на карте». Три команды с тремя копиями этих проверок разошлись
+        бы формулировками, а игрок обязан получать один и тот же ответ на один и тот же
+        вопрос.
+
+        Отказ возвращается ТЕКСТОМ, а не отправляется: команда сама решает, слать его
+        ошибкой или проглотить (заклинание на себя вне боя законно).
+        """
+        battle = self.state.get("battle") or {}
+        units = battle.get("units") or {}
+        if not (battle.get("active") and battle.get("ready")):
+            return battle, units, None, "Бой не идёт."
+        me = units.get(name)
+        if not isinstance(me, dict):
+            return battle, units, None, "Тебя нет на поле боя."
+        return battle, units, me, ""
+
+    async def attack_cmd(self, writer, name, argument):
+        """/attack ЦЕЛЬ — ударить врага на карте. Основное действие, одно за раунд.
+
+        Здесь сходится всё, что делает бой боем: дальность и прямая видимость (поле),
+        бросок попадания против КД (правила), урон (кубик сервера) и снятие фигурки
+        с поля при нуле здоровья (состояние). Модель не участвует НИ В ЧЁМ из этого —
+        она получает готовый факт через remember_mechanics и описывает его словами.
+
+        Порядок проверок — от самой дешёвой к самой дорогой и от самой понятной игроку
+        к самой технической: бой идёт, я на карте, цель существует, действие ещё есть,
+        достаю ли я до неё. Иначе игрок получал бы «слишком далеко» в ответ на удар
+        вне боя.
+
+        Факт кладётся в механику ДО генерации прозы (это и есть ответ на «нейросеть
+        должна понимать когда попала, а когда нет ещё до события сервера»): иначе
+        рассказчик напишет «гоблин взмахом поранил Аню» там, где код посчитал промах.
+        """
+        player = self.state["players"].get(name)
+        if player is None:
+            await self.send(writer, {"type": "error", "message": "Тебя нет в списке игроков."})
+            return
+        battle, units, me, refusal = self.battle_stand(name)
+        if refusal:
+            await self.send(writer, {"type": "error",
+                                     "message": refusal.replace("Бой не идёт.",
+                                                                "Бой не идёт — бить некого.")})
+            return
+        argument = " ".join(argument.split())
+        if not argument:
+            foes = ", ".join(unit_name for unit_name, unit in units.items()
+                             if not unit.get("is_player")) or "никого"
+            await self.send(writer, {"type": "error",
+                                     "message": f"Формат: /attack ЦЕЛЬ. На поле: {foes}."})
+            return
+        # Потраченное действие проверяется РАНЬШЕ поиска цели. Иначе игрок, уже ударивший
+        # и добивший противника, получал бы на вторую попытку «такого врага нет» — ответ
+        # формально верный и полностью бесполезный: причина не в имени, а в том, что бить
+        # уже нечем. Право на удар важнее того, по кому именно бьют.
+        if name in self.acted_this_round:
+            await self.send(writer, {"type": "error", "message": self.action_refusal(name)})
+            return
+        target = enemy_unit_name(units, argument)
+        foe = units.get(target) if target else None
+        if not isinstance(foe, dict):
+            foes = ", ".join(unit_name for unit_name, unit in units.items()
+                             if not unit.get("is_player")) or "никого"
+            await self.send(writer, {"type": "error",
+                                     "message": f"«{argument}» нет на поле. Есть: {foes}."})
+            return
+        ranged = player_ranged(player)
+        ok, reason = can_attack(battle, me.get("pos"), foe.get("pos"), player, ranged)
+        if not ok:
+            await self.send(writer, {"type": "error",
+                                     "message": "Атака не вышла: "
+                                                + self.attack_refusal(reason, target,
+                                                                      attack_reach(player, ranged))})
+            return
+        self.spend_action(name, f"удар по {target}")
+        await self.deal_attack(player, name, target, foe, ranged)
+        save_state(self.state)
+        await self.send_state()
+
+    async def deal_attack(self, attacker, attacker_name, target, defender, ranged):
+        """Один удар игрока по врагу: бросок, урон, снятие с поля. Объявляет и запоминает.
+
+        Отдельно от команды, потому что тем же путём пойдут заклинания с атакой: команда
+        занимается правом на удар, а этот метод — самим ударом.
+        """
+        result = resolve_attack(attacker, defender, ranged=ranged)
+        attack = result["attack"]
+        weapon = "выстрел" if ranged else "удар"
+        head = (f"{attacker_name}, {weapon} по {target}: "
+                f"d20={attack['roll']}{attack['modifier']:+d} = {attack['total']} "
+                f"против КД {attack['dc']}")
+        if not result["ok"]:
+            tail = " — натуральная 1, промах" if attack["crit_fail"] else " — промах"
+            await self.system(head + tail + ".")
+            # Промах ТОЖЕ уходит в промпт, и это главное в шаге 3: без него рассказчик
+            # опишет ранение там, где его не было.
+            self.remember_mechanics(f"{attacker_name} промахнулся по {target} "
+                                    f"({weapon} не достиг цели) — опиши промах, "
+                                    f"раны у {target} нет.")
+            self.log_battle(f"{attacker_name}: {weapon} по {target} — промах.")
+            return result
+        crit = " — КРИТ!" if attack["crit_success"] else ""
+        dice = "+".join(str(d) for d in result["damage_dice"])
+        bonus = f"{result['damage_bonus']:+d}" if result["damage_bonus"] else ""
+        hurt = apply_unit_hp(self.state.get("battle") or {}, target, -result["damage"])
+        await self.system(f"{head}{crit} — попадание. Урон {result['formula']} "
+                          f"({dice}){bonus} = {result['damage']}.")
+        if hurt.get("dead"):
+            await self.system(f"{target} падает и больше не встаёт.")
+            self.remember_mechanics(f"{attacker_name} убил {target}: {result['damage']} "
+                                    f"урона, {target} мёртв и снят с поля. НЕ описывай "
+                                    f"его дальнейших действий.")
+            self.log_battle(f"{attacker_name}: {weapon} по {target} — {result['damage']} "
+                            f"урона, {target} убит.")
+        elif hurt.get("ok"):
+            self.remember_mechanics(f"{attacker_name} попал по {target}: "
+                                    f"{result['damage']} урона, {target} ещё жив. "
+                                    f"Опиши попадание, но НЕ меняй это число.")
+            # В логе состояние цели СЛОВОМ, а не числами: лог читают обе модели, а hp
+            # врага им не показывают — этот запрет держится с шага 2 боевой базы.
+            wound = self.wound_mark(target)
+            self.log_battle(f"{attacker_name}: {weapon} по {target} — {result['damage']} "
+                            f"урона{wound}.")
+        else:
+            # У врага нет чисел здоровья (старый сейв или /enemy до шага 3). Факт всё
+            # равно нужен: попадание случилось, и рассказчик о нём знать обязан.
+            self.remember_mechanics(f"{attacker_name} попал по {target}: "
+                                    f"{result['damage']} урона.")
+            self.log_battle(f"{attacker_name}: {weapon} по {target} — "
+                            f"{result['damage']} урона.")
+        return result
+
+    async def disengage_cmd(self, writer, name, argument=""):
+        """/disengage — Отход. Действие раунда: движение больше не провоцирует атак.
+
+        Это ответ на кайтинг ПО ПРАВИЛАМ, а не запретом (в 5e движение законно разрывать
+        вокруг действия, и запрещать это неверно). Хочешь уйти от врага безнаказанно —
+        трать на это действие и не бей в этом раунде. Хочешь ударить и убежать — получишь
+        провоцированную атаку в спину.
+
+        Отход не даёт ни лишних шагов, ни скорости: он снимает ровно реакции противников.
+        """
+        player = self.state["players"].get(name)
+        if player is None:
+            await self.send(writer, {"type": "error", "message": "Тебя нет в списке игроков."})
+            return
+        _battle, _units, me, refusal = self.battle_stand(name)
+        if refusal:
+            await self.send(writer, {"type": "error",
+                                     "message": refusal.replace(
+                                         "Бой не идёт.",
+                                         "Бой не идёт — отходить не от кого.")})
+            return
+        if name in self.acted_this_round:
+            await self.send(writer, {"type": "error", "message": self.action_refusal(name)})
+            return
+        self.spend_action(name, "отход")
+        self.disengaged.add(name)
+        left = self.movement_left(name)
+        speed = (me.get("speed") or BATTLE_DEFAULT_SPEED)
+        left = speed if left is None else left
+        await self.system(f"{name} отходит: до конца раунда его перемещение не вызывает "
+                          f"ответных атак (осталось шагов: {left}).")
+        self.remember_mechanics(f"{name} совершил Отход: он разрывает дистанцию "
+                                f"осторожно, не подставляясь, и ответных ударов по нему "
+                                f"не будет. Опиши осторожный отход, а не бегство.")
+        self.log_battle(f"{name}: отход (движение без ответных атак).")
+        save_state(self.state)
+        await self.send_state()
+
+    def provoked_attacks(self):
+        """Кто у кого спровоцировал атаку своим движением. Возвращает список пар.
+
+        Правило (5e, Opportunity Attack, упрощённое до пары «где стоял → где стоит»):
+        если существо ПОКИНУЛО зону досягаемости ближнего боя противника, тот вправе
+        ударить в ответ. Один раз за раунд на каждого — это реакция, и она общая с Щитом.
+
+        Путь между двумя клетками НЕ разбирается, и это осознанное упрощение. Разбирать
+        его нельзя по устройству игры: игрок примеряет клетки сколько угодно раз
+        (move_anchor), то есть «путь» — это не то, что он прошёл, а то, что он щёлкал.
+        Пара «клетка начала раунда → клетка конца» проверяема и объяснима: был рядом,
+        стал далеко — получил в спину.
+
+        Провокация СИММЕТРИЧНА: игрок бьёт врага, которого тактик уводит из-под меча,
+        точно так же, как враг бьёт уходящего игрока. Иначе умный противник получил бы
+        право безнаказанно кайтить отряд — тот самый дефект, только с другой стороны.
+
+        Дальнобойные не провоцируют: в 5e ответный удар — это удар ближнего боя. Стрелок,
+        стоящий в десяти клетках, не «достаёт» уходящего.
+        """
+        battle = self.state.get("battle") or {}
+        if not (battle.get("active") and battle.get("ready")):
+            return []
+        units = battle.get("units") or {}
+        players = self.state.get("players") or {}
+        pairs = []
+        # Кто откуда ушёл: игроки — от позиции начала раунда, враги — от позиции до
+        # своего хода. Оба источника пишутся там, где движение применяется.
+        movers = {}
+        for mover, origin in self.round_origin.items():
+            if mover in units and isinstance(origin, list):
+                movers[mover] = origin
+        for mover, origin in self.enemy_before.items():
+            if mover in units and isinstance(origin, list):
+                movers[mover] = origin
+        for mover, origin in movers.items():
+            unit = units.get(mover)
+            if not isinstance(unit, dict):
+                continue
+            here = list((unit.get("pos") or [])[:2])
+            if not here or here == list(origin[:2]):
+                continue  # не двигался — провоцировать нечем
+            if mover in self.disengaged:
+                continue  # Отход: движение не вызывает ответных атак
+            mover_is_player = bool(unit.get("is_player"))
+            for watcher_name, watcher in units.items():
+                if watcher_name == mover:
+                    continue
+                if bool(watcher.get("is_player")) == mover_is_player:
+                    continue  # свои друг друга не провоцируют
+                if watcher.get("is_player"):
+                    card = players.get(watcher_name)
+                    if not isinstance(card, dict) or not can_act(card):
+                        continue  # лежащий не бьёт в ответ
+                elif not is_enemy_unit(watcher):
+                    continue  # у врага нет боевых чисел — бить ему нечем
+                if watcher_name in self.reaction_used:
+                    continue  # реакция за раунд одна
+                watch_pos = watcher.get("pos")
+                # Был в зоне ближнего боя и вышел из неё. Обе проверки по МЕЛЬКОМУ
+                # радиусу: провоцирует уход из-под меча, а не выход из зоны обстрела.
+                was_close, _r1 = can_reach_cell(battle, watch_pos, origin,
+                                                rules.MELEE_REACH)
+                now_close, _r2 = can_reach_cell(battle, watch_pos, here,
+                                                rules.MELEE_REACH)
+                if was_close and not now_close:
+                    pairs.append((watcher_name, mover))
+                    self.reaction_used[watcher_name] = mover
+        return pairs
+
+    async def resolve_reactions(self):
+        """Проводит провоцированные атаки за обе стороны. Возвращает список исходов.
+
+        Вызывается ОДИН раз за раунд, в разрешении, после ходов врагов: только к этому
+        моменту известны конечные позиции всех, а значит и то, кто откуда ушёл.
+
+        Считать реакцию на клик нельзя: примерка клеток бесплатна и повторяема, и
+        ответный удар прилетал бы за каждое нажатие мыши.
+        """
+        pairs = self.provoked_attacks()
+        if not pairs:
+            return []
+        battle = self.state.get("battle") or {}
+        units = battle.get("units") or {}
+        players = self.state.get("players") or {}
+        done = []
+        for watcher_name, mover in pairs:
+            watcher = units.get(watcher_name)
+            target = units.get(mover)
+            if not isinstance(watcher, dict) or not isinstance(target, dict):
+                continue
+            await self.system(f"{mover} выходит из-под удара {watcher_name} — "
+                              f"провоцированная атака (реакция).")
+            # Сам ПОВОД уходит в промпт и в журнал отдельной строкой, а не только исход.
+            # Иначе рассказчик видит «Гоблин попал по Аня» и описывает это как обычный
+            # замах, тогда как случилось другое: она открылась, разрывая дистанцию.
+            # Причина удара — половина его смысла в тексте.
+            self.remember_mechanics(f"{mover} разорвал дистанцию и открылся: "
+                                    f"{watcher_name} бьёт вслед уходящему "
+                                    f"(провоцированная атака, реакция).")
+            self.log_battle(f"{watcher_name}: удар вслед уходящему {mover}.")
+            if watcher.get("is_player"):
+                card = players.get(watcher_name)
+                if not isinstance(card, dict):
+                    continue
+                # Игрок бьёт уходящего врага тем же путём, что и по своей заявке:
+                # deal_attack объявляет, применяет урон и кладёт факт в промпт.
+                await self.deal_attack(card, watcher_name, mover, target, False)
+                done.append((watcher_name, mover))
+                continue
+            card = players.get(mover)
+            if not isinstance(card, dict):
+                continue
+            result = resolve_attack(watcher, card, ranged=False)
+            attack = result["attack"]
+            head = (f"{watcher_name}, удар в спину по {mover}: "
+                    f"d20={attack['roll']}{attack['modifier']:+d} = {attack['total']} "
+                    f"против КД {attack['dc']}")
+            if not result["ok"]:
+                await self.system(head + " — промах.")
+                self.remember_mechanics(f"{watcher_name} ударил вслед уходящему {mover} "
+                                        f"и промахнулся — опиши промах, раны у {mover} нет.")
+                self.log_battle(f"{watcher_name}: удар вслед по {mover} — промах.")
+                done.append((watcher_name, mover))
+                continue
+            crit = " — КРИТ!" if attack["crit_success"] else ""
+            await self.system(f"{head}{crit} — попадание.")
+            await self.hurt_player(mover, result["damage"], watcher_name)
+            self.log_battle(f"{watcher_name}: удар вслед по {mover} — "
+                            f"{result['damage']} урона.")
+            done.append((watcher_name, mover))
+        if done:
+            save_state(self.state)
+        return done
+
+    async def hurt_player(self, name, damage, actor):
+        """Применяет к игроку урон, ПОСЧИТАННЫЙ КОДОМ. Возвращает результат apply_hp.
+
+        Отдельный путь нужен из-за одного предохранителя: apply_hp с trusted=False
+        отклоняет дельту больше максимума здоровья. Он стоит там против ВЫДУМАННЫХ чисел
+        рассказчика («-40 за царапину») и для них верен, но урон, брошенный сервером,
+        законно бывает больше запаса персонажа: Огненный шар это 8d6, то есть до 48, а у
+        волшебника пятого уровня около двадцати. Огр с 2d8+4 так же перебивал максимум
+        персонажа первого уровня. В обоих случаях игрок видел «урон не применён» и не
+        получал ничего — механика молча щадила его вместо того, чтобы убить.
+
+        Поэтому здесь trusted=True, но смерть по-прежнему уважается: мёртвого добивать
+        нечем, и этот случай отсекается ДО вызова, а не снятием второго предохранителя.
+        Кубик кинул код — его результат не подлежит проверке на правдоподобие; чего
+        нельзя, так это трогать того, кто уже вне игры.
+        """
+        card = (self.state.get("players") or {}).get(name)
+        if not isinstance(card, dict):
+            return {"ok": False, "reason": "нет карточки"}
+        if state_of(card) == DEAD:
+            return {"ok": False, "reason": HP_DEAD}
+        result = apply_hp(card, -int(damage), trusted=True)
+        if result["ok"]:
+            # Одна формулировка на игрока и на промпт, как у урона рассказчика и /hp:
+            # так сцена не разойдётся с числами.
+            await self.announce_hp(name, result, source="attack", actor=actor)
+        else:
+            await self.system(f"Урон по {name} не применён "
+                              f"({self.hp_refusal(name, result)}).")
+        return result
+
+    async def enemy_attacks(self):
+        """Враги бьют игроков. Возвращает список объявлений, уже разосланных.
+
+        Вызывается В НАЧАЛЕ разрешения раунда, ДО генерации прозы, и это не деталь
+        реализации, а требование связности — то же, из-за которого спасброски и броски
+        за действие уходят в промпт заранее. Модель обязана знать, попал ли гоблин, ПРЕЖДЕ
+        чем описывать его замах: иначе получается «гоблин взмахом поранил Аню» при
+        механическом промахе.
+
+        Позиции берутся текущие — те, в которые враги пришли своим ходом в конце прошлого
+        раунда. Поэтому «сближение» и «удар» естественно разносятся по раундам: подошёл —
+        в следующем бьёт.
+
+        Цель выбирает КОД, а не модель: ближайший достижимый игрок в сознании. Лежащих
+        не добивают — в 5e это возможно, но в живой игре означает мгновенную смерть без
+        шанса на помощь, а три раунда агонии существуют ровно для того, чтобы отряд успел.
+        """
+        battle = self.state.get("battle") or {}
+        if not (battle.get("active") and battle.get("ready")):
+            return []
+        units = battle.get("units") or {}
+        players = self.state.get("players") or {}
+        done = []
+        for foe_name, foe in list(units.items()):
+            if foe.get("is_player") or not is_enemy_unit(foe):
+                continue
+            ranged = bool(foe.get("ranged"))
+            # Намерение прошлого раунда: враг, который ушёл в укрытие или держит
+            # дистанцию, не бросается в рукопашную в следующем же раунде. Это единственное
+            # место, где слово от модели ВЛИЯЕТ на механику, и влияние узкое: ближний боец
+            # с намерением отхода не атакует. Дальнобойный стреляет из укрытия — для него
+            # «держит дистанцию» и есть его работа.
+            intent = (self.enemy_intents.get(foe_name) or (None, None))[0]
+            if not ranged and intent in AWAY_INTENTS:
+                continue
+            reachable = []
+            for target_name, unit in units.items():
+                if not unit.get("is_player"):
+                    continue
+                target = players.get(target_name)
+                if not isinstance(target, dict) or not can_act(target):
+                    continue
+                ok, _reason = can_attack(battle, foe.get("pos"), unit.get("pos"),
+                                         foe, ranged)
+                if ok:
+                    reachable.append((cell_distance(foe.get("pos"), unit.get("pos")),
+                                      target_name))
+            if not reachable:
+                continue
+            # Ближайший, при равенстве — первый по порядку юнитов. Детерминированно:
+            # иначе один и тот же расклад давал бы разные цели в двух прогонах.
+            reachable.sort(key=lambda pair: pair[0])
+            target_name = reachable[0][1]
+            target = players[target_name]
+            result = resolve_attack(foe, target, ranged=ranged)
+            attack = result["attack"]
+            weapon = "выстрел" if ranged else "удар"
+            head = (f"{foe_name}, {weapon} по {target_name}: "
+                    f"d20={attack['roll']}{attack['modifier']:+d} = {attack['total']} "
+                    f"против КД {attack['dc']}")
+            if not result["ok"]:
+                tail = " — натуральная 1, промах" if attack["crit_fail"] else " — промах"
+                await self.system(head + tail + ".")
+                self.remember_mechanics(f"{foe_name} атаковал {target_name} и промахнулся "
+                                        f"— опиши промах, раны у {target_name} нет.")
+                self.log_battle(f"{foe_name}: {weapon} по {target_name} — промах.")
+                done.append((foe_name, target_name, False))
+                continue
+            crit = " — КРИТ!" if attack["crit_success"] else ""
+            await self.system(f"{head}{crit} — попадание.")
+            await self.hurt_player(target_name, result["damage"], foe_name)
+            done.append((foe_name, target_name, True))
+        if done:
+            save_state(self.state)
+        return done
+
+    def spell_cell(self, units, rest, name):
+        """Разбирает цель заклинания-по-клетке: «X Y» или имя врага. (клетка, отказ).
+
+        Имя врага принимается наравне с координатами намеренно: «/cast Огненный шар
+        Гоблин» — самая естественная запись у стола, а взрыв всё равно ложится в клетку,
+        где этот гоблин стоит. Игроков по имени наводить НЕЛЬЗЯ: своих задевает только
+        площадь, и делать союзника точкой прицела значило бы приглашать к опечатке,
+        которая сожжёт отряд.
+        """
+        parts = rest.split()
+        if len(parts) >= 2:
+            try:
+                return [int(parts[0]), int(parts[1])], ""
+            except ValueError:
+                pass
+        target = enemy_unit_name(units, rest)
+        foe = units.get(target) if target else None
+        if isinstance(foe, dict) and isinstance(foe.get("pos"), list):
+            return list(foe["pos"][:2]), ""
+        return None, (f"Куда наводим? Формат: /cast {name} X Y "
+                      f"или /cast {name} ИМЯ_ВРАГА.")
+
+    async def cast_spell_cmd(self, writer, name, argument):
+        """/cast Заклинание [ЦЕЛЬ | X Y] [!] — применить заклинание. Кнопка витрины шлёт её же.
+
+        Порядок здесь важнее, чем в любой другой команде, потому что заклинание СТОИТ
+        манны, и списывать её раньше проверок значило бы брать плату за то, чего не было:
+
+        1. заклинание есть в книге (match_spell — имя многословно, отделить его от цели
+           можно только зная каталог);
+        2. круг открыт уровнем и манны хватает (can_cast, БЕЗ списания);
+        3. действие раунда ещё не потрачено (или реакция — для заклинаний-реакций);
+        4. цель законна: существо, клетка, дальность, прямая видимость;
+        5. предупреждение о своих в площади и подтверждение;
+        6. и только теперь cast_spell — списание манны и бросок урона.
+
+        Мгновенно, а не в конце раунда (решение пользователя): симметрично /attack.
+        Движение при этом делится действием — см. spend_action.
+
+        Факт уходит в промпт ДО генерации прозы, как и у удара: рассказчик обязан знать,
+        кто сгорел, прежде чем описывать вспышку.
         """
         player = self.state["players"].get(name)
         if player is None:
@@ -1783,47 +2592,296 @@ class GameServer:
         if not argument:
             known = ", ".join(player.get("spells") or []) or "ничего"
             await self.send(writer, {"type": "error",
-                                     "message": f"Формат: /cast Заклинание. Изучено: {known}."})
+                                     "message": f"Формат: /cast Заклинание [ЦЕЛЬ|X Y]. "
+                                                f"Изучено: {known}."})
             return
-        result = cast_spell(player, argument)
-        if not result["ok"]:
-            reason = result.get("reason")
-            if reason == "circle_locked":
+        # Подтверждение дружественного огня приезжает тем же текстом с «!» на конце:
+        # клиент пересылает команду целиком, и второй формат сообщения не нужен.
+        confirmed = argument.endswith("!")
+        if confirmed:
+            argument = argument[:-1].strip()
+        info, rest = match_spell(player, argument)
+        if info is None:
+            known = ", ".join(player.get("spells") or []) or "ничего"
+            await self.send(writer, {"type": "error",
+                                     "message": f"«{argument}» не в твоих изученных "
+                                                f"заклинаниях. Изучено: {known}."})
+            return
+        _info, refusal = can_cast(player, info["name"])
+        if refusal is not None:
+            if refusal.get("reason") == "circle_locked":
                 await self.send(writer, {"type": "error",
-                                         "message": f"Круг {result['circle']} тебе ещё "
+                                         "message": f"Круг {refusal['circle']} тебе ещё "
                                                     f"не доступен на {player.get('level', 1)}-м "
                                                     f"уровне."})
-            elif reason == "no_mana":
+            elif refusal.get("reason") == "no_mana":
                 await self.send(writer, {"type": "error",
                                          "message": f"Манны не хватает: нужно "
-                                                    f"{result.get('cost', '?')}, у тебя "
+                                                    f"{refusal.get('cost', '?')}, у тебя "
                                                     f"{player.get('mana', 0)}."})
             else:
                 await self.send(writer, {"type": "error",
                                          "message": f"«{argument}» не в твоих изученных "
                                                     f"заклинаниях."})
             return
-        save_state(self.state)
+        # Экономика действий (этап 21, пункт 6). Заговор круга 0 тратит действие тоже:
+        # «включая заговоры круга 0» — решение пользователя. Заклинание-реакция (Щит)
+        # тратит РЕАКЦИЮ: в 5e это другая ячейка, и позволить магу за раунд и ударить
+        # уходящего, и закрыться значило бы отдать ему два хода.
+        #
+        # ВНЕ БОЯ действия не считаются, и это не поблажка. Раунд мирной сцены — единица
+        # рассказа произвольной длины («идём по коридору полчаса»), а не шесть секунд
+        # схватки; запрещать в нём второе заклинание значило бы мерить разговор боевыми
+        # шестью секундами. Экономика действий включается вместе с полем — там, где
+        # у неё есть смысл.
+        battle, units, me, stand_refusal = self.battle_stand(name)
+        on_field = not stand_refusal
+        reaction = str(info.get("type") or "action") == "reaction"
+        if on_field and reaction:
+            if name in self.reaction_used:
+                await self.send(writer, {"type": "error",
+                                         "message": f"Реакция на этот раунд уже "
+                                                    f"израсходована "
+                                                    f"({self.reaction_used[name]})."})
+                return
+        elif on_field and name in self.acted_this_round:
+            await self.send(writer, {"type": "error", "message": self.action_refusal(name)})
+            return
+        kind = spell_target(info)
+        radius = spell_radius(info)
+        center = None
+        victim = ""
+        # Наводить есть куда только на поле. Без карты заклинание остаётся ФАКТОМ для
+        # рассказчика: цель описана прозой, и код не должен выдумывать координаты того,
+        # чего нет на сетке. Так /cast работал до этапа 21, и мирные сцены этим живут.
+        if on_field and kind in (TARGET_UNIT, TARGET_CELL):
+            reach = spell_range(info)
+            if kind == TARGET_UNIT:
+                victim = enemy_unit_name(units, rest) or ""
+                foe = units.get(victim) if victim else None
+                if not isinstance(foe, dict):
+                    foes = ", ".join(unit_name for unit_name, unit in units.items()
+                                     if not unit.get("is_player")) or "никого"
+                    await self.send(writer, {"type": "error",
+                                             "message": f"Кого целим? Формат: /cast "
+                                                        f"{info['name']} ЦЕЛЬ. На поле: "
+                                                        f"{foes}."})
+                    return
+                center = list((foe.get("pos") or [])[:2])
+            else:
+                center, cell_refusal = self.spell_cell(units, rest, info["name"])
+                if center is None:
+                    await self.send(writer, {"type": "error", "message": cell_refusal})
+                    return
+            # Геометрия — та же функция, что у удара (can_reach_cell): дальность и стена
+            # для заклинания значат ровно то же, что для стрелы.
+            #
+            # allow_self разрешён площади: шар себе под ноги — законная и очень плохая
+            # идея, а «Мистический снаряд» в себя — опечатка.
+            ok, reason = can_reach_cell(battle, me.get("pos"), center, reach,
+                                        allow_self=bool(radius))
+            if not ok:
+                where = victim or f"[{center[0]},{center[1]}]"
+                await self.send(writer, {"type": "error",
+                                         "message": "Заклинание не легло: "
+                                                    + self.attack_refusal(
+                                                        reason, where, reach,
+                                                        what="магия")})
+                return
+        # Предупреждение о своих (решение пользователя: «да, задевает, можно предупреждать
+        # перед применением»). Считает СЕРВЕР и присылает список имён: геометрию знает
+        # только он, а клиент не должен угадывать, кого накроет.
+        if radius and center is not None and spell_friendly_fire(info) and not confirmed:
+            cells = area_cells(battle, center, radius)
+            friends = [unit_name for unit_name in units_in_area(battle, cells)
+                       if (units.get(unit_name) or {}).get("is_player")]
+            if friends:
+                listed = ", ".join(friends)
+                await self.send(writer, {
+                    "type": "confirm",
+                    "command": f"/cast {info['name']} {rest} !".replace("  ", " "),
+                    "message": f"{info['name']} накроет своих: {listed}. "
+                               f"Применять?"})
+                return
+        result = cast_spell(player, info["name"])
+        if not result.get("ok"):
+            # Сюда попасть можно только гонкой (манну потратили между can_cast и cast_spell),
+            # и молчать об этом нельзя: игрок ждёт заклинания.
+            await self.send(writer, {"type": "error",
+                                     "message": f"{info['name']} не сработало "
+                                                f"({result.get('reason')})."})
+            return
+        if reaction and on_field:
+            self.reaction_used[name] = info["name"]
+        elif on_field:
+            self.spend_action(name, f"заклинание {info['name']}")
         cost_part = f", {result['cost']} манна" if result["cost"] else " (заговор)"
-        # Урон бросил сервер. Игроку показываем кубики, модели — только итог:
-        # ей нужен факт «нанесено 11 силового урона», а не разложение по d4.
         damage = result.get("damage")
-        if damage:
-            dice = "+".join(str(d) for d in result.get("damage_dice") or [])
-            kind = result.get("damage_kind") or ""
-            line = (f"{name} колдует {result['spell']}{cost_part}: "
-                    f"{result['description']}. Урон {result['damage_formula']} "
-                    f"({dice}) = {damage}.")
-            fact = (f"{name} колдует {result['spell']}: {result['description']}. "
-                    f"Нанесено {damage} {kind} урона — опиши попадание, "
-                    f"но НЕ меняй это число.".replace("  ", " "))
+        dice = "+".join(str(d) for d in result.get("damage_dice") or [])
+        head = f"{name} колдует {result['spell']}{cost_part}: {result['description']}"
+        if damage and radius and center is not None:
+            await self.system(f"{head}. Взрыв в [{center[0]},{center[1]}], урон "
+                              f"{result['damage_formula']} ({dice}) = {damage}.")
+            await self.deal_area(player, name, result, center)
+        elif damage and kind == TARGET_UNIT and victim:
+            await self.system(f"{head}. Урон {result['damage_formula']} ({dice}) "
+                              f"= {damage}.")
+            await self.deal_spell_hit(name, result, victim)
+        elif damage:
+            # Урон есть, а цели нет (запись каталога без target). Факт всё равно нужен:
+            # игроки видели число, и рассказчику молчать о нём нельзя.
+            await self.system(f"{head}. Урон {result['damage_formula']} ({dice}) "
+                              f"= {damage}.")
+            self.remember_mechanics(f"{name} колдует {result['spell']}: "
+                                    f"{result['description']}. Нанесено {damage} "
+                                    f"{result.get('damage_kind') or ''} урона — "
+                                    f"опиши попадание, но НЕ меняй это число.")
         else:
-            line = (f"{name} колдует {result['spell']}{cost_part}: "
-                    f"{result['description']}.")
-            fact = f"{name} колдует {result['spell']} ({result['description']})."
-        await self.system(line)
-        self.remember_mechanics(fact)
+            await self.system(f"{head}.")
+            self.remember_mechanics(f"{name} колдует {result['spell']} "
+                                    f"({result['description']}).")
+            self.log_battle(f"{name}: колдует {result['spell']}.")
+        save_state(self.state)
         await self.send_state()
+
+    async def deal_spell_hit(self, caster_name, result, target):
+        """Точечное заклинание в одного врага: урон без броска попадания.
+
+        Броска нет намеренно: «Мистический снаряд… не зная промаха» — это его книжное
+        свойство, а не упрощение. Когда появится заклинание с атакой, оно пойдёт через
+        deal_attack — тот путь уже есть и ждёт именно этого.
+        """
+        damage = int(result.get("damage") or 0)
+        kind = result.get("damage_kind") or ""
+        hurt = apply_unit_hp(self.state.get("battle") or {}, target, -damage)
+        if hurt.get("dead"):
+            await self.system(f"{target} падает и больше не встаёт.")
+            self.remember_mechanics(f"{caster_name} убил {target} заклинанием "
+                                    f"{result['spell']}: {damage} {kind} урона, "
+                                    f"{target} мёртв и снят с поля. НЕ описывай "
+                                    f"его дальнейших действий.")
+            self.log_battle(f"{caster_name}: {result['spell']} по {target} — "
+                            f"{damage} урона, {target} убит.")
+            return
+        if hurt.get("ok"):
+            self.remember_mechanics(f"{caster_name} попал по {target} заклинанием "
+                                    f"{result['spell']}: {damage} {kind} урона, "
+                                    f"{target} ещё жив. Опиши попадание, но НЕ меняй "
+                                    f"это число.")
+            self.log_battle(f"{caster_name}: {result['spell']} по {target} — "
+                            f"{damage} урона{self.wound_mark(target)}.")
+            return
+        # У врага нет чисел здоровья (старый сейв). Факт всё равно нужен.
+        self.remember_mechanics(f"{caster_name} попал по {target} заклинанием "
+                                f"{result['spell']}: {damage} {kind} урона.")
+        self.log_battle(f"{caster_name}: {result['spell']} по {target} — {damage} урона.")
+
+    async def deal_area(self, caster, caster_name, result, center):
+        """Площадной эффект: спасброски и урон по всем накрытым. Возвращает список исходов.
+
+        Один бросок урона на всю площадь (он уже сделан в cast_spell) — как в 5e: 8d6
+        кидаются один раз, а спасбросок каждый бросает свой. Иначе Огненный шар стал бы
+        лотереей, в которой один гоблин получает 8, а стоящий рядом 45.
+
+        Спасбросок — вариант Б (решение пользователя): успех делит урон пополам, а не
+        отменяет его. Порог считает spell_save_dc от карточки заклинателя, модификатор
+        врага приходит одним числом из бестиария или тира (unit_save_bonus).
+
+        Дружественный огонь применяется здесь же: своих ищут тем же units_in_area, и
+        разницы между союзником и врагом в геометрии нет — она только в том, каким путём
+        едет урон (apply_unit_hp врагу, apply_hp игроку).
+        """
+        battle = self.state.get("battle") or {}
+        damage = int(result.get("damage") or 0)
+        kind = result.get("damage_kind") or ""
+        radius = int(result.get("radius") or 0)
+        cells = area_cells(battle, center, radius)
+        friendly = bool(result.get("friendly_fire"))
+        dc = spell_save_dc(caster)
+        save_stat = result.get("save_stat") or ""
+        units = battle.get("units") or {}
+        players = self.state.get("players") or {}
+        # Список фиксируется ДО применения урона: убитый первым же ударом исчезает из
+        # units, и обход по живому словарю потерял бы половину площади.
+        caught = [unit_name for unit_name in units_in_area(battle, cells)
+                  if friendly or not (units.get(unit_name) or {}).get("is_player")]
+        if not caught:
+            self.remember_mechanics(f"{caster_name}: {result['spell']} в "
+                                    f"[{center[0]},{center[1]}] — в область НИКТО "
+                                    f"не попал. Опиши взрыв, который никого не задел.")
+            self.log_battle(f"{caster_name}: {result['spell']} в [{center[0]},{center[1]}] "
+                            f"— никого не задело.")
+            await self.system("В область не попал никто.")
+            return []
+        done = []
+        for unit_name in caught:
+            unit = units.get(unit_name)
+            if not isinstance(unit, dict):
+                continue
+            is_player = bool(unit.get("is_player"))
+            target_card = players.get(unit_name) if is_player else unit
+            saved = False
+            if save_stat:
+                bonus = None if is_player else unit_save_bonus(unit)
+                if not is_player and bonus is None:
+                    # У врага нет числа спасброска (старый сейв): считаем провал.
+                    # Выдумать ему модификатор код не имеет права — так же, как он не
+                    # выдумывает бонус атаки врагу без чисел.
+                    bonus = 0
+                check = rules.save_check(target_card if is_player else None, dc,
+                                         bonus=bonus)
+                saved = bool(check["ok"])
+                await self.system(f"{unit_name}, спасбросок {save_stat}: "
+                                  f"d20={check['roll']}{check['modifier']:+d} = "
+                                  f"{check['total']} против {dc} — "
+                                  f"{'успех, половина урона' if saved else 'провал'}.")
+            hit = max(1, damage // rules.SAVE_HALVES) if saved else damage
+            if is_player:
+                # Урон площадью законно бывает больше запаса здоровья (8d6 против
+                # двадцати хп волшебника), поэтому идёт через hurt_player: обычный
+                # предохранитель apply_hp против выдуманных чисел здесь щадил бы игрока.
+                await self.hurt_player(unit_name, hit, caster_name)
+                done.append((unit_name, hit, saved, False))
+                continue
+            hurt = apply_unit_hp(battle, unit_name, -hit)
+            dead = bool(hurt.get("dead"))
+            if dead:
+                await self.system(f"{unit_name} падает и больше не встаёт.")
+            done.append((unit_name, hit, saved, dead))
+        # Факт для рассказчика — ОДНОЙ строкой на всю площадь: кого накрыло и насколько.
+        # Иначе он опишет взрыв, задевший «всех вокруг», тогда как код накрыл двоих из
+        # пяти, — тот самый лудонарративный разрыв.
+        #
+        # Строка собрана ПЛОТНО, и каждое сокращение здесь оплачено живым прогоном:
+        # `clean_mechanics` режет по MECHANICS_CHARS, а пять накрытых утопленников с
+        # именами по четырнадцать символов в предел не влезали — отваливался хвост
+        # со списком, то есть самое ценное. Поэтому:
+        #
+        # - исходы СГРУППИРОВАНЫ, а не перечислены по одному: чисел ровно два (полный
+        #   урон и половина у тех, кто увернулся), значит имена можно собрать в группы;
+        # - координат взрыва тут НЕТ. Комментатору они запрещены самим промптом («клетки
+        #   и числа в прозе не нужны»), а тактику клетка доезжает журналом боя;
+        # - запрет стоит ПЕРЕД именами: обрезка рубит конец, и терять она должна имя,
+        #   а не правило.
+        full = int(damage)
+        half = max(1, full // rules.SAVE_HALVES)
+        killed = [n for n, _h, _s, dead in done if dead]
+        dodged = [n for n, _h, saved, dead in done if saved and not dead]
+        struck = [n for n, _h, saved, dead in done if not saved and not dead]
+        groups = []
+        if killed:
+            groups.append(f"убиты: {', '.join(killed)}")
+        if struck:
+            groups.append(f"{full} урона: {', '.join(struck)}")
+        if dodged:
+            groups.append(f"увернулись ({half} урона): {', '.join(dodged)}")
+        listed = "; ".join(groups)
+        self.remember_mechanics(f"{caster_name}: {result['spell']}, урон {kind}. "
+                                f"Задело ТОЛЬКО этих, других не добавляй и числа "
+                                f"не меняй. {listed}.")
+        self.log_battle(f"{caster_name}: {result['spell']} в [{center[0]},{center[1]}] "
+                        f"— {listed}.")
+        return done
 
     async def give_gear(self, writer, name, argument):
         """/givegear ИМЯ ПРЕДМЕТ [N] — выдать снаряжение из каталога. Право хоста.
@@ -2052,6 +3110,232 @@ class GameServer:
             results.append((name, result))
         return results
 
+    def log_enemy_moves(self, moved_enemies, rejected_moves):
+        """Записывает ходы противников в журнал боя и в диагностику хоста.
+
+        Отдельным методом, потому что путей стало два: обычный раунд (ходы приехали в
+        общей сцене) и разделённый бой (ходы приехали от тактика первым запросом).
+        Формулировка обязана быть одна на оба — журнал читает комментатор, и «перешёл →»
+        в одном случае против «сходил в» в другом означало бы, что проза зависит от того,
+        каким путём шёл раунд.
+        """
+        for enemy_name, target in moved_enemies:
+            diag.info(f"ХОД: {enemy_name} → {target}")
+            # Ход врага в лог боя: без него следующий раунд не знает, что
+            # противник только что обошёл отряд с фланга, и «внезапный» удар
+            # из-за спины выглядел бы для рассказчика необъяснимым.
+            #
+            # Намерение и настроение идут В ЛОГЕ рядом с клеткой, а не отдельным
+            # каналом. Это и есть ответ на «враг тактически отступил, а нейросеть
+            # такая: враг в панике убегает»: тот, кто пишет прозу, читает
+            # «отступает, спокоен» — уже сверенное кодом с фактическим шагом.
+            self.log_battle(f"{enemy_name}: перешёл → [{target[0]},{target[1]}]"
+                            f"{self.intent_mark(enemy_name)}.")
+        # Враг, который остался на месте, но намерение назвал: «держит дистанцию»
+        # с текущей клетки — законный ход, и рассказчику о нём знать надо.
+        standing = set(self.enemy_intents) - {name for name, _ in moved_enemies}
+        for enemy_name in sorted(standing):
+            intent, mood = self.enemy_intents[enemy_name]
+            self.log_battle(f"{enemy_name}: не сходил с места ({intent}, {mood}).")
+        for enemy_name, reason in rejected_moves:
+            diag.warn(f"ХОД отбит: {enemy_name} — {reason}")
+        # Сколько врагов модель не упомянула вовсе. Это главный след жалобы
+        # «за запрос двигался один враг»: промпт просит строку на каждого, и
+        # расхождение видно хосту числом, а не по ощущению от картинки.
+        battle_after = self.state.get("battle") or {}
+        if battle_after.get("active") and battle_after.get("ready"):
+            foes = [unit_name for unit_name, unit
+                    in (battle_after.get("units") or {}).items()
+                    if not unit.get("is_player")]
+            named = {name for name, _ in moved_enemies} | \
+                    {name for name, _ in rejected_moves}
+            silent = [unit_name for unit_name in foes if unit_name not in named]
+            if silent:
+                diag.warn(f"ХОД: модель не назвала {len(silent)} из {len(foes)} "
+                          f"врагов — {', '.join(silent)}")
+
+    def battle_led(self):
+        """Идёт ли бой на ГОТОВОМ поле: тогда раунд ведут двое — тактик и комментатор.
+
+        Разделение включается только здесь и только в этом случае. Вне боя делить нечего,
+        а в раунде, где бой ТОЛЬКО объявлен, поля ещё нет: сцену пишет обычный рассказчик,
+        а поле достраивает build_battle_field отдельным запросом тактика.
+        """
+        battle = self.state.get("battle") or {}
+        return bool(self.state.get("scene_type") == "бой" and battle.get("active")
+                    and battle.get("ready"))
+
+    def note_battle_foes(self):
+        """Запоминает, что на поле стояли противники. Возвращает признак.
+
+        Нужно концу боя по факту: «врагов не осталось» кончает бой только тогда, когда
+        они там были. Признак ставится по ходу игры, а не выводится в момент проверки, —
+        к этому моменту последний противник уже снят с поля, и отличить «всех перебили»
+        от «не расставили ни одного» было бы нечем.
+
+        Зовётся из send_state, потому что рассылка идёт после КАЖДОГО изменения поля
+        (постройка карты, /enemy, /battle start): один вызов в общем месте надёжнее
+        пяти на местах, из которых одно однажды забудется.
+        """
+        if enemy_units(self.state.get("battle") or {}):
+            self.battle_had_foes = True
+        return self.battle_had_foes
+
+    def battle_finished(self):
+        """Кончился ли бой по факту: поле построено, живых врагов нет, а они были.
+
+        Решение о конце боя переезжает сюда из метки ТИП рассказчика (этап 20, шаг 4).
+        Раньше бой заканчивала МОДЕЛЬ, и это ломалось в обе стороны: она писала
+        «ТИП: покой» при трёх живых гоблинах — бой обрывался посреди схватки; или не
+        писала его после гибели последнего врага — игроки оставались на боевой карте
+        и платили за боевой промпт, пока хост не вмешается через /battle end.
+
+        Факт же проверяется однозначно: убитый враг снимается с поля тем же вызовом,
+        который свёл его здоровье к нулю (apply_unit_hp), поэтому пустое от врагов
+        готовое поле И ЕСТЬ конец боя.
+        """
+        return bool(self.battle_had_foes and battle_over(self.state.get("battle") or {}))
+
+    async def close_if_won(self, round_number):
+        """Закрывает бой, если живых противников не осталось. Возвращает, закрылся ли.
+
+        Отдельным методом, потому что зовётся из разрешения раунда ДВА раза: после ударов
+        противников и после провоцированных атак. Последний враг может пасть в любой из
+        этих моментов, и проверять надо оба — иначе комментатор напишет боевую сцену без
+        боя, а промпт продолжит стоить как боевой. Второй вызов ничего не делает, если
+        первый уже закрыл бой (battle_had_foes сброшен).
+        """
+        if not self.battle_finished():
+            return False
+        fallen = self.close_battle()
+        save_state(self.state)
+        diag.info(f"бой окончен по факту в раунде {round_number}: "
+                  f"живых противников на поле нет")
+        # Факт уходит в промпт: рассказчик обязан описать победу, а не продолжать
+        # схватку по инерции. Без этой строки он видел бы только последний удар.
+        self.remember_mechanics("Противников на поле больше нет — бой закончен. "
+                                "Опиши, чем кончилась схватка и что видят герои "
+                                "теперь, и не вводи новых врагов.")
+        await self.system("Противников на поле не осталось: бой окончен."
+                          + (f" Тип сцены: {fallen}." if fallen else ""))
+        return True
+
+    def close_battle(self):
+        """Снимает бой: карта уходит с экрана, инициатива стирается, сцена мирная.
+
+        Возвращает новый тип сцены, если он сменился, иначе пустую строку — объявление
+        делает вызывающий, потому что объявления уходят игрокам вне блокировки.
+
+        Тип сцены сбрасывается в «покой» ЗДЕСЬ, а не отдельной строкой на каждом вызове:
+        иначе оставался бы тип «бой» при неактивной карте, и промпт следующего раунда
+        просил бы построить поле для боя, которого нет (addon_for смотрит на battle.ready).
+
+        Счётчики боя обнуляются тем же движением, что и в начале схватки: карта, попытки
+        построения и намерения противников — состояние ОДНОГО боя.
+        """
+        battle = self.state.setdefault("battle", default_battle())
+        battle["active"] = False
+        battle["ready"] = False
+        # Инициатива живёт ровно один бой: следующая схватка кидает свою. Иначе прошлый
+        # бросок молча решал бы порядок в новом бою.
+        battle["initiative"] = {}
+        self.battle_had_foes = False
+        self.map_attempts = 0
+        self.enemy_intents.clear()
+        # Счётчики раунда, привязанные к полю: реакции, отходы и позиции для
+        # провоцированных атак. Без боя они бессмысленны, и оставлять их значило бы
+        # унести в следующую схватку израсходованную реакцию.
+        self.reaction_used.clear()
+        self.disengaged.clear()
+        self.enemy_before.clear()
+        self.round_origin.clear()
+        self.move_left.clear()
+        if self.state.get("scene_type") == "бой":
+            self.state["scene_type"] = "покой"
+            return "покой"
+        return ""
+
+    @staticmethod
+    def scene_is_empty(scene):
+        """Ответ без прозы. Это отказ, а не сцена: рассказывать игрокам нечего."""
+        return not scene or not (scene.get("public") or scene.get("private"))
+
+    async def ask_scene(self, role, thinking, model_name, actions, rolls, secret,
+                        roll_details, round_number, retry_empty=False):
+        """Один запрос к модели. Возвращает (сцена, текст ошибки, имя модели).
+
+        Исключений не бросает: иначе resolving остался бы True и сервер навсегда
+        перестал бы вести раунды.
+
+        retry_empty=True — пустой ответ или ошибка пробуются ВТОРОЙ моделью цепочки
+        (требование пользователя: «разве нет возможности переключить на другую модель?
+        например на 3.5 flash lite»). Почему это нужно снаружи, хотя цепочка есть внутри
+        request_text: там переключение случается только на ПОВТОРЯЕМЫХ ошибках сети
+        (429/503/404). Отказ бывает другого рода — модель ответила успешно, а прозы в
+        ответе нет; сеть тут довольна, и второй вызов приходится делать явно.
+        """
+        try:
+            scene, error, model = await generate_scene(
+                self.state, actions, rolls, model_name, secret,
+                roll_details=roll_details, thinking_budget=thinking, role=role)
+        except Exception as failure:
+            diag.exception(f"генерации ({role or 'рассказчик'}) раунда {round_number}")
+            scene, error, model = None, \
+                f"неожиданная ошибка ({type(failure).__name__}): {failure}", None
+        if not retry_empty or (not error and not self.scene_is_empty(scene)):
+            return scene, error, model
+        spare = next_model(self.settings, model or model_name or self.settings.model)
+        if not spare:
+            return scene, error or "пустой ответ", model
+        reason = error or "пустой ответ"
+        diag.warn(f"{role or 'рассказчик'} раунда {round_number}: {reason}; "
+                  f"повтор на модели {spare}")
+        try:
+            spare_scene, spare_error, spare_model = await generate_scene(
+                self.state, actions, rolls, spare, secret,
+                roll_details=roll_details, thinking_budget=thinking, role=role)
+        except Exception:
+            diag.exception(f"повтора генерации раунда {round_number}")
+            return scene, reason, model
+        if not spare_error and not self.scene_is_empty(spare_scene):
+            return spare_scene, None, spare_model
+        return (spare_scene or scene, spare_error or reason, spare_model or model)
+
+    async def run_tactician(self, actions, rolls, secret, roll_details, round_number):
+        """Первый запрос боевого раунда: ходы противников. Возвращает, применял ли ходы.
+
+        Идёт ДО комментатора и сразу пишет в журнал боя: комментатор рассказывает именно
+        по журналу, поэтому шаг противника обязан быть записан раньше, чем собран его
+        промпт. Иначе разделение бессмысленно — второй вызов не узнал бы, что случилось.
+
+        Отказ тактика раунд не рушит: противники остаются на месте, бой продолжается.
+        Второй моделью здесь НЕ добиваем (в отличие от комментатора): стоящий враг —
+        понятный и почти безобидный исход, а лишний запрос стоит квоты.
+        """
+        thinking = BATTLE_THINKING_BUDGET
+        scene, error, model = await self.ask_scene(
+            prompt_builder.TACTICIAN, thinking, self.battle_model(), actions, rolls,
+            secret, roll_details, round_number)
+        if error or not scene:
+            diag.warn(f"тактик раунда {round_number} не ответил: {error or 'пусто'}")
+            await self.system("Тактик боя не ответил: противники остались на месте.")
+            return False
+        for warning in scene.get("warnings") or []:
+            diag.warn(f"разметка тактика раунда {round_number}: {warning}")
+        if scene.get("public"):
+            # Тактика просили ответить одним блоком. Прозу из его ответа игрокам НЕ
+            # показываем: рассказывает комментатор, и два рассказа об одном раунде —
+            # это ровно тот разнобой, от которого уходили.
+            diag.info(f"тактик раунда {round_number} написал прозу вне блока "
+                      f"({len(scene['public'])} симв.) — отброшена")
+        async with self.lock:
+            moved, rejected = self.apply_enemy_moves(scene.get("moves") or [])
+            self.log_enemy_moves(moved, rejected)
+            save_state(self.state)
+        if model and model != self.battle_model():
+            diag.info(f"ходы противников написала резервная модель {model}")
+        return True
+
     async def resolve_round(self, auto=False):
         """Разрешает раунд. auto=True — запуск не по команде, а «все заявились».
 
@@ -2089,10 +3373,25 @@ class GameServer:
             self.secret.clear()
             # Новый ход — новое снаряжение: ограничение «один предмет за раунд» снимается
             # здесь же, под блокировкой, чтобы между снятием и стартом генерации никто
-            # не успел использовать второй предмет «в старом» раунде.
+            # не успел использовать второй предмет «в старом» раунде. Действие,
+            # перемещение, остаток шагов, реакция и отход восстанавливаются тем же
+            # движением: все ограничители раунда живут в одном месте, иначе один из них
+            # однажды забудется.
             self.gear_used.clear()
             self.moved_this_round.clear()
             self.move_anchor.clear()
+            self.move_left.clear()
+            self.round_origin.clear()
+            self.acted_this_round.clear()
+            self.reaction_used.clear()
+            self.disengaged.clear()
+            self.enemy_before.clear()
+            # enemy_intents здесь НЕ чистятся, и это не забывчивость. Намерения — единственный
+            # ограничитель, который живёт МЕЖДУ раундами: враг ушёл в укрытие в конце
+            # прошлого раунда, и решение «он не бросается в рукопашную» принимается в начале
+            # этого, до генерации. Обнулять их здесь значило бы стирать намерение раньше,
+            # чем оно применилось. Список сбрасывает сам apply_enemy_moves при разборе
+            # нового блока ХОД, поэтому накопления нет.
             self.resolving = True
             round_number = self.state["round"]
             saves = self.roll_death_saves()
@@ -2116,32 +3415,87 @@ class GameServer:
         if rolls:
             await self.broadcast({"type": "rolls", "rolls": rolls,
                                   "details": roll_details})
+        # Заявки в лог боя — самая ценная его часть для умного противника: по ней видно,
+        # что игрок делал раньше («третий раунд подряд лечит товарища», «прячется за
+        # колонной»), а снимок карты показывает только позиции. Тайные заявки в лог НЕ
+        # идут: лог уходит в промпт целиком, и тайна, попавшая туда, перестала бы быть
+        # тайной ровно так же, как в общей прозе.
+        for name, text in actions.items():
+            if name in secret:
+                continue
+            self.log_battle(f"{name} заявил: {text}")
+        # Враги бьют ДО генерации прозы, и это ключевая часть шага 3: рассказчик обязан
+        # знать, попал ли гоблин, прежде чем описывать его замах, — иначе получается
+        # «гоблин взмахом поранил Аню» при механическом промахе. Ровно та же причина,
+        # по которой заранее уходят спасброски и броски за действие.
+        #
+        # Позиции текущие: враги пришли в них своим ходом в конце прошлого раунда, поэтому
+        # сближение и удар естественно разносятся по раундам.
+        await self.enemy_attacks()
+        # Конец боя решает ФАКТ, а не слово модели (этап 20, шаг 4). Последний противник
+        # мог пасть в этом раунде от /attack любого игрока, и проверять это надо ЗДЕСЬ,
+        # до генерации: иначе тактику нечего водить, комментатор пишет боевую сцену без
+        # боя, а промпт продолжает стоить как боевой.
+        #
+        # Победный раунд достаётся единому рассказчику намеренно: у комментатора отобран
+        # блок ПРЕДМЕТЫ, а добыча с павших противников и смена места — ровно то, чем
+        # кончается схватка. Разделение выключается само: battle_led смотрит на active.
+        battle_just_ended = await self.close_if_won(round_number)
+        # Разделение обязанностей боя (этап 20, шаг 3). Считается ДО генерации и один раз:
+        # внутри раунда бой не должен то делиться, то нет.
+        #
+        # Порядок «удары → ходы → проза» сохранён от нераздельной схемы: враг бьёт с той
+        # клетки, куда пришёл в конце прошлого раунда, а шагает в конце этого. Тактик
+        # поэтому вызывается ЗДЕСЬ, между ударами и прозой: его ходы уже попадут в журнал,
+        # по которому комментатор пишет текст.
+        split = self.battle_led()
+        if split:
+            await self.run_tactician(actions, rolls, secret, roll_details, round_number)
+        # Провоцированные атаки — ПОСЛЕ ходов противников и ДО прозы (этап 21). Позже
+        # нельзя: только теперь известны конечные позиции обеих сторон, а значит и то,
+        # кто вышел из-под чужого меча. Раньше нельзя тем более — реакция на клик
+        # прилетала бы за каждую примерку клетки, а их игрок делает сколько захочет.
+        #
+        # Это и есть ответ на кайтинг по правилам, а не запретом: ударить и отбежать
+        # можно, но в спину прилетит. Уйти безнаказанно — через Отход (/disengage),
+        # который стоит действия.
+        await self.resolve_reactions()
+        # Второй раз про конец боя: последний противник мог пасть именно от реакции.
+        # Проверка идемпотентна (battle_had_foes уже сброшен, если бой закрылся выше),
+        # поэтому дешевле повторить её, чем однажды не заметить победу в спину.
+        battle_just_ended = await self.close_if_won(round_number) or battle_just_ended
         # Снимок того, что уйдёт в промпт: при ошибке генерации эти факты должны остаться
         # в состоянии и уйти в промпт следующей попытки — игроки их уже увидели.
         mechanics = list(self.state.get("mechanics") or [])
         # Запрос к модели идёт без удержания блокировки: иначе новые игроки не смогут войти.
-        try:
-            # Thinking-бюджет: из состояния (хост может переопределить через настройки).
-            # В бою больше (тактика на сетке), вне боя меньше, но НЕ ноль.
-            # Числа подогнаны замером (MEASUREMENTS, «Бюджет размышлений»): бюджет — это
-            # ПОТОЛОК, а не заказ. При потолке 512 модель тратила 123 токена, при 1024 —
-            # 937. Динамический −1 не берём: он дал 2073 токена и непредсказуем.
-            #
-            # Вне боя стоит 512, а не ноль (решение пользователя): 123 токена мыслей
-            # не поднимают лимит вывода вовсе (900 + 512 < 3500 в secrets.json) и не входят
-            # в контекст, то есть связность покупается почти бесплатно.
-            scene_type_now = self.state.get("scene_type") or "покой"
-            host_override = self.state.get("thinking_budget")
-            thinking = int(host_override) if isinstance(host_override, int) and host_override > 0 \
-                else (BATTLE_THINKING_BUDGET if scene_type_now == "бой"
-                      else PEACE_THINKING_BUDGET)
-            scene, error, model = await generate_scene(
-                self.state, actions, rolls, self.model, secret,
-                roll_details=roll_details, thinking_budget=thinking)
-        except Exception as failure:
-            # Иначе resolving остался бы True и сервер навсегда перестал бы вести раунды.
-            diag.exception(f"генерации сцены раунда {round_number}")
-            scene, error, model = None, f"неожиданная ошибка ({type(failure).__name__}): {failure}", None
+        # Thinking-бюджет: из состояния (хост может переопределить через настройки).
+        # В бою больше (тактика на сетке), вне боя меньше, но НЕ ноль.
+        # Числа подогнаны замером (MEASUREMENTS, «Бюджет размышлений»): бюджет — это
+        # ПОТОЛОК, а не заказ. При потолке 512 модель тратила 123 токена, при 1024 —
+        # 937. Динамический −1 не берём: он дал 2073 токена и непредсказуем.
+        #
+        # Вне боя стоит 512, а не ноль (решение пользователя): 123 токена мыслей
+        # не поднимают лимит вывода вовсе (900 + 512 < 3500 в secrets.json) и не входят
+        # в контекст, то есть связность покупается почти бесплатно.
+        #
+        # У комментатора бюджет свой и маленький (решение пользователя: «комментатор
+        # с минимальными размышлениями до 256 токенов»): тактику он не решает — исход
+        # уже посчитан кодом и лежит в журнале боя.
+        scene_type_now = self.state.get("scene_type") or "покой"
+        host_override = self.state.get("thinking_budget")
+        if isinstance(host_override, int) and host_override > 0:
+            thinking = int(host_override)
+        elif split:
+            thinking = NARRATOR_THINKING_BUDGET
+        elif scene_type_now == "бой":
+            thinking = BATTLE_THINKING_BUDGET
+        else:
+            thinking = PEACE_THINKING_BUDGET
+        # Отказ комментатора добивается второй моделью цепочки, и только он: раунд без
+        # прозы — это раунд, о котором игрокам не рассказали, самый дорогой из отказов.
+        scene, error, model = await self.ask_scene(
+            prompt_builder.NARRATOR if split else None, thinking, self.model,
+            actions, rolls, secret, roll_details, round_number, retry_empty=split)
 
         if scene:
             # Предупреждения парсера видит только хост в консоли сервера: игрокам знать,
@@ -2178,7 +3532,28 @@ class GameServer:
             # Бой активировался ИМЕННО в этом раунде: поле надо достроить тем же ходом,
             # не дожидаясь следующего запроса. Флаг ставит блок активации ниже.
             battle_activated = False
-            if error:
+            # Комментатор отказал, а раунд уже состоялся: враги сходили, удары посчитаны,
+            # журнал боя пополнен. Возвращать заявки здесь НЕЛЬЗЯ — на повторном /go
+            # противники сходили бы второй раз за один раунд. Решение пользователя
+            # (вариант 1): «раунд состоялся, прозы нет». Путь аварийный: обычно оба
+            # запроса проходят, а перед сдачей ask_scene ещё пробует вторую модель.
+            prose_lost = ""
+            if error and split:
+                prose_lost = error
+                print("бой без прозы:", error)
+                diag.warn(f"раунд {round_number} состоялся без прозы: {error}")
+                # Дальше — тот же хвост раунда, что и при успехе, но без сцены: тип,
+                # место, предметы и здоровье решаются ТОЛЬКО прозой, а её нет.
+                expired = self.expire_conditions()
+                self.state["history"].append({"round": round_number, "actions": actions,
+                                              "rolls": rolls, "public": "", "private": {}})
+                self.state["round"] = round_number + 1
+                # Механику этого раунда НЕ вычитаем, в отличие от удачного пути: её никто
+                # не описал, и следующая сцена должна договорить за пропавшую. Предел
+                # длины держит clean_mechanics, так что накопления не будет.
+                save_state(self.state)
+                message = None
+            elif error:
                 # Действия возвращаем, чтобы раунд не сгорел. Сцену не портим текстом ошибки.
                 for player_name, action in actions.items():
                     self.actions.setdefault(player_name, action)
@@ -2195,6 +3570,20 @@ class GameServer:
                 raw_type = scene.get("scene_type")
                 if raw_type:
                     canonical = correct_scene_type(raw_type)
+                    # Мирный тип при живых противниках на готовом поле НЕ принимается
+                    # (этап 20, шаг 4). Раньше именно так бой и обрывался посреди схватки:
+                    # рассказчик писал «ТИП: покой» после удачного удара, карта уходила
+                    # с экрана, а три гоблина оставались стоять в состоянии. Конец боя —
+                    # это факт, и решает его код; слово модели тут ничего не значит.
+                    battle_now_type = self.state.get("battle") or {}
+                    if canonical in ("покой", "торговля") \
+                            and battle_now_type.get("active") \
+                            and battle_now_type.get("ready") \
+                            and enemy_units(battle_now_type):
+                        alive = ", ".join(sorted(enemy_units(battle_now_type)))
+                        diag.warn(f"ТИП «{canonical}» отклонён: бой не кончился, "
+                                  f"на поле ещё {alive}")
+                        canonical = previous_type
                     if canonical is None:
                         print(f"тип сцены: слово «{raw_type}» не распознано, "
                               f"остаётся «{previous_type}»")
@@ -2206,17 +3595,34 @@ class GameServer:
                     # построит под ту сцену, которую только что описала. Игроки встают
                     # столбцом слева и по одному на клетку — двое в одной клетке
                     # сломали бы валидацию хода («клетка занята») на первом же шаге.
-                    if canonical == "бой" and not self.state.get("battle", {}).get("active"):
+                    #
+                    # Раунд, в котором бой ТОЛЬКО ЧТО кончился по факту, новый бой начать
+                    # не может: рассказчика попросили описать победу, и «ТИП: бой» в его
+                    # ответе — это инерция от предыдущей сцены, а не новая схватка. Приняв
+                    # его, игра тут же строила бы поле заново и добивала бы победивший
+                    # отряд свежими противниками, ни разу не дав ему выдохнуть.
+                    if canonical == "бой" and battle_just_ended:
+                        diag.warn("ТИП «бой» отклонён: этим же раундом бой закончился, "
+                                  "новая схватка начнётся не раньше следующего")
+                    elif canonical == "бой" \
+                            and not self.state.get("battle", {}).get("active"):
                         battle = self.state["battle"]
                         battle["active"] = True
                         battle["ready"] = False
                         self.map_attempts = 0
+                        # Новый бой — новый счёт противникам: признак «враги на поле были»
+                        # относится к ОДНОЙ схватке, иначе следующий бой закрылся бы сам
+                        # ещё до того, как модель успела расставить врагов.
+                        self.battle_had_foes = False
                         battle["walls"] = []
                         battle["terrain"] = {}
                         # Враги прошлого боя уходят с поля: их убили или от них ушли.
                         battle["units"] = {name: unit for name, unit
                                            in (battle.get("units") or {}).items()
                                            if unit.get("is_player")}
+                        # Лог — память ОБ ЭТОМ бое: новая схватка начинает его с нуля,
+                        # как и инициативу. Иначе противники «помнили» бы прошлый бой.
+                        self.state["battle_log"] = []
                         newcomers = [pname for pname, pdata
                                      in self.state["players"].items()
                                      if pname not in battle["units"]
@@ -2243,13 +3649,15 @@ class GameServer:
                         # игрок увидел бы пустую сетку и не понял, что делать.
                         battle_activated = True
                     # Бой кончился — карта уходит с экрана, чтобы не мешать покою.
+                    # Сюда доходят только законные случаи: живых врагов на поле нет
+                    # (проверка выше), либо поле ещё не построено и бой отменяется до
+                    # начала. Всё снятие — в close_battle, чтобы у конца боя было одно
+                    # место на оба пути: и по слову модели, и по факту ниже.
                     elif canonical in ("покой", "торговля") \
                             and self.state.get("battle", {}).get("active"):
-                        self.state["battle"]["active"] = False
-                        self.state["battle"]["ready"] = False
-                        # Инициатива живёт ровно один бой: следующая схватка кидает свою.
-                        # Иначе прошлый бросок молча решал бы порядок в новом бою.
-                        self.state["battle"]["initiative"] = {}
+                        self.close_battle()
+                        # Тип уже поставлен выше и объявлен через type_changed: возврат
+                        # close_battle здесь не нужен, «покой» и так стал текущим типом.
                 # Место: чистит clean_place; смена объявляется один раз. Это фундамент
                 # торговцев (привязка к городу) и памяти мест.
                 new_place = clean_place(scene.get("place"))
@@ -2285,8 +3693,16 @@ class GameServer:
                 battle_now = self.state.get("battle") or {}
                 if scene.get("map") and battle_now.get("active") \
                         and not battle_now.get("ready"):
-                    map_report = apply_map_block(battle_now, scene["map"])
+                    map_report = apply_map_block(battle_now, scene["map"],
+                                                level=self.battle_level(battle_now))
                     diag.info(f"КАРТА построена: {map_report}")
+                    if map_report.get("stats"):
+                        # Откуда взялись числа каждого врага: «bestiary» или тир словом.
+                        # Хосту это единственный способ понять, почему бой оказался
+                        # слишком лёгким или слишком злым.
+                        diag.info("КАРТА: параметры врагов — "
+                                  + ", ".join(f"{name}: {src}"
+                                              for name, src in map_report["stats"].items()))
                     # Размер сетки задаёт сервер, поэтому «модель прислала свой» — это
                     # норма, а не ошибка; в журнал идёт для того, чтобы было видно,
                     # насколько инструкция про «размер не пиши» соблюдается.
@@ -2341,25 +3757,19 @@ class GameServer:
                 # готовом поле и только к неигрокам; проверку дистанции и стен делает
                 # validate_move — тот же аппарат, что и для хода игрока. Модель
                 # ПРЕДЛАГАЕТ ход, код РЕШАЕТ, законен ли он.
-                moved_enemies, rejected_moves = self.apply_enemy_moves(scene.get("moves") or [])
-                for enemy_name, target in moved_enemies:
-                    diag.info(f"ХОД: {enemy_name} → {target}")
-                for enemy_name, reason in rejected_moves:
-                    diag.warn(f"ХОД отбит: {enemy_name} — {reason}")
-                # Сколько врагов модель не упомянула вовсе. Это главный след жалобы
-                # «за запрос двигался один враг»: промпт просит строку на каждого, и
-                # расхождение видно хосту числом, а не по ощущению от картинки.
-                battle_after = self.state.get("battle") or {}
-                if battle_after.get("active") and battle_after.get("ready"):
-                    foes = [unit_name for unit_name, unit
-                            in (battle_after.get("units") or {}).items()
-                            if not unit.get("is_player")]
-                    named = {name for name, _ in moved_enemies} | \
-                            {name for name, _ in rejected_moves}
-                    silent = [unit_name for unit_name in foes if unit_name not in named]
-                    if silent:
-                        diag.warn(f"ХОД: модель не назвала {len(silent)} из {len(foes)} "
-                                  f"врагов — {', '.join(silent)}")
+                #
+                # В разделённом бою ходы уже применены тактиком выше, и повторно их
+                # брать НЕЛЬЗЯ: у комментатора блок ХОД отобран, но модель может написать
+                # его по привычке — и тогда фигурки сдвинулись бы дважды за раунд.
+                if split:
+                    if scene.get("moves"):
+                        diag.warn(f"комментатор раунда {round_number} прислал блок ХОД "
+                                  f"({len(scene['moves'])} строк) — отброшен: "
+                                  f"противников водит тактик")
+                else:
+                    moved_enemies, rejected_moves = \
+                        self.apply_enemy_moves(scene.get("moves") or [])
+                    self.log_enemy_moves(moved_enemies, rejected_moves)
                 # Сроки эффектов тикают ПОСЛЕ навешивания новых: иначе эффект, выданный
                 # в этой же сцене на один раунд, исчез бы, не дожив до следующей.
                 expired = self.expire_conditions()
@@ -2379,6 +3789,18 @@ class GameServer:
 
         if message:
             await self.broadcast({"type": "error", "message": message})
+            return
+        if prose_lost:
+            # Раунд состоялся, а рассказать о нём некому. Игроки должны узнать об этом
+            # прямо: механика уже уехала им в чат, и молчание выглядело бы как зависший
+            # сервер. Заявки НЕ возвращаются — повтор сдвинул бы противников дважды.
+            await self.system(f"Рассказчик не описал раунд ({prose_lost}). "
+                              f"Бой продолжается: ходы и удары этого раунда в силе, "
+                              f"заявляйте следующий.")
+            for name, text in expired:
+                await self.system(f"{name} больше не «{text}»: срок эффекта вышел.")
+            await self.send_state()
+            asyncio.create_task(self.maybe_resolve())
             return
         if model and model != self.model:
             # Полезно знать: основная модель кончилась, работаем на резервной.
@@ -2439,7 +3861,12 @@ class GameServer:
         Отдельный запрос, а не разбор уже полученной сцены: сцена активации боя ещё не
         просила карту (в тот момент scene_type только менялся на «бой»), поэтому блока
         КАРТА в ней нет. Зато теперь battle.active=True и ready=False, значит промпт
-        построения соберётся сам через addon_for.
+        построения соберётся сам.
+
+        Спрашивает ТАКТИК на боевой модели (этап 20): прозы здесь не нужно вовсе, нужен
+        один блок КАРТА, а форма места — работа того же, кто потом водит по нему фигуры.
+        Бюджет размышлений свой и большой (MAP_THINKING_BUDGET): построить место сложнее,
+        чем выбрать клетку.
 
         Ошибка запроса поле не рушит: остаётся пустым, хост добьёт /enemy. Именно так
         вела себя старая двухфазная схема при недоступной модели.
@@ -2448,7 +3875,8 @@ class GameServer:
         if not (battle_now.get("active") and not battle_now.get("ready")):
             return
         scene, error, _model = await generate_scene(
-            self.state, {}, {}, self.model, thinking_budget=BATTLE_THINKING_BUDGET)
+            self.state, {}, {}, self.battle_model(),
+            thinking_budget=MAP_THINKING_BUDGET, role=prompt_builder.TACTICIAN)
         async with self.lock:
             battle_now = self.state.get("battle") or {}
             # Пока шёл запрос, бой мог кончиться или поле — построиться (второй игрок
@@ -2471,8 +3899,13 @@ class GameServer:
                 await self.system("Поле боя ещё не построено — заяви действие, "
                                   "рассказчик достроит его следующим ходом.")
                 return
-            map_report = apply_map_block(battle_now, scene["map"])
+            map_report = apply_map_block(battle_now, scene["map"],
+                                        level=self.battle_level(battle_now))
             diag.info(f"достройка поля: {map_report}")
+            if map_report.get("stats"):
+                diag.info("достройка: параметры врагов — "
+                          + ", ".join(f"{name}: {src}"
+                                      for name, src in map_report["stats"].items()))
             if map_report.get("size_ignored"):
                 diag.info(f"достройка: размер модели {map_report['size_ignored']} "
                           f"проигнорирован, поле "
@@ -2619,7 +4052,7 @@ def run_check(settings):
     chain = model_chain(settings)
     print(f"основная модель   : {settings.model}")
     print(f"резервные         : {', '.join(chain[1:]) or 'нет'}")
-    print(f"провайдер         : {settings.provider}")
+    print(f"модель боя        : {getattr(settings, 'battle_model', '') or 'та же, что основная'}")
     print(f"ключ API          : {'задан' if settings.api_key else 'НЕ ЗАДАН — сервер пойдёт в локальный режим'}")
     print(f"DoH-эндпоинт      : {settings.doh_endpoint or 'выключен, только системный DNS'}")
     print(f"лимит токенов     : {settings.max_output_tokens}")
@@ -2644,7 +4077,7 @@ def run_check(settings):
         return 1
 
     if not settings.api_key:
-        print("\nБез ключа проверять API нечего. Впиши ключ выбранного провайдера в secrets.json.")
+        print("\nБез ключа проверять API нечего. Впиши ключ Google в secrets.json.")
         return 1
 
     try:
@@ -2657,9 +4090,20 @@ def run_check(settings):
     missing = [name for name in chain if name not in models]
     for name in chain:
         print(f"  {name:32} {'НЕ НАЙДЕНА' if name in missing else 'есть'}")
+    # Боевая модель проверяется отдельно: в цепочку резервных она не входит (её берёт
+    # battle_model на сервере), и без этой строки опечатка в secrets.json всплывала бы
+    # только первым боем, когда тактику уже пора водить противников.
+    battle_name = getattr(settings, "battle_model", "")
+    if battle_name:
+        print(f"  {battle_name:32} "
+              f"{'НЕ НАЙДЕНА (бой)' if battle_name not in models else 'есть (бой)'}")
     if settings.model in missing:
-        suggestions = ", ".join(m for m in models if m.startswith("gemini"))
-        print(f"\nОсновная модель недоступна. Подходящие: {suggestions[:200]}")
+        # Подсказка не фильтруется по имени семейства намеренно: раньше здесь стоял
+        # префикс «gemini», и стоило сменить поколение моделей — список выходил пустым.
+        # Имена моделей — настройка, а не константа кода, поэтому показываем то,
+        # что реально отдал API.
+        suggestions = ", ".join(models)
+        print(f"\nОсновная модель недоступна. Доступные: {suggestions[:200]}")
         return 1
 
     try:
@@ -2708,7 +4152,7 @@ def main():
 
     if args.list_models:
         if not settings.api_key:
-            print("API key не найден: создай secrets.json или задай переменную выбранного провайдера.")
+            print("API key не найден: создай secrets.json или задай GOOGLE_API_KEY.")
             return
         try:
             print("\n".join(list_models(settings)))
@@ -2717,8 +4161,9 @@ def main():
         return
 
     print(f"DND server: {LISTEN_HOST}:{PORT}, model={settings.model}, "
+          f"battle={settings.battle_model or settings.model}, "
           f"fallback={','.join(model_chain(settings)[1:]) or '-'}, "
-          f"{settings.provider} API={'on' if settings.api_key else 'off'}, "
+          f"API={'on' if settings.api_key else 'off'}, "
           f"DoH={settings.doh_endpoint or 'off'}")
 
     async def run():

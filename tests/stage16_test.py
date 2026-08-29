@@ -142,7 +142,7 @@ async def scenario():
         "roll": 14, "code": "СИЛ", "mod": 5, "total": 19}
     srv.actions["Аня"] = "вломлюсь в дверь плечом"
 
-    async def fake(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0):
+    async def fake(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0, role=None):
         captured["rolls"] = dict(rolls)
         captured["details"] = json.loads(json.dumps(roll_details or {}))
         from dnd.parse import parse_scene

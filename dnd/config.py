@@ -31,9 +31,14 @@ DEFAULT_MODEL = "gemini-3.1-flash-lite"
 # у популярных моделей ловится регулярно. При 429/503/404 сервер идёт по цепочке дальше.
 DEFAULT_FALLBACKS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite-preview",
                       "gemini-3-flash-preview", "gemini-3.5-flash"]
-JUSTWOKER_DEFAULT_MODEL = "claude-opus-4-8"
-JUSTWOKER_DEFAULT_FALLBACKS = ["claude-opus-4-8-thinking", "claude-opus-5",
-                                "claude-opus-5-thinking"]
+# Модель для БОЕВЫХ запросов: ходы противников и построение поля (решение пользователя —
+# «3.5 flash lite основным для боевого а так же для построения локаций»). Внешний замер
+# дал ей 100/100 против 97/100 у основной, а в бою цена ошибки выше: там модель не
+# рассказывает, а решает, куда шагнуть и как выглядит место.
+#
+# Пустая строка = «та же, что основная»: так настройку можно погасить, не выясняя,
+# какое имя модели подставить вместо неё.
+DEFAULT_BATTLE_MODEL = "gemini-3.5-flash-lite"
 # Системный DNS отдаёт NXDOMAIN на домен Gemini, а прямой выход Google блокирует по гео.
 # DoH-анлокер решает и то, и другое. Пустая строка = только системный DNS.
 DEFAULT_DOH = "https://xbox-dns.ru/dns-query"
@@ -55,7 +60,6 @@ DEFAULT_DIGEST_CHARS = 3000
 
 
 class Settings(NamedTuple):
-    provider: str
     api_key: str
     model: str
     fallback_models: list
@@ -65,6 +69,10 @@ class Settings(NamedTuple):
     context_budget_tokens: int
     history_turns: int
     digest_max_chars: int
+    # Модель боевых запросов. Пустая строка = основная. Поле стоит последним и со
+    # значением по умолчанию намеренно: старые сейвы и вызовы `_replace` не должны
+    # ломаться от нового поля.
+    battle_model: str = ""
 
 
 def _read_secrets():
@@ -96,28 +104,16 @@ def _model_list(value, default):
 
 def load_config():
     secrets = _read_secrets()
-    provider = (os.getenv("DND_PROVIDER") or secrets.get("provider") or "google").strip().lower()
-    if provider not in ("google", "justwoker"):
-        provider = "google"
-    if provider == "justwoker":
-        default_model = JUSTWOKER_DEFAULT_MODEL
-        default_fallbacks = JUSTWOKER_DEFAULT_FALLBACKS
-        api_key = os.getenv("JUSTWOKER_API_KEY") or secrets.get("justwoker_api_key") or ""
-        model = os.getenv("JUSTWOKER_MODEL") or secrets.get("justwoker_model") or default_model
-        fallback_value = (os.getenv("JUSTWOKER_FALLBACK_MODELS")
-                          or secrets.get("justwoker_fallback_models", default_fallbacks))
-    else:
-        default_model = DEFAULT_MODEL
-        default_fallbacks = DEFAULT_FALLBACKS
-        api_key = os.getenv("GOOGLE_API_KEY") or secrets.get("google_api_key") or ""
-        model = os.getenv("GOOGLE_MODEL") or secrets.get("google_model") or default_model
-        fallback_value = os.getenv("GOOGLE_FALLBACK_MODELS") or secrets.get("fallback_models", default_fallbacks)
+    api_key = os.getenv("GOOGLE_API_KEY") or secrets.get("google_api_key") or ""
+    model = os.getenv("GOOGLE_MODEL") or secrets.get("google_model") or DEFAULT_MODEL
+    fallback_value = os.getenv("GOOGLE_FALLBACK_MODELS") or secrets.get("fallback_models", DEFAULT_FALLBACKS)
+    battle_model = (os.getenv("DND_BATTLE_MODEL")
+                    or secrets.get("battle_model", DEFAULT_BATTLE_MODEL) or "").strip()
     doh = os.getenv("DND_DOH", secrets.get("doh_endpoint", DEFAULT_DOH))
     return Settings(
-        provider=provider,
         api_key=api_key,
         model=model,
-        fallback_models=_model_list(fallback_value, default_fallbacks),
+        fallback_models=_model_list(fallback_value, DEFAULT_FALLBACKS),
         doh_endpoint="" if doh in (None, "none", "off") else doh,
         max_output_tokens=_number(secrets.get("max_output_tokens", DEFAULT_MAX_TOKENS), DEFAULT_MAX_TOKENS, int),
         temperature=_number(secrets.get("temperature", DEFAULT_TEMPERATURE), DEFAULT_TEMPERATURE, float),
@@ -128,4 +124,5 @@ def load_config():
                                      DEFAULT_HISTORY_TURNS, int)),
         digest_max_chars=max(300, _number(secrets.get("digest_max_chars", DEFAULT_DIGEST_CHARS),
                                           DEFAULT_DIGEST_CHARS, int)),
+        battle_model=battle_model,
     )

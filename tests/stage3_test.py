@@ -199,7 +199,7 @@ async def scenario():
     srv4.state["players"]["Аня"] = dict(S.PLAYER_DEFAULTS)
     srv4.actions["Аня"] = "иду"
 
-    async def hallucinate(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0):
+    async def hallucinate(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0, role=None):
         from dnd.parse import parse_scene
         return parse_scene("### ВСЕМ\nобщее\n### ТОЛЬКО: Мурзилка\nвыдуманный секрет",
                            list(state["players"])), None, "модель"

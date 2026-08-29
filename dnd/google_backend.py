@@ -142,18 +142,34 @@ def model_chain(settings):
     return chain
 
 
+def next_model(settings, used):
+    """Следующая модель цепочки после той, что уже пробовали. None — цепочка кончилась.
+
+    Нужна аварийному пути комментатора (решение пользователя: «разве нет возможности
+    переключить на другую модель? например на 3.5 flash lite»). Внутри request_text
+    цепочка уже работает, но только на ПОВТОРЯЕМЫХ ошибках сети (429/503/404). Отказ
+    комментатора бывает другого рода: модель ответила успешно, а прозы в ответе нет —
+    сеть тут довольна, и переключение приходится делать снаружи, явным вторым вызовом.
+
+    Имя «использованной» модели берётся из ответа generate_scene, а не из настроек: если
+    первый вызов сам ушёл по цепочке на второй пункт, повторять его бессмысленно.
+    """
+    chain = model_chain(settings)
+    if used in chain:
+        rest = chain[chain.index(used) + 1:]
+    else:
+        # Ответившей модели в цепочке нет (локальный режим, чужая настройка): начинаем
+        # с начала, кроме самой использованной.
+        rest = [model for model in chain if model != used]
+    return rest[0] if rest else None
+
+
 def request_text(settings, prompt, thinking_budget=0):
     """Возвращает (текст сцены, имя ответившей модели). Поднимает SceneError/NetError.
 
     Бесплатный тир даёт 20 запросов в сутки НА КАЖДУЮ модель, причём неудачные ответы
     тоже расходуют квоту. Поэтому при 429/503/404 идём по цепочке дальше.
     """
-    if settings.provider == "justwoker":
-        try:
-            from . import justwoker_backend
-        except ImportError:
-            import justwoker_backend
-        return justwoker_backend.request_text(settings, prompt)
     problems = []
     chain = model_chain(settings)
     for index, model in enumerate(chain):
@@ -172,12 +188,6 @@ def request_text(settings, prompt, thinking_budget=0):
 
 
 def list_models(settings):
-    if settings.provider == "justwoker":
-        try:
-            from . import justwoker_backend
-        except ImportError:
-            import justwoker_backend
-        return justwoker_backend.list_models(settings)
     status, data, raw = net.request_json(HOST, f"/v1beta/models?key={quote(settings.api_key, safe='')}",
                                         timeout=30, doh_endpoint=settings.doh_endpoint)
     if status != 200:
@@ -239,7 +249,7 @@ def local_scene(actions, rolls, state=None):
 
 
 async def generate_scene(state, actions, rolls, model_override=None, secret=(),
-                         roll_details=None, thinking_budget=0):
+                         roll_details=None, thinking_budget=0, role=None):
     """Возвращает (разобранная сцена, текст ошибки, имя модели).
 
     Ровно одно из первых двух не None. Разбор делает parse_scene и он не бросает
@@ -247,6 +257,12 @@ async def generate_scene(state, actions, rolls, model_override=None, secret=(),
 
     roll_details — разложенные броски (кубик + модификатор характеристики) из сервера:
     уходят в промпт, чтобы модель видела, ИЗ ЧЕГО сложился итог каждого действия.
+
+    role — какая роль спрашивает (prompt.TACTICIAN / prompt.NARRATOR / None). Влияет
+    ТОЛЬКО на состав промпта: ответ разбирается одним и тем же parse_scene, потому что
+    маркеры у всех ролей общие. Параметр стоит последним и с умолчанием намеренно:
+    восемнадцать тестовых наборов подменяют эту функцию своей заглушкой с прежней
+    сигнатурой, и позиционный порядок ломать нельзя.
     """
     settings = load_config()
     if model_override:
@@ -257,7 +273,7 @@ async def generate_scene(state, actions, rolls, model_override=None, secret=(),
     text, _overflow = prompt_builder.build(state, actions, rolls,
                                            budget=settings.context_budget_tokens,
                                            max_turns=settings.history_turns, secret=secret,
-                                           roll_details=roll_details)
+                                           roll_details=roll_details, role=role)
     try:
         raw, model = await asyncio.to_thread(
             request_text, settings, text, thinking_budget)

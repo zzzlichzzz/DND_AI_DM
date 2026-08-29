@@ -44,7 +44,7 @@ TARGETS = [
     dict(name="DND-server", script="server.py", console=True,
          excludes=["tkinter", "unittest", "pydoc", "doctest", "pdb",
                    "lib2to3", "distutils", "setuptools", "pip"],
-          present=["dnd.google_backend", "dnd.justwoker_backend", "diag"],
+          present=["dnd.google_backend", "diag"],
          absent=["secrets.json"]),
 ]
 

@@ -14,8 +14,8 @@ KEY = "AIzaFAKEKEYforAuditTest_0123456789abc"
 client = next(t for t in B.TARGETS if t["name"] == "DND-client")
 server = next(t for t in B.TARGETS if t["name"] == "DND-server")
 # Позитивные маркеры берём из самого build.py, а не списком вручную: в present уже
-# дважды добавлялись новые модули (justwoker_backend, diag), и записанный руками
-# набор молча превращал половину пунктов в ложные провалы «проверка ослепла».
+# менялся набор модулей, и записанный руками список молча превращал половину пунктов
+# в ложные провалы «проверка ослепла».
 CLIENT_PRESENT = "".join(client["present"])
 SERVER_PRESENT = "".join(server["present"])
 # Пункт 9 подменяет B.read_key заглушкой, поэтому настоящую функцию держим отдельно:

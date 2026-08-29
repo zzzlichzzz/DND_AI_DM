@@ -200,7 +200,7 @@ async def scenario():
 
     # Ровно то, что модель писала на живой партии: варианты действий, факт знания
     # и состояние без срока — всё вперемешку с настоящими блоками.
-    async def legacy(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0):
+    async def legacy(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0, role=None):
         return PA.parse_scene(
             "### ВСЕМ\nДверь распахивается, за ней темнота.\n"
             "### ТОЛЬКО: Аня\nты замечаешь свежие следы у порога\n"
@@ -245,7 +245,7 @@ async def scenario():
     anya.sent.clear()
     module.generate_scene = legacy
 
-    async def quiet(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0):
+    async def quiet(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0, role=None):
         return PA.parse_scene("### ВСЕМ\nТишина.", list(state["players"])), None, "модель"
 
     module.generate_scene = quiet

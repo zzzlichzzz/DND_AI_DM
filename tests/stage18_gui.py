@@ -75,15 +75,25 @@ def state_message(battle, reach, **extra):
               "mana_alias": "манна", "spells": ["Свет", "Мистический снаряд"]}
     payload = {"round": 2, "story": "Бой", "premise": "", "knowledge": [],
                "private": "", "scene_type": "бой",
+               "action_budget": {"actions": 1, "bonus": 1},
                "players": {"Лич": player}, "battle": battle, "reach": reach}
     payload.update(extra)
     return {"type": "state", "state": payload}
 
 
 def battle_field(pos=(2, 2), walls=(), enemies=(), ready=True, size=(18, 12)):
+    """Поле боя для клиента. Враг задаётся как (имя, клетка) или (имя, клетка, hp, max_hp).
+
+    Здоровье врага необязательно: старые сейвы его не знают, и клиент обязан рисовать
+    такую карту без полоски, а не падать.
+    """
     units = {"Лич": {"pos": [pos[0], pos[1]], "is_player": True, "speed": 6}}
-    for name, cell in enemies:
-        units[name] = {"pos": [cell[0], cell[1]], "is_player": False, "speed": 6}
+    for entry in enemies:
+        name, cell = entry[0], entry[1]
+        unit = {"pos": [cell[0], cell[1]], "is_player": False, "speed": 6}
+        if len(entry) >= 4:
+            unit["hp"], unit["max_hp"] = entry[2], entry[3]
+        units[name] = unit
     return {"active": True, "ready": ready, "width": size[0], "height": size[1],
             "walls": [list(w) for w in walls], "terrain": {"болото": [[5, 5]]},
             "units": units}
@@ -110,6 +120,36 @@ check("размер холста под сетку",
       canvas.winfo_reqwidth() > 100 and canvas.winfo_reqheight() > 80,
       (canvas.winfo_reqwidth(), canvas.winfo_reqheight()))
 
+print("\n=== A2. полоска здоровья врага (шаг 3)")
+# Полоска нужна для решения «добивать или отойти», поэтому рисуется сразу и без
+# анимации. Числа приходят от сервера готовыми: клиент не импортирует dnd.
+hurt = battle_field(enemies=(("Гоблин", (10, 4), 2, 8), ("Целый", (11, 6), 8, 8),
+                             ("Безымянный", (12, 8))))
+client.handle(state_message(hurt, []))
+canvas = client.battle_canvas
+bars = [i for i in canvas.find_withtag("hp_layer")] if canvas else []
+# По две полоски на раненого (фон и заполнение), одна на целого (фон, заполнение
+# во всю ширину — тоже прямоугольник), у юнита без чисел ни одной.
+check("полоски здоровья нарисованы отдельным слоем", len(bars) == 4, len(bars))
+check("враг без чисел здоровья полоски не получает и не роняет отрисовку",
+      len(bars) == 4 and canvas is not None, len(bars))
+fills = {canvas.itemcget(i, "fill") for i in bars}
+check("остаток ниже четверти красный", "#e0555f" in fills, fills)
+check("полный запас зелёный", "#4caf50" in fills, fills)
+players_bars = [i for i in bars
+                if canvas.coords(i)[1] < client._battle_cell * 3]
+check("у игрока полоски нет: его здоровье видно цифрами в панели отряда",
+      not players_bars, players_bars)
+# Перерисовка не должна множить полоски: слой стирается целиком перед рисованием.
+client.handle(state_message(hurt, []))
+check("перерисовка не копит полоски",
+      len(canvas.find_withtag("hp_layer")) == 4,
+      len(canvas.find_withtag("hp_layer")))
+# Возвращаем исходное поле с подсветкой: следующий блок кликает по достижимой клетке,
+# а reach приходит от сервера и живёт в последнем состоянии.
+client.handle(state_message(field, reach))
+canvas = client.battle_canvas
+
 print("\n=== B. клик по клетке")
 cell = client._battle_cell
 clear()
@@ -126,6 +166,14 @@ clear()
 home = type("E", (), {"x": 2 * cell + 2, "y": 2 * cell + 2})()
 client._on_canvas_click(home)
 check("клик по себе ничего не отправил", commands() == [], commands())
+clear()
+# Клик по врагу — атака: отдельной кнопки нет, цель выбирается там, где на неё смотрят.
+# Право на удар проверяет сервер, клиент правил не знает.
+foe = type("E", (), {"x": 12 * cell + 2, "y": 3 * cell + 2})()
+client._on_canvas_click(foe)
+check("клик по врагу отправил атаку", commands() == ["/attack Скелет-1"], commands())
+check("и записан в журнал", "атака Лич -> Скелет-1" in log_text())
+clear()
 
 print("\n=== C. пустой reach объясняется, а не молчит")
 clear()
@@ -209,21 +257,44 @@ check("манна рядом с HP в одной строке",
       any("HP" in text and "манна" in text for text in labels), joined[:200])
 check("заклинания видны игроку", "Мистический снаряд" in joined)
 
+print("\n=== E2. строка ресурсов над витриной способностей")
+# Одной линией, как просил пользователь. Манна берётся из карточки, бюджет
+# действий — из поля action_budget (числа считает сервер, клиент только печатает).
+resources = client.resources_label.cget("text")
+check("манна в строке ресурсов своим словом", "Манна[4\\4]" in resources, resources)
+check("действие и доп.действие рядом, в одну линию",
+      "действие[1\\1]" in resources and "доп.действие[1\\1]" in resources
+      and "\n" not in resources, resources)
+# Класс без манны: пул нулевой — счётчика ресурса быть не должно, а действия остаются.
+client.handle(state_message(field, reach, players={"Лич": dict(
+    client.state["players"]["Лич"], mana=0, mana_max=0, class_name="воин",
+    mana_alias="выносливость", spells=[])}))
+lean = client.resources_label.cget("text")
+check("без пула ресурса печатаются только действия",
+      "[0\\0]" not in lean and "действие[1\\1]" in lean, lean)
+# Больше действий от прокачки: клиент печатает то, что прислал сервер.
+client.handle(state_message(field, reach, action_budget={"actions": 2, "bonus": 1}))
+check("прибавку действий клиент показывает как есть",
+      "действие[2\\2]" in client.resources_label.cget("text"),
+      client.resources_label.cget("text"))
+client.handle(state_message(field, reach))
+
 print("\n=== F. карта уходит вместе с концом боя")
 
 
 def map_hidden(c):
-    value = c.scene_split.paneconfigure(c.map_wrap, "hide")
-    if isinstance(value, tuple):
-        value = value[-1]
-    return str(value) in ("1", "True", "true")
+    """Карта лежит поверх сцены через place; вне боя она просто снята с места."""
+    return c.map_wrap.winfo_manager() != "place"
 
 
 client.handle(state_message({"active": False, "ready": False, "width": 18,
                              "height": 12, "walls": [], "terrain": {}, "units": {}}, []))
 check("панель карты спрятана", map_hidden(client))
-check("холст пережил конец боя: высота ползунка доживёт",
+check("холст пережил конец боя: подобранная клетка доживёт",
       client.battle_canvas is not None)
+check("обтекание распущено: текст снова во всю ширину",
+      not client.story.tag_ranges(UI.STORY_WRAP_TAG),
+      [str(r) for r in client.story.tag_ranges(UI.STORY_WRAP_TAG)])
 client.handle(state_message(field, reach))
 check("и возвращается при новом бое", not map_hidden(client))
 
@@ -265,48 +336,115 @@ if send_buttons:
           (send_buttons[0].winfo_rooty(), send_buttons[0].winfo_height()))
 check("подсказка над вводом на месте", client_small.hint.winfo_ismapped()
       and bottom_visible(client_small.hint, small))
-check("журнал на месте", client_small.log.winfo_ismapped()
-      and bottom_visible(client_small.log, small))
+# Журнал игры (self.log) переехал из-под сцены во вкладку «Группа», в подвкладку
+# рядом с «Мой журнал»: проверяем его ТАМ, а не в левой колонке. Видимость зависит
+# от выбранной подвкладки, поэтому сначала открываем нужную.
+client_small.show_journal("игра")
+small.update()
+check("журнал на месте (подвкладка «Журнал игры»)",
+      client_small.log.winfo_ismapped(),
+      (client_small.journal_tab, client_small.log.winfo_ismapped()))
+check("«Мой журнал» при этом спрятан",
+      not client_small.knowledge.winfo_ismapped())
+client_small.show_journal("личный")
+small.update()
+check("и обратно: «Мой журнал» показан, журнал игры спрятан",
+      client_small.knowledge.winfo_ismapped()
+      and not client_small.log.winfo_ismapped())
 check("карта при этом открыта", client_small.battle_canvas is not None
       and client_small.battle_canvas.winfo_ismapped())
 check("ввод НИЖЕ карты: порядок колонки правильный",
       client_small.action.winfo_rooty() > client_small.battle_canvas.winfo_rooty())
 
-print("\n=== I. карта на всю ширину, саш делит высоту, колесо листает поле")
-# Отдельный высокий клиент: на минимуме в 520px сашу некуда двигаться —
-# нижний блок и минимумы панелей съедают почти весь запас.
+print("\n=== I. карта в четверти сцены справа сверху, текст её обтекает")
+# Карта больше не отдельная колонка сплиттера: она лежит ПОВЕРХ текста сцены в
+# правом верхнем углу и занимает четверть площади, а текст обтекает её слева,
+# снизу и слева-снизу (решение пользователя). Прежняя раскладка в две колонки
+# оставляла под квадратным полем пустой столбец во всю высоту.
+LOREM = ("Факел трещит, и тени на стенах ползут против движения пламени. "
+         "Ты слышишь, как за поворотом коридора что-то тащат по камню, "
+         "медленно и с остановками, будто ноша тяжелее носильщика. ") * 6
 big = tk.Toplevel(root)
-big.geometry("900x760")
+big.geometry("1100x760")
 client_big = DndClient(big)
 client_big.name = "Лич"
 client_big.sock = FakeSock()
 UI.messagebox.showerror = lambda *a, **k: None
 client_big.handle(state_message(battle_field(walls=((7, 1),),
-                                             enemies=(("Скелет-1", (12, 3)),)), reach))
-split = client_big.scene_split
+                                             enemies=(("Скелет-1", (12, 3)),),
+                                             size=(15, 15)),
+                                reach, story=LOREM))
 cv2 = client_big.battle_canvas
-left_col = client_big.action.master
 big.update_idletasks()
 big.update()
-check("в сплиттере две панели: карта и текст", len(split.panes()) == 2,
-      len(split.panes()))
-check("карта заняла всю ширину колонки",
-      cv2.winfo_width() >= left_col.winfo_width() * 0.93,
-      (cv2.winfo_width(), left_col.winfo_width()))
-check("панель боя по умолчанию ниже прежней на треть",
-      cv2.winfo_height() <= MAP_DEFAULT_HEIGHT + 6, cv2.winfo_height())
-# Ползунок: сдвигаем саш вниз — верхняя панель (карта) растёт.
-canvas_h_before = cv2.winfo_height()
-sash_x, sash_y = split.sash_coord(0)
-split.sash_place(0, sash_x, sash_y + 120)
+# Обтекание подрезается в момент простоя Tk: тег сначала вешается на весь текст,
+# и только следующий проход снимает его ниже карты — границу можно узнать лишь
+# по фактической геометрии строк, а она пересчитывается уже после смены тега.
 big.update()
-check("саш двинулся: панель карты выросла",
-      cv2.winfo_height() >= canvas_h_before + 60,
-      (canvas_h_before, cv2.winfo_height()))
-check("после сдвига саша ввод всё ещё виден",
+scene_w = client_big.scene_area.winfo_width()
+scene_h = client_big.scene_area.winfo_height()
+map_w = client_big.map_wrap.winfo_width()
+map_h = client_big.map_wrap.winfo_height()
+check("карта лежит поверх сцены через place, а не в сплиттере",
+      client_big.map_wrap.winfo_manager() == "place",
+      client_big.map_wrap.winfo_manager())
+check("карта в правой половине области сцены",
+      client_big.map_wrap.winfo_x() > scene_w // 2,
+      (client_big.map_wrap.winfo_x(), scene_w))
+check("карта прижата к верху", client_big.map_wrap.winfo_y() <= 4,
+      client_big.map_wrap.winfo_y())
+share = (map_w * map_h) / max(1, scene_w * scene_h)
+check("карта занимает около четверти площади сцены", 0.15 <= share <= 0.30,
+      f"{share:.3f} ({map_w}x{map_h} из {scene_w}x{scene_h})")
+check("кадр карты по размеру поля: пустоты под картой нет",
+      abs(map_h - client_big._battle_cell * 15) <= 4,
+      (map_h, client_big._battle_cell * 15))
+# Обтекание: у верхних строк правый отступ есть, у нижних — нет; нижние ШИРЕ.
+wrapped = client_big.story.tag_ranges(UI.STORY_WRAP_TAG)
+check("тег обтекания навешен на верхние строки", bool(wrapped),
+      [str(r) for r in wrapped])
+widths_top, widths_below = [], []
+idx = client_big.story.index("@0,0")
+for _ in range(60):
+    info = client_big.story.dlineinfo(idx)
+    if info is None:
+        break
+    (widths_top if info[1] < map_h else widths_below).append(info[2])
+    nxt = client_big.story.index(f"{idx} + 1 display lines")
+    if nxt == idx:
+        break
+    idx = nxt
+check("рядом с картой строки короче её левого края",
+      bool(widths_top) and max(widths_top) <= client_big.map_wrap.winfo_x(),
+      (max(widths_top) if widths_top else None, client_big.map_wrap.winfo_x()))
+check("под картой строки идут во всю ширину",
+      bool(widths_below) and max(widths_below) > client_big.map_wrap.winfo_x(),
+      (max(widths_below) if widths_below else None, client_big.map_wrap.winfo_x()))
+check("ввод виден при карте поверх сцены",
       bottom_visible(client_big.action, big))
-# Колесо прокручивает поле вниз; поле выше панели — скроллить есть куда.
-map_px_h = battle_field()["height"] * client_big._battle_cell
+# Прокрутка длинной сцены: карта неподвижна, значит обтекать должны те строки,
+# которые сейчас наверху. Регресс: тег висел на первых строках текста, и после
+# прокрутки широкие строки заезжали под карту.
+client_big.story.yview_scroll(4, "units")
+big.update_idletasks()
+big.update()
+big.update()
+top_after = []
+idx = client_big.story.index("@0,0")
+for _ in range(40):
+    info = client_big.story.dlineinfo(idx)
+    if info is None or info[1] >= map_h:
+        break
+    top_after.append(info[2])
+    nxt = client_big.story.index(f"{idx} + 1 display lines")
+    if nxt == idx:
+        break
+    idx = nxt
+check("после прокрутки верхние строки всё ещё обтекают карту",
+      bool(top_after) and max(top_after) <= client_big.map_wrap.winfo_x(),
+      (max(top_after) if top_after else None, client_big.map_wrap.winfo_x()))
+# Колесо прокручивает поле, если оно не влезло в кадр целиком.
+map_px_h = 15 * client_big._battle_cell
 if map_px_h > cv2.winfo_height():
     before_y = cv2.yview()[0]
     cv2.event_generate("<MouseWheel>", delta=-240)
@@ -314,9 +452,10 @@ if map_px_h > cv2.winfo_height():
     check("колесо прокручивает поле вниз", cv2.yview()[0] > before_y,
           (before_y, cv2.yview()[0]))
 else:
-    check("колесо прокручивает поле вниз", False,
-          f"поле {map_px_h}px не выше панели {cv2.winfo_height()}px")
-    before_y = 0
+    # Поле влезло целиком — прокручивать нечего, и это ХОРОШИЙ исход: клетка
+    # подбирается под четверть сцены, а кадр — ровно под поле.
+    check("поле влезло целиком, прокрутка не нужна", True,
+          f"поле {map_px_h}px, кадр {cv2.winfo_height()}px")
 # Регресс клика после прокрутки: координаты обязаны браться через canvasx/canvasy.
 # Хелперы commands()/clear() смотрят в сокет ГЛАВНОГО клиента, а тут свой сокет.
 cv2.yview_moveto(0)
@@ -330,9 +469,65 @@ client_big._on_canvas_click(probe)
 sent_big = [json.loads(line)["command"] for line in big_sock_lines if line.strip()]
 check("клик после сброса прокрутки попадает в ту же клетку [3,3]",
       sent_big == ["/battle move Лич 3 3"], sent_big)
+print("\n=== I2. у сцены нет полосы прокрутки, но прокрутка работает")
+# Решение пользователя: белая полоса справа мешала — она отъедала ширину и лезла в
+# глаза посреди сцены. Сцена стала обычным tk.Text вместо ScrolledText; колесо и
+# клавиши листания висят на биндингах класса Text и от полосы не зависят.
+check("сцена — обычный Text, а не ScrolledText-обёртка",
+      client_big.story.winfo_class() == "Text" and not hasattr(client_big.story, "vbar"),
+      client_big.story.winfo_class())
+scene_kids = [w.winfo_class() for w in client_big.scene_area.winfo_children()]
+check("в области сцены нет ни одной полосы прокрутки",
+      not any("crollbar" in k for k in scene_kids), scene_kids)
+check("текст занял всю ширину области (полоса больше не отъедает)",
+      client_big.story.winfo_width() == client_big.scene_area.winfo_width(),
+      (client_big.story.winfo_width(), client_big.scene_area.winfo_width()))
+client_big.story.yview_moveto(0)
+big.update()
+# Проверять прокрутку можно только на тексте, который НЕ влез целиком: у короткой
+# сцены yview() и так (0.0, 1.0), и колесо законно ничего не делает.
+client_big.handle(state_message(battle_field(walls=((7, 1),), size=(15, 15)),
+                                reach, story=LOREM * 4))
+big.update_idletasks()
+big.update()
+big.update()
+check("длинная сцена не влезла целиком: прокручивать есть что",
+      client_big.story.yview()[1] < 1.0, client_big.story.yview())
+
+
+def settled_view(window, widget, passes=3):
+    """Доля прокрутки ПОСЛЕ того, как отработали отложенные пересчёты.
+
+    Мерить сразу нельзя: прокрутка дёргает пересчёт обтекания, тот перевешивает тег,
+    перенос строк меняется, и `yview` в этот момент отдаёт промежуточное значение
+    (замечено даже отрицательное). Через пару простоев Tk всё устаканивается.
+    """
+    for _ in range(passes):
+        window.update_idletasks()
+        window.update()
+    return widget.yview()[0]
+
+
+before_wheel = settled_view(big, client_big.story)
+client_big.story.event_generate("<MouseWheel>", delta=-240, x=40, y=40)
+after_wheel = settled_view(big, client_big.story)
+check("колесо прокручивает сцену вниз", after_wheel > before_wheel,
+      (before_wheel, after_wheel))
+client_big.story.event_generate("<MouseWheel>", delta=240, x=40, y=40)
+check("и обратно вверх", settled_view(big, client_big.story) < after_wheel,
+      (after_wheel, client_big.story.yview()[0]))
+# Карта не должна съехать от смены виджета: отсчёт place теперь bordermode="outside",
+# иначе внутренние отступы текста (padx/pady=14) утащили бы её на 17px вниз.
+check("карта осталась у самой кромки текста",
+      client_big.map_wrap.winfo_y() <= 4, client_big.map_wrap.winfo_y())
+check("и у правого края текста",
+      abs((client_big.map_wrap.winfo_x() + client_big.map_wrap.winfo_width())
+          - client_big.story.winfo_width()) <= 4,
+      (client_big.map_wrap.winfo_x() + client_big.map_wrap.winfo_width(),
+       client_big.story.winfo_width()))
+
 small.destroy()
 big.destroy()
-small.destroy()
 
 print("\n=== G. журнал диагностики")
 check("файл журнала создан", bool(LOG_PATH) and os.path.exists(LOG_PATH), LOG_PATH)

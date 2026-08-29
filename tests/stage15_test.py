@@ -140,7 +140,7 @@ async def scenario():
     saved = module.generate_scene
 
     def faker(text):
-        async def fake(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0):
+        async def fake(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0, role=None):
             return PA.parse_scene(text, list(state["players"])), None, "модель"
         return fake
 

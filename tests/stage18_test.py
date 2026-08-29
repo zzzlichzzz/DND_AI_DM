@@ -1,4 +1,4 @@
-﻿"""Этап 18: тактическая карта 2D — сетка, валидация, поиск пути, автозапуск.
+"""Этап 18: тактическая карта 2D — сетка, валидация, поиск пути, автозапуск.
 
 Карта автоматически активируется когда тип сцены = «бой». Сервер валидирует ходы:
 не сквозь стену, в пределах скорости, не на занятую клетку. BFS-поиск пути для
@@ -106,7 +106,7 @@ async def scenario():
     module = __import__("dnd.server", fromlist=["generate_scene"])
     saved = module.generate_scene
 
-    async def fake(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0):
+    async def fake(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0, role=None):
         return PA_parse_scene(
             "### ВСЕМ\nОгр преграждает путь!\n### ТИП: бой",
             list(state["players"])), None, "модель"
@@ -116,7 +116,7 @@ async def scenario():
     saved_parse = None
 
     # Подменяем generate_scene чтобы вернуть ТИП: бой
-    async def fake_with_type(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0):
+    async def fake_with_type(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0, role=None):
         from dnd.parse import parse_scene as ps
         return ps("### ВСЕМ\nОгр преграждает путь!\n### ТИП: бой",
                   list(state["players"])), None, "модель"
@@ -139,7 +139,7 @@ async def scenario():
     # но ready остаётся False и одна попытка уже потрачена. Теперь отдельным запросом
     # строим поле: fake возвращает блок КАРТА со стенами и врагом.
     async def fake_map(state, actions, rolls, model=None, secret=(),
-                       roll_details=None, thinking_budget=0):
+                       roll_details=None, thinking_budget=0, role=None):
         from dnd.parse import parse_scene as ps
         w, h = state["battle"]["width"], state["battle"]["height"]
         text = ("### ВСЕМ\nОгр надвигается.\n### КАРТА\n"
@@ -167,7 +167,7 @@ async def scenario():
     called = {"n": 0}
 
     async def fake_count(state, actions, rolls, model=None, secret=(),
-                         roll_details=None, thinking_budget=0):
+                         roll_details=None, thinking_budget=0, role=None):
         called["n"] += 1
         from dnd.parse import parse_scene as ps
         return ps("### ВСЕМ\nтишина", list(state["players"])), None, "модель"
@@ -187,7 +187,7 @@ async def scenario():
 
     from dnd.parse import parse_scene as _ps
 
-    async def quiet(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0):
+    async def quiet(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0, role=None):
         return _ps("### ВСЕМ\nТишина.", list(state["players"])), None, "модель"
 
     module.generate_scene = quiet
@@ -353,21 +353,29 @@ async def scenario():
     check("повторная постройка возможна только по решению сервера, не парсера",
           field["width"] == 40, field["width"])
 
-    print("\n=== L. заливка стенами и запирание отряда отбрасываются")
+    print("\n=== L. плотная геометрия принимается, проходы прорубаются")
+    # РАНЬШЕ здесь проверялось обратное: любой крупный набор стен отбрасывался целиком,
+    # и запертый отряд лечился сносом всей геометрии. Живая игра показала цену такого
+    # лечения — все бои шли на пустом поле с двумя-тремя стенками, потому что ничего
+    # интереснее не проходило валидацию. Решение пользователя: карта важнее, а запертых
+    # игроков «можно решить алгоритмом который будет прокладывать дороги».
     flood = S.default_battle()
     flood["active"] = True
     flood["units"]["Аня"] = {"pos": [1, 10], "is_player": True, "speed": 6}
-    # Живой замер: модель залила прямоугольник 12x10 = 120 стен на карте 20x20,
-    # то есть запечатала половину поля вместе с отрядом.
+    # Тот самый живой замер: модель залила прямоугольник 12×10 на карте 20×20.
+    # Теперь это законная пещерная стенка — 99 внутренних клеток из 324, то есть 31%.
     flood_report = S.apply_map_block(flood, {
         "width": 20, "height": 20,
         "walls": [[x, y] for x in range(12) for y in range(10)],
         "terrain": {}, "enemies": [{"name": "Утопленник", "pos": [1, 13]}]})
-    check("заливка стенами отброшена целиком", flood["walls"] == [],
+    check("крупный массив стен принят, а не отброшен", len(flood["walls"]) == 120,
           len(flood["walls"]))
-    check("отчёт объясняет отброс", flood_report.get("walls_dropped") == 120,
+    check("отбрасывать было нечего", flood_report.get("walls_dropped") is None,
           flood_report)
     check("враг при этом на карте", flood_report["enemies"] == 1, flood_report)
+    check("и до него можно дойти", S.units_connected(flood))
+    # Стена во всю высоту делит карту пополам. Раньше снималась целиком, теперь
+    # пробивается проход: перегородка остаётся перегородкой, но с дверью.
     trap = S.default_battle()
     trap["active"] = True
     trap["units"]["Аня"] = {"pos": [1, 10], "is_player": True, "speed": 6}
@@ -375,16 +383,55 @@ async def scenario():
         "width": 20, "height": 20,
         "walls": [[3, y] for y in range(20)],
         "terrain": {}, "enemies": [{"name": "Орк", "pos": [15, 10]}]})
-    check("стена во всю высоту снята: до врага должно быть можно дойти",
-          trap["walls"] == [], trap["walls"])
-    check("и это отражено в отчёте", trap_report.get("walls_dropped") == 20,
-          trap_report)
-    check("связность проверяется прямо", S.units_connected(trap))
-    walled = {"width": 20, "height": 20,
-              "walls": [[3, y] for y in range(20)],
-              "units": {"A": {"pos": [1, 1]}, "B": {"pos": [15, 1]}}}
+    check("перегородка уцелела, но с проходом",
+          0 < len(trap["walls"]) < 20, trap["walls"])
+    check("проход прорублен и назван в отчёте", trap_report.get("carved"),
+          trap_report.get("carved"))
+    check("после прорубки отряд связан с врагом", S.units_connected(trap))
     check("units_connected видит настоящее запирание",
-          not S.units_connected(walled))
+          not S.units_connected({"width": 20, "height": 20,
+                                 "walls": [[3, y] for y in range(20)],
+                                 "units": {"A": {"pos": [1, 1]},
+                                           "B": {"pos": [15, 1]}}}))
+    # Проходы рубятся ТОЛЬКО к областям, где кто-то стоит: пустая ниша за стеной
+    # никому не мешает и остаётся декорацией.
+    niche = S.default_battle()
+    niche["active"] = True
+    niche["units"]["Аня"] = {"pos": [1, 10], "is_player": True, "speed": 6}
+    closed = [[8, 8], [9, 8], [10, 8], [8, 9], [10, 9], [8, 10], [9, 10], [10, 10]]
+    niche_report = S.apply_map_block(niche, {
+        "width": 20, "height": 20, "walls": closed, "terrain": {},
+        "enemies": [{"name": "Орк", "pos": [15, 10]}]})
+    check("замкнутая пустая ниша не вскрывается",
+          not niche_report.get("carved") and len(niche["walls"]) == len(closed),
+          (niche_report.get("carved"), len(niche["walls"])))
+    # Полная заливка внутренней части — не лабиринт, а отсутствие поля. Единственный
+    # случай, когда набор по-прежнему отбрасывается целиком.
+    dead = S.default_battle()
+    dead["active"] = True
+    dead["units"]["Аня"] = {"pos": [0, 10], "is_player": True, "speed": 6}
+    dead_report = S.apply_map_block(dead, {
+        "width": 20, "height": 20,
+        "walls": [[x, y] for x in range(1, 19) for y in range(1, 19)],
+        "terrain": {}, "enemies": [{"name": "Орк", "pos": [19, 10]}]})
+    check("полная заливка внутренней части отброшена", dead["walls"] == [],
+          len(dead["walls"]))
+    check("и это названо в отчёте", dead_report.get("walls_dropped"),
+          dead_report.get("walls_dropped"))
+    # Играбельность не сводится к связности: юнит в нише с одним выходом достижим,
+    # но ходить ему некуда. Клетки вокруг фигурок освобождаются.
+    boxed = S.default_battle()
+    boxed["active"] = True
+    boxed["units"]["Аня"] = {"pos": [5, 5], "is_player": True, "speed": 6}
+    boxed_report = S.apply_map_block(boxed, {
+        "width": 20, "height": 20,
+        "walls": [[4, 4], [5, 4], [6, 4], [4, 5], [6, 5], [4, 6], [5, 6]],
+        "terrain": {}, "enemies": [{"name": "Орк", "pos": [15, 10]}]})
+    check("замурованной фигурке освободили клетки",
+          S.free_neighbours(boxed, [5, 5]) >= S.MAP_UNIT_FREE_CELLS,
+          S.free_neighbours(boxed, [5, 5]))
+    check("освобождение отражено в отчёте", boxed_report.get("freed"),
+          boxed_report.get("freed"))
     ok_walls = S.default_battle()
     ok_walls["active"] = True
     ok_walls["units"]["Аня"] = {"pos": [1, 10], "is_player": True, "speed": 6}
@@ -610,20 +657,21 @@ async def scenario():
     check("и колонны внутри обвода уцелели",
           all(cell in battle_frame["walls"] for cell in columns))
     check("бой на обведённом поле построен", report_frame["ready"] is True)
-    # А заливка внутренней части по-прежнему отбрасывается целиком — вместе с рамкой,
-    # потому что осмысленной геометрии в таком наборе всё равно нет.
-    flood = [[x, y] for x in range(2, 14) for y in range(2, 14)]
+    # Заливка ВСЕЙ внутренней части — единственный случай, когда набор отбрасывается
+    # целиком: это не лабиринт, а отсутствие поля. Рамка уходит вместе с ней, потому
+    # что осмысленной геометрии в таком наборе всё равно не остаётся.
+    flood = [[x, y] for x in range(1, 19) for y in range(1, 19)]
     _, report_flood = field_with(frame + flood)
     check("заливка внутренней части отброшена вместе с рамкой",
           report_flood["walls"] == 0, report_flood)
     check("отчёт называет число снятых стен",
-          report_flood.get("walls_dropped") == len(frame) + len(flood),
+          report_flood.get("walls_dropped") == len(frame) + len(flood) - 1,
           report_flood.get("walls_dropped"))
     # Порог считается от внутренней площади, поэтому на маленькой сетке он строже
     # в абсолютных числах, а не «столько же стен, сколько на большой».
-    small_flood = [[x, y] for x in range(2, 6) for y in range(2, 6)]
+    small_flood = [[x, y] for x in range(1, 9) for y in range(1, 9)]
     _, report_small = field_with(small_flood, size=10)
-    check("на сетке 10×10 та же заливка отброшена",
+    check("на сетке 10×10 заливка тоже отброшена",
           report_small["walls"] == 0, report_small)
     check("но враг на такой сетке всё равно встал", report_small["enemies"] == 1,
           report_small)
@@ -920,6 +968,49 @@ async def scenario():
     await srv.battle_cmd(W(), "Аня", "end")
     check("конец боя забывает инициативу",
           srv.state["battle"]["initiative"] == {}, srv.state["battle"]["initiative"])
+
+    print("\n=== U. бюджет действий уходит клиенту готовыми числами")
+    # Строка ресурсов во вкладке «Скиллы» («Манна[5\10], действие[1\1],
+    # доп.действие[1\1]») печатается клиентом, но числа считает СЕРВЕР: клиент не
+    # импортирует dnd и про класс с уровнем ничего не знает. С этапа 21 к максимумам
+    # прибавились траты раунда, и строка перестала быть витриной.
+    mage = player(hp=10, max_hp=10)
+    mage["class_name"] = "волшебник"
+    check("база 5e: одно действие и одно дополнительное",
+          S.action_budget(mage) == {"actions": 1, "bonus": 1}, S.action_budget(mage))
+    fighter = player(hp=10, max_hp=10)
+    fighter["class_name"] = "рыцарь"
+    fighter["level"] = 5
+    check("воин пока тоже с одним действием (шов под прокачку)",
+          S.action_budget(fighter) == {"actions": 1, "bonus": 1},
+          S.action_budget(fighter))
+    check("мусор вместо карточки не роняет расчёт",
+          S.action_budget(None) == {"actions": 1, "bonus": 1})
+    check("профиль класса несёт надбавку действий",
+          S.class_profile("воин").get("extra_actions") == 0,
+          S.class_profile("воин"))
+    # Прибавка считается в ОДНОМ месте: подкрутили профиль — выросло и в бюджете.
+    saved = S.CLASS_PROFILES["воин"]["extra_actions"]
+    S.CLASS_PROFILES["воин"]["extra_actions"] = 1
+    check("надбавка профиля попадает в бюджет",
+          S.action_budget(fighter) == {"actions": 2, "bonus": 1},
+          S.action_budget(fighter))
+    S.CLASS_PROFILES["воин"]["extra_actions"] = saved
+    srv.state["players"] = {"Аня": mage}
+    view = srv.state_for("Аня")
+    budget = view.get("action_budget") or {}
+    check("состояние адресата несёт action_budget",
+          budget.get("actions") == 1 and budget.get("bonus") == 1, budget)
+    # С этапа 21 бюджет ещё и ЧЕСТНЫЙ: рядом с максимумами едут потраченное действие,
+    # израсходованная реакция и остаток шагов — клиент печатает по ним «действие[0\1]».
+    check("рядом с максимумами едут траты раунда",
+          budget.get("used") == 0 and budget.get("reaction_used") == 0
+          and "move_left" in budget, budget)
+    check("и spellbook рядом с ним",
+          isinstance(view.get("spellbook"), list), type(view.get("spellbook")))
+    check("незнакомое имя не роняет сборку состояния",
+          (srv.state_for("Никто").get("action_budget") or {}).get("actions") == 1,
+          srv.state_for("Никто").get("action_budget"))
 
 
 asyncio.run(scenario())
