@@ -1,8 +1,13 @@
-"""Сквозная проверка этапа 8 через настоящие сокеты: два клиента, реальный сервер.
+"""Сквозная проверка предметов через настоящие сокеты: два клиента, реальный сервер.
 
 Ключа не требует: DND_FAKE_MARKUP=1 заставляет локальную заглушку выдавать размеченный
-ответ с блоком ПРЕДМЕТЫ. Проверяется то, чего офлайновые тесты не видят: доходят ли
-сообщения items до ОБОИХ игроков по проводу, и переживает ли инвентарь перезапуск сервера.
+ответ, в том числе блок ПРЕДМЕТЫ — тот самый, который этап 22 у рассказчика ОТОБРАЛ.
+Поэтому здесь проверяется по проводу главное свойство приватной сумки:
+
+- изменения сумки доходят до обоих игроков сообщением items (это событие стола);
+- а САМО содержимое чужой сумки в снимке состояния НЕ приходит;
+- дельты рассказчика не применяются, и хост видит это в журнале сервера;
+- /use, /pass и /drop работают по проводу, и сумка переживает перезапуск сервера.
 """
 import json
 import os
@@ -84,6 +89,11 @@ class Client:
             pass
 
 
+def bag_names(entries):
+    """Имена предметов из разложенной сумки протокола 20."""
+    return [entry.get("name") for entry in entries if isinstance(entry, dict)]
+
+
 def start_server():
     env = dict(os.environ, DND_PORT=PORT, DND_SAVE=SAVE, PYTHONIOENCODING="utf-8",
                DND_FAKE_MARKUP="1", DND_SECRETS=os.path.join(TMP, "no-key.json"))
@@ -125,16 +135,25 @@ try:
             check(f"{who} видит структуру",
                   items[-1]["name"] == "Борис" and items[-1]["add"] is True
                   and items[-1]["source"] == "give", items[-1])
+
+    print("\n=== а СОДЕРЖИМОЕ сумки приватно")
     state = boris.of("state")[-1]["state"]
-    check("сумка Бориса в состоянии у Бориса",
-          state["players"]["Борис"]["inventory"] == ["факел"],
+    check("Борис получил свою сумку отдельным полем",
+          bag_names(state.get("inventory")) == ["факел"], state.get("inventory"))
+    check("и в его записи есть описание из каталога",
+          "Просмол" in (state["inventory"][0].get("description") or ""),
+          state["inventory"][0])
+    check("в публичной карточке сумка пуста",
+          state["players"]["Борис"]["inventory"] == [],
           state["players"]["Борис"]["inventory"])
     state = anya.of("state")[-1]["state"]
-    check("и та же сумка видна Ане: инвентарь публичен",
-          state["players"]["Борис"]["inventory"] == ["факел"],
+    check("Ане содержимое чужой сумки НЕ пришло",
+          state["players"]["Борис"]["inventory"] == [],
           state["players"]["Борис"]["inventory"])
+    check("и своя сумка у Ани пуста, а не подменена чужой",
+          state.get("inventory") == [], state.get("inventory"))
 
-    print("\n=== рассказчик меняет сумки в раунде")
+    print("\n=== рассказчик сумки НЕ меняет")
     # Чистим ДО заявок: раунд запускается сам после последней, и clear() после неё стёр бы
     # сообщения того самого раунда, который проверяем.
     anya.clear()
@@ -144,53 +163,79 @@ try:
     anya.wait(2.5)
     for who, client in (("Аня", anya), ("Борис", boris)):
         gains = [m for m in client.of("items") if m["add"]]
-        check(f"{who} видит выдачу от рассказчика", len(gains) == 2, client.of("items"))
-        check(f"{who} видит источник scene",
-              all(m["source"] == "scene" for m in gains), gains)
+        check(f"{who} не получил выдачи от рассказчика", gains == [], gains)
     state = anya.of("state")[-1]["state"]
-    check("предмет от рассказчика лёг в сумку Ани",
-          "тестовый предмет" in state["players"]["Аня"]["inventory"],
-          state["players"]["Аня"]["inventory"])
-    check("и в сумку Бориса тоже",
-          "тестовый предмет" in state["players"]["Борис"]["inventory"],
-          state["players"]["Борис"]["inventory"])
+    check("предмета из блока рассказчика в сумке нет",
+          "тестовый предмет" not in bag_names(state.get("inventory")),
+          state.get("inventory"))
+    check("раунд при этом состоялся", state["round"] >= 2, state["round"])
 
-    print("\n=== второй раунд: повтор отклоняется, а не удваивает сумку")
+    print("\n=== /use по проводу: код применяет эффект и тратит заряд")
+    boris.clear()
+    boris.cmd("/give Борис зелье лечения")
+    boris.wait(0.6)
+    boris.clear()
+    boris.cmd("/use зелье")
+    boris.wait()
+    system = [m["message"] for m in boris.of("system")]
+    check("израсходованное зелье объявлено",
+          any("израсходовал" in text for text in system), system)
+    state = boris.of("state")[-1]["state"]
+    check("зелье исчезло из сумки",
+          "зелье лечения" not in bag_names(state.get("inventory")),
+          state.get("inventory"))
+
+    print("\n=== /pass по проводу: предмет переходит из рук в руки")
     anya.clear()
     boris.clear()
-    # Заявка одна из двух, поэтому раунд запускаем вручную: проверяется отклонение
-    # повторной выдачи, а не условие автозапуска.
-    anya.cmd("иду дальше")
-    anya.cmd("/go")
-    anya.wait(2.5)
+    boris.cmd("/pass Аня факел")
+    boris.wait()
+    passes = [m for m in anya.of("items") if m.get("source") == "pass"]
+    check("передача объявлена типом items", bool(passes), anya.of("items"))
+    if passes:
+        check("в строке видно, кто кому передал",
+              "Борис передал Аня: факел" in passes[-1]["message"], passes[-1]["message"])
     state = anya.of("state")[-1]["state"]
-    check("тестовый предмет не удвоился",
-          state["players"]["Аня"]["inventory"].count("тестовый предмет") == 1,
-          state["players"]["Аня"]["inventory"])
-    check("про отклонённый повтор игрокам не писали",
-          [m for m in anya.of("items") if m["add"]] == [], anya.of("items"))
+    check("факел лёг в сумку Ани", bag_names(state.get("inventory")) == ["факел"],
+          state.get("inventory"))
+    state = boris.of("state")[-1]["state"]
+    check("и ушёл из сумки Бориса",
+          "факел" not in bag_names(state.get("inventory")), state.get("inventory"))
+    boris.clear()
+    boris.cmd("/pass Аня зелье лечения")
+    boris.wait()
+    errors = [m["message"] for m in boris.of("error")]
+    check("вторая передача за раунд отбита",
+          any("уже передавал" in text for text in errors), errors)
 
     print("\n=== /inv и /drop по проводу")
-    boris.clear()
-    boris.cmd("/inv")
-    boris.wait()
-    report = [m["message"] for m in boris.of("system")]
-    check("/inv показал сумку", any("факел" in text for text in report), report)
-    boris.clear()
-    boris.cmd("/drop факел")
-    boris.wait()
-    drops = [m for m in boris.of("items") if not m["add"]]
-    check("/drop объявлен типом items", bool(drops), boris.wait(0)[-3:])
-    state = boris.of("state")[-1]["state"]
-    check("факел ушёл из сумки", "факел" not in state["players"]["Борис"]["inventory"],
-          state["players"]["Борис"]["inventory"])
+    anya.clear()
+    anya.cmd("/inv")
+    anya.wait()
+    report = [m["message"] for m in anya.of("system")]
+    check("/inv показал сумку с описанием",
+          any("факел" in text and "Просмол" in text for text in report), report)
+    anya.clear()
+    anya.cmd("/drop факел")
+    anya.wait()
+    drops = [m for m in anya.of("items") if not m["add"]]
+    check("/drop объявлен типом items", bool(drops), anya.wait(0)[-3:])
+    state = anya.of("state")[-1]["state"]
+    check("факел ушёл из сумки",
+          "факел" not in bag_names(state.get("inventory")), state.get("inventory"))
 
+    print("\n=== сейв")
+    anya.cmd("/give Аня верёвка")
+    anya.wait(0.6)
     anya.close()
     boris.close()
     saved = json.loads(open(SAVE, encoding="utf-8").read())
-    check("сумки записаны в сейв",
-          "тестовый предмет" in saved["players"]["Аня"]["inventory"],
-          saved["players"]["Аня"]["inventory"])
+    bag = saved["players"]["Аня"]["inventory"]
+    check("сумка записана в сейв ЗАПИСЯМИ, а не строками",
+          bag and isinstance(bag[0], dict) and "uses" in bag[0], bag)
+    check("верёвка в сейве", "верёвка" in [item["name"] for item in bag], bag)
+    check("поля gear в сейве нет", "gear" not in saved["players"]["Аня"],
+          list(saved["players"]["Аня"]))
 finally:
     log = stop(server)
 
@@ -201,22 +246,25 @@ try:
     anya.wait(1.0)
     state = anya.of("state")[-1]["state"]
     check("сумка на месте после перезапуска",
-          "тестовый предмет" in state["players"]["Аня"]["inventory"],
-          state["players"]["Аня"]["inventory"])
+          "верёвка" in bag_names(state.get("inventory")), state.get("inventory"))
     anya.close()
 finally:
     log += stop(server)
 
 print("\n=== журнал сервера")
 for line in log.splitlines():
-    if "предметы" in line or "Traceback" in line or "ошибка" in line:
+    if "ПРЕДМЕТЫ" in line or "Traceback" in line or "ошибка" in line:
         print("   " + line)
 check("в журнале сервера нет трейсбеков", "Traceback" not in log)
-check("отклонённый повтор напечатан хосту", "duplicate" in log)
+# Блок отбрасывает уже ПАРСЕР (parse.DROPPED), поэтому до сервера дельты не доходят
+# вовсе — хост видит предупреждение разбора. Это и есть нужный след: по нему понятно,
+# что модель по инерции пишет блок, которого в формате больше нет.
+check("отброшенный блок рассказчика напечатан хосту",
+      "больше не запрашивается" in log)
 
 print(f"\n=== провалено {len(bad)}")
 if bad:
     for name in bad:
         print("   провал:", name)
     sys.exit(1)
-print("этап 8 по проводу в порядке")
+print("предметы по проводу в порядке: сумка приватна, изменения видны всем")

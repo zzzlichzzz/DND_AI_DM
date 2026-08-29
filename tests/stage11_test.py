@@ -63,14 +63,16 @@ class W:
         return " | ".join(str(m.get("message") or "") for m in self.sent)
 
 
-print("\n=== A. у модели просят ровно пять блоков")
-check("в FORMAT пять маркеров", P.FORMAT.count("### ") == 5, P.FORMAT.count("### "))
-for word in ("ВСЕМ", "ТОЛЬКО", "СОСТОЯНИЕ", "ПРЕДМЕТЫ", "ХП"):
+print("\n=== A. у модели просят ровно четыре блока")
+check("в FORMAT четыре маркера", P.FORMAT.count("### ") == 4, P.FORMAT.count("### "))
+for word in ("ВСЕМ", "ТОЛЬКО", "СОСТОЯНИЕ", "ХП"):
     check(f"блок {word} на месте", f"### {word}" in P.FORMAT)
-for word in ("ДЕЙСТВИЯ", "ЗНАНИЕ"):
+# ПРЕДМЕТЫ уехали этапом 22 вслед за ДЕЙСТВИЯМИ и ЗНАНИЕМ: сумки стали приватными,
+# и рассказчик перестал быть источником вещей.
+for word in ("ДЕЙСТВИЯ", "ЗНАНИЕ", "ПРЕДМЕТЫ"):
     check(f"блок {word} у модели больше не просят", word not in P.FORMAT)
 check("но разбор их ЗНАЕТ: иначе содержимое уехало бы игрокам в прозу",
-      set(PA.DROPPED) == {"ДЕЙСТВИЯ", "ЗНАНИЕ"}, PA.DROPPED)
+      set(PA.DROPPED) == {"ДЕЙСТВИЯ", "ЗНАНИЕ", "ПРЕДМЕТЫ"}, PA.DROPPED)
 # Сколько стоила разгрузка. Число печатается, а не проверяется: это замер, а не порог.
 print(f"   FORMAT стоит ~{P.estimate_tokens(P.FORMAT)} токенов "
       f"(до этапа было ~{P.estimate_tokens(P.FORMAT) + 190})")
@@ -263,7 +265,8 @@ async def scenario():
     raw = G.local_scene({"Аня": "иду"}, {"Аня": 10})
     check("в заглушке есть блок прежнего формата", "### ДЕЙСТВИЯ" in raw)
     parsed = PA.parse_scene(raw, ["Аня"])
-    check("и он отбрасывается", parsed["dropped"] == ["ДЕЙСТВИЯ"], parsed["dropped"])
+    check("и он отбрасывается",
+          set(parsed["dropped"]) == {"ДЕЙСТВИЯ", "ПРЕДМЕТЫ"}, parsed["dropped"])
     os.environ["DND_FAKE_COND"] = "оглушена, 2 раунда"
     raw = G.local_scene({"Аня": "иду"}, {"Аня": 10})
     check("переключатель состояния работает",
@@ -306,8 +309,12 @@ asyncio.run(scenario())
 print("\n=== J. структурные инварианты")
 # Поле conditions теперь список со сроками, и записывать его мимо add_condition значит
 # завести второй путь, в котором про срок можно забыть. Проверяем исходники, как для hp.
+#
+# cured_conditions (этап 22) добавлен в список ОСОЗНАННО: противоядие снимает состояние
+# по приметам, и это такое же снятие, как tick_conditions по сроку. Список закрытый —
+# новая функция обязана попасть сюда решением, а не потому что проверка её не заметила.
 ALLOWED = {"add_condition", "tick_conditions", "clean_conditions", "normalize", "new_player",
-           "condition_cmd", "_copy_default"}
+           "condition_cmd", "_copy_default", "cured_conditions"}
 strays = []
 for module_name in ("state.py", "server.py"):
     path = os.path.join(ROOT, "dnd", module_name)

@@ -351,7 +351,7 @@ check("лежащий без сознания не отходит",
       not any(cmd.startswith("/disengage") for cmd in UNCONSCIOUS_ALLOWED),
       [c for c in UNCONSCIOUS_ALLOWED if "disengage" in c])
 check("версия протокола поднята: схема spellbook и бюджета изменилась",
-      PROTO_VERSION == 19, PROTO_VERSION)
+      PROTO_VERSION >= 19, PROTO_VERSION)
 
 
 async def scenario():
@@ -722,7 +722,7 @@ async def scenario():
     srv.move_left["Аня"] = 2
     srv.round_origin["Аня"] = [3, 7]
     srv.enemy_before["Гоблин"] = [4, 7]
-    srv.gear_used["Аня"] = "зелье"
+    srv.passed_this_round["Аня"] = "зелье"
     module = __import__("dnd.server", fromlist=["generate_scene"])
     saved = module.generate_scene
 
@@ -745,9 +745,9 @@ async def scenario():
           (srv.move_left, srv.round_origin))
     check("память о позициях врагов до хода очищена",
           srv.enemy_before == {} or srv.enemy_before, srv.enemy_before)
-    check("предмет и перемещение тоже: все ограничители в одном месте",
-          srv.gear_used == {} and srv.moved_this_round == {},
-          (srv.gear_used, srv.moved_this_round))
+    check("передача и перемещение тоже: все ограничители в одном месте",
+          srv.passed_this_round == {} and srv.moved_this_round == {},
+          (srv.passed_this_round, srv.moved_this_round))
 
     print("\n=== АА. конец боя чистит счётчики схватки")
     reset(**{"Гоблин": enemy(pos=[4, 7])})

@@ -122,8 +122,8 @@ check("умирающий подписан с счётчиками",
       any("при смерти" in text and "провалов 2 из 3" in text for text in texts), texts)
 check("у здорового подписи состояния нет",
       not any("при смерти" in text and "Борис" in text for text in texts), texts)
-check("сумка по-прежнему рисуется",
-      any("при себе: факел" in text for text in texts), texts)
+check("сумки в карточке больше нет: она приватна (этап 22)",
+      not any("при себе" in text for text in texts), texts)
 # Цифры здоровья краснеют вместе с состоянием: «0 / 10 HP» само по себе не говорит,
 # что персонаж ещё жив и его можно спасти.
 reds = [label.cget("fg") for label in labels_of(client.players)

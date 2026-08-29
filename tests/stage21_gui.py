@@ -74,7 +74,7 @@ def state_message(battle=None, reach=None, budget=None, mana=20, spellbook=None)
               "description": "", "traits": "", "skills": "", "conditions": [],
               "mood": "", "class_name": "волшебник", "main_stats": [],
               "stats": {"СИЛ": 10, "ЛОВ": 14, "ТЕЛ": 13, "ИНТ": 16, "МДР": 12, "ХАР": 11},
-              "stat_offer": [], "inventory": [], "gear": [], "gold": 0,
+              "stat_offer": [], "inventory": [], "gold": 0,
               "death_successes": 0, "death_failures": 0, "dead": False,
               "level": 5, "xp": 0, "mana": mana, "mana_max": 20,
               "mana_alias": "манна",
@@ -342,7 +342,7 @@ print("\n=== I. версия протокола совпадает с серве
 sys.path.insert(0, ROOT)
 from dnd.server import PROTO_VERSION  # noqa: E402
 check("клиент и сервер говорят на одном протоколе",
-      UI.CLIENT_PROTO == PROTO_VERSION == 19,
+      UI.CLIENT_PROTO == PROTO_VERSION,
       (UI.CLIENT_PROTO, PROTO_VERSION))
 
 root.destroy()

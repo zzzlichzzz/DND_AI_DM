@@ -20,8 +20,11 @@ REQUIRED = {"round": 1, "story": "Приключение начинается.",
 # description, traits и skills задаёт игрок, mood тоже: рассказчику запрещено решать,
 # что персонаж чувствует. conditions пишут оба, но по-разному: рассказчик навешивает
 # ВРЕМЕННЫЙ эффект со сроком в раундах, а игрок ставит свой бессрочный и снимает всё.
-# inventory наполняет хост (/give) и опустошает игрок (/drop): положить себе предмет —
-# заявление о мире, выбросить свой — заявление о себе.
+#
+# inventory с этапа 22 — ОДНО хранилище предметов (записи {name, uses}), и оно ПРИВАТНО:
+# рассказчик его не видит и не меняет. Наполняет хост (/give) и добыча, опустошают
+# использование, передача и /drop. Поля gear здесь БОЛЬШЕ НЕТ: два хранилища предметов
+# с двумя пределами и двумя командами были одной сущностью, разложенной по двум полям.
 #
 # death_successes, death_failures, dead — машина «при смерти» из 5e (этап 9). Счётчики
 # хранятся в состоянии, а не выводятся из истории: спасброски идут раундами,
@@ -38,7 +41,7 @@ REQUIRED = {"round": 1, "story": "Приключение начинается.",
 PLAYER_DEFAULTS = {"description": "", "traits": "", "skills": "", "conditions": [], "mood": "",
                    "class_name": "",
                    "main_stats": [], "stats": {}, "stat_offer": [],
-                   "inventory": [], "gear": [], "gold": 0, "hp": 10, "max_hp": 10,
+                   "inventory": [], "gold": 0, "hp": 10, "max_hp": 10,
                    "death_successes": 0, "death_failures": 0, "dead": False,
                    "level": 1, "xp": 0, "mana": 0, "mana_max": 0,
                    "mana_alias": "манна", "spell_stat": "", "spells": []}
@@ -251,155 +254,205 @@ BATTLE_LOG_CHARS = 160
 # этому, с запасом: обрезка рубит фразу посередине, и запас нужен, чтобы это было редкостью.
 EVENT_CHARS = 500
 EVENT_ASK_CHARS = 400
-# Инвентарь. Уходит в промпт каждый раунд в карточке игрока, поэтому предел жёсткий.
-# 20 предметов по 40 символов — это ~330 токенов на игрока в худшем случае, а реально
-# втрое меньше: названия предметов короткие.
+# ── Предметы (этап 22) ───────────────────────────────────────────────────────────
+# ОДНО хранилище вместо двух. До этого этапа их было два, и они противоречили друг
+# другу: сумка «при себе» (плоский список строк, её видел и менял рассказчик дельтами)
+# и снаряжение gear (записи с поведением на сервере, о котором рассказчик не знал
+# вовсе). Одна сущность, разложенная по двум полям с двумя пределами, двумя командами
+# выдачи и двумя правилами использования, расходится при первой же новой механике —
+# поэтому поле теперь одно, inventory, и в нём лежат ЗАПИСИ.
+#
+# Приватность (решение пользователя): содержимое сумки нейросети не уходит ВОВСЕ.
+# Что за предмет и что он делает, знает СЕРВЕР; рассказчик получает готовый факт
+# применения механикой раунда — тем же способом, каким узнаёт об ударе и о касте.
+# Цена решения названа прямо: рассказчик больше не может опереться на верёвку в сцене
+# и не может отказать в ней, поэтому «обвязать колонну» — это нажатие предмета, а не
+# фраза в заявке. Надетые предметы (доспех, плащ) приватными НЕ будут: их видно всем
+# со стороны, и они влияют на сюжет, — но это следующая тема, их ещё нет.
+#
+# В записи сейва лежит только ИМЯ и заряды, а поведение живёт в каталоге — ровно как
+# у заклинаний (player["spells"] + SPELLBOOK). Иначе правка баланса зелья означала бы
+# обход всех сейвов, а не одну строку каталога.
 INVENTORY_LIMIT = 20
 ITEM_CHARS = 40
-# Снаряжение (этап 12): структурированные предметы с ПОВЕДЕНИЕМ на сервере. От сумки
-# «при себе» отличаются принципиально: сумку читает рассказчик и меняет дельтами,
-# а снаряжение живёт в коде — использование решает сервер, рассказчик только описывает.
-GEAR_NAME_CHARS = 40
-GEAR_DESC_CHARS = 120
-GEAR_LIMIT = 10
-# Виды снаряжения. kind определяет, что делает /use: heal лечит долю максимума здоровья
-# и расходуется, tool ничего не тратит и просто объявляется. Неизвестный вид деградирует
-# в tool: безопасное поведение лучше падения или выдуманных эффектов.
-GEAR_KINDS = ("tool", "heal")
-# Зелье лечения возвращает ДОЛЮ МАКСИМУМА здоровья, а не утраченного. Процент от
-# утраченного сделал бы зелье тем слабее, чем здоровее персонаж, то есть наказывал бы
-# за грамотную игру — пить его стало бы выгодно только на пороге смерти.
-HEAL_POTION_SHARE = 0.3
-# Стартовый набор для теста этапа. Выдаётся ОДИН РАЗ — старым сейвам, у которых поля
-# gear ещё нет (см. normalize); новые игроки стартуют с пустым снаряжением.
-STARTER_GEAR = (
-    {"name": "верёвка", "kind": "tool",
-     "description": "Пеньковая верёвка с крюком, двадцать метров.",
-     "uses": None},
-    {"name": "зелье лечения", "kind": "heal",
-     "description": "Рубиновое зелье; восстанавливает треть здоровья.",
-     "uses": 1},
-)
+ITEM_DESC_CHARS = 120
+# Сколько зарядов одного предмета терпим в одном слоте. Пять зелий — набор, двадцать
+# — признак опечатки в /give или спама.
+ITEM_USES_MAX = 20
+# Виды предметов. kind определяет, что делает КОД при использовании:
+#   tool  — состояние не меняется, использование только объявляется рассказчику;
+#   heal  — лечит по формуле через ОБЫЧНЫЙ apply_hp и тратит заряд;
+#   cure  — снимает состояние по словам-приметам (противоядие снимает отравление);
+#   light — навешивает состояние со сроком (горящий факел виден модели в карточке);
+#   throw — метательный: бросок попадания по КД цели на карте и урон кубиком сервера.
+# Неизвестный вид деградирует в tool: безопасное поведение лучше падения или
+# выдуманных эффектов.
+ITEM_TOOL = "tool"
+ITEM_HEAL = "heal"
+ITEM_CURE = "cure"
+ITEM_LIGHT = "light"
+ITEM_THROW = "throw"
+ITEM_KINDS = (ITEM_TOOL, ITEM_HEAL, ITEM_CURE, ITEM_LIGHT, ITEM_THROW)
+
+# Куда наводится применение. Слова, а не флаги: их читает и сервер (что просить у
+# игрока), и клиент (протокол), и запись каталога — а новый вид наведения не должен
+# требовать правки сигнатур. Общие для заклинаний и предметов: метательная склянка
+# наводится ровно так же, как заклинание, и второй набор слов означал бы вторую
+# реализацию прицела в клиенте.
+TARGET_NONE = "нет"      # ни цели, ни клетки: «Свет» горит сам по себе
+TARGET_SELF = "себя"     # только на себя, цель спрашивать не надо («Щит», зелье)
+TARGET_UNIT = "существо"  # конкретный юнит на карте («Мистический снаряд», склянка)
+TARGET_CELL = "клетка"   # точка поля, возможно пустая («Огненный шар»)
+
+# Дальность броска склянки в клетках. КНИЖНЫЕ 20 футов при клетке 5 футов — это 4
+# (решение пользователя по этапу 21: «брать книжные, пока минимально отходим от ДнД»).
+# Это НОРМАЛЬНАЯ дальность 5e; дальний предел с помехой не берём, потому что помехи
+# в игре пока нет — она следующим пунктом плана.
+ITEM_THROW_REACH = 4
+# Сколько раундов горит факел. В 5e это час, то есть 600 боевых раундов, — но раунд
+# мирной сцены у нас единица рассказа произвольной длины, и «600» означало бы «навсегда».
+# Берём потолок состояний (CONDITION_ROUNDS_MAX, объявлен ниже вместе с ними): срок
+# обязан быть видимым и обязан истекать.
+TORCH_ROUNDS = 10
+
+# Каталог предметов v1. Взят из книг 5e (решение пользователя: «предметы можно взять
+# из ДнД 5е редакции», «главное чтобы все предметы имели правильное взаимодействие
+# с миром как в днд»). Модель этого каталога НЕ видит — как и каталога заклинаний.
+#
+# Поля записи:
+#   kind        — что делает код (см. ITEM_KINDS);
+#   description — одна фраза; уезжает рассказчику ТОЛЬКО в момент применения;
+#   uses        — заряды у одного экземпляра; None — предмет не расходуется;
+#   heal        — формула лечения для heal (бросает сервер, не модель);
+#   damage/damage_kind — формула и вид урона для throw;
+#   target      — куда наводить (TARGET_*); отсутствие поля значит TARGET_SELF,
+#                 потому что предмет по умолчанию применяют на себя;
+#   range       — дальность в клетках, нужна только наводимым;
+#   condition/rounds — состояние со сроком для light;
+#   cures       — слова-приметы состояний, которые снимает cure;
+#   undead_only — урон только по нежити (святая вода 5e). Признак нежити стоит в
+#                 БЕСТИАРИИ, а не угадывается по имени: «скелет ключа» не нежить.
+#   price       — цена в золоте по книге. Пока не используется НИЧЕМ: торговцы
+#                 следующим пунктом плана, и заводить второй прайс-лист рядом с этим
+#                 значило бы разъехаться в числах на первой же сделке.
+ITEM_CATALOG = {
+    "зелье лечения": {
+        "kind": ITEM_HEAL, "uses": 1, "heal": "2d4+2", "price": 50,
+        "description": "Рубиновая склянка; глоток затягивает раны (2d4+2)."},
+    "факел": {
+        "kind": ITEM_LIGHT, "uses": 1, "price": 1,
+        "condition": "горящий факел", "rounds": TORCH_ROUNDS,
+        "description": "Просмолённая палка; горит и освещает шагов на десять вокруг."},
+    "верёвка": {
+        "kind": ITEM_TOOL, "uses": None, "price": 1,
+        "description": "Пеньковая верёвка пятнадцати метров, с крюком на конце."},
+    "воровские инструменты": {
+        "kind": ITEM_TOOL, "uses": None, "price": 25,
+        "description": "Отмычки, щуп и клинышки: замки и простые ловушки поддаются."},
+    "фляга масла": {
+        "kind": ITEM_TOOL, "uses": 1, "price": 1,
+        "description": "Пинта горючего масла: разлить под ноги, залить петли, "
+                       "подпитать факел."},
+    "алхимический огонь": {
+        "kind": ITEM_THROW, "uses": 1, "price": 50,
+        "damage": "1d4", "damage_kind": "огненный",
+        "target": TARGET_UNIT, "range": ITEM_THROW_REACH,
+        "description": "Липкая смесь вспыхивает от воздуха: склянка бьётся и жжёт."},
+    "святая вода": {
+        "kind": ITEM_THROW, "uses": 1, "price": 25,
+        "damage": "2d6", "damage_kind": "излучающий", "undead_only": True,
+        "target": TARGET_UNIT, "range": ITEM_THROW_REACH,
+        "description": "Освящённая вода; живой её даже не заметит, а нежить она жжёт."},
+    "противоядие": {
+        "kind": ITEM_CURE, "uses": 1, "price": 50,
+        "cures": ("отравл", "яд", "отрава"),
+        "description": "Горькая настойка: гасит любой яд в крови."},
+}
+# Стартовый набор. Выдаётся ОДИН РАЗ — сейвам, у которых поля inventory ещё нет или
+# в нём лежат старые строки (см. normalize); новые игроки стартуют с пустой сумкой.
+STARTER_ITEMS = ("верёвка", "факел", "зелье лечения")
 
 
-def starter_gear():
-    """Своя копия стартового набора каждому игроку: общие словари разъехались бы при первом же использовании."""
-    return [dict(entry) for entry in STARTER_GEAR]
+def item_info(name):
+    """Запись каталога по названию или None. Ё=Е, падежи не угадываются.
 
-
-def clean_gear(value):
-    """Снаряжение списком записей {name, description, kind, uses}.
-
-    uses=None — предмет без зарядов (верёвка), число — сколько осталось. Строка на входе
-    становится безымянным tool: так старые тесты и ручной ввод не ломают схему.
-
-    Повтор того же имени НЕ занимает второй слот, а сливается: два зелья дают uses=2,
-    а повтор безлимитной вещи оставляет её безлимитной. Иначе верёвка из двух источников
-    занимала бы два места из десяти, хотя это одна верёвка.
+    Отдельная функция, а не чтение словаря: имя приходит от человека («Зелье
+    Лечения», «верёвкой»), и точное совпадение ключа тут не годится.
     """
-    if not isinstance(value, list):
-        return []
-    clean = []
-    for entry in value:
-        if isinstance(entry, str):
-            entry = {"name": entry}
-        if not isinstance(entry, dict):
-            continue
-        name = " ".join(str(entry.get("name") or "").split())[:GEAR_NAME_CHARS]
-        if not name:
-            continue
-        description = " ".join(str(entry.get("description") or "").split())[:GEAR_DESC_CHARS]
-        kind = entry.get("kind") if entry.get("kind") in GEAR_KINDS else "tool"
-        uses = entry.get("uses")
-        if isinstance(uses, bool) or not isinstance(uses, int) or uses < 1:
-            # Мусор и ноль зарядов означают «без зарядов учтено», а не «выбросить»:
-            # у tool зарядов нет по определению, и терять предмет из-за битого числа нельзя.
-            uses = None
-        same = next((item for item in clean if item["name"].casefold() == name.casefold()), None)
-        if same is None:
-            clean.append({"name": name, "kind": kind, "description": description, "uses": uses})
-        elif same["uses"] is None or uses is None:
-            # Безлимитность поглощает счётный повтор в ОБЕ стороны: верёвка + «ещё одна
-            # верёвка с тремя узлами» это всё равно одна безлимитная верёвка.
-            same["uses"] = None
-        else:
-            same["uses"] += uses
-        if len(clean) >= GEAR_LIMIT:
-            break
-    return clean
-
-
-def add_gear(player, entry, times=1):
-    """Выдаёт снаряжение. Единственный путь добавления, как apply_items для сумки."""
-    if not isinstance(player, dict) or not isinstance(entry, dict):
-        return []
-    for _ in range(max(1, int(times))):
-        player["gear"] = clean_gear((player.get("gear") or []) + [entry])
-    return player["gear"]
-
-
-def use_gear(player, argument):
-    """Использует предмет снаряжения. Логика ЗДЕСЬ, рассказчик участие не принимает.
-
-    Возвращает разложенный результат: что использовано, какой эффект, что изменилось.
-    Эффектов пока два: tool — ничего не тратит, использование только объявляется;
-    heal — лечит HEAL_POTION_SHARE от максимума через ОБЫЧНЫЙ apply_hp и расходует заряд.
-    Лечение через apply_hp, а не прямой записью в hp, по той же причине, что и везде:
-    кап по максимуму, единственность пути и структурная проверка «мимо машины состояний
-    не пройти» достаются бесплатно.
-
-    Предмет опознаётся тем же match_item, что и сумка: падежи и Ё/Е понимаются,
-    двусмысленность не угадывается.
-    """
-    if not isinstance(player, dict):
-        return {"ok": False, "reason": GEAR_MISSING}
-    gear = clean_gear(player.get("gear"))
-    player["gear"] = gear
-    argument = " ".join(str(argument or "").split())
-    index = match_item(argument, [item["name"] for item in gear]) \
-        if argument else None
+    target = _yo(str(name or "")).lower()
+    if not target.strip():
+        return None
+    for key, info in ITEM_CATALOG.items():
+        if _yo(key).lower() == target:
+            return {**info, "name": key}
+    index = match_item(target, list(ITEM_CATALOG))
     if index is None:
-        return {"ok": False, "reason": GEAR_MISSING}
-    item = gear[index]
-    if item["kind"] == "heal":
-        heal = max(1, int(effective_max_hp(player) * HEAL_POTION_SHARE))
-        result = apply_hp(player, heal)
-        if not result["ok"]:
-            return {"ok": False, "reason": result["reason"], "item": item["name"]}
-        item["uses"] -= 1
-        spent = False
-        if item["uses"] < 1:
-            gear.pop(index)
-            spent = True
-        player["gear"] = gear
-        return {"ok": True, "item": item["name"], "effect": "heal",
-                "heal": heal, "hp": result, "spent": spent,
-                "left": item["uses"] if not spent else 0}
-    # tool: состояние не меняется, использование только объявляется.
-    return {"ok": True, "item": item["name"], "effect": "tool",
-            "description": item["description"]}
+        return None
+    key = list(ITEM_CATALOG)[index]
+    return {**ITEM_CATALOG[key], "name": key}
 
 
-def gear_line(player):
-    """«верёвка, зелье лечения ×2» — имена для карточки рассказчика и панели клиента.
+def item_kind(info):
+    """Вид предмета по записи. Неизвестный вид деградирует в tool.
 
-    Описания сюда НЕ входят намеренно: они уезжают рассказчику только в момент
-    использования механикой раунда. Постоянно держать их в промпте значило бы платить
-    за текст, который нужен раз в сессию, — а каталог снаряжения рассказчик знать не должен.
+    Отдельная функция, а не чтение поля на местах: у записи, которую допишут не
+    подумав, вида может не быть, и «неизвестно что делает» обязано падать в самое
+    безопасное поведение — объявить использование и ничего не менять.
     """
-    parts = []
-    for item in clean_gear((player or {}).get("gear")):
-        parts.append(item["name"] + (f" ×{item['uses']}" if item["uses"] else ""))
-    return ", ".join(parts)
+    if not isinstance(info, dict):
+        return ITEM_TOOL
+    kind = str(info.get("kind") or "").strip()
+    return kind if kind in ITEM_KINDS else ITEM_TOOL
 
 
-def find_gear_template(name):
-    """Шаблон из стартового каталога по названию. Для /givegear хоста."""
-    target = _yo(name)
-    for entry in STARTER_GEAR:
-        if _yo(entry["name"]) == target:
-            return dict(entry)
-    return None
+def item_target(info):
+    """Куда наводится предмет. Отсутствие поля — на себя.
+
+    Именно на себя, а не «никуда»: предмет без указания цели пьют, зажигают или
+    разматывают, то есть применяют к себе. Выдуманная цель ударила бы по случайному
+    юниту, а «никуда» отняло бы у зелья возможность подействовать.
+    """
+    if not isinstance(info, dict):
+        return TARGET_SELF
+    value = str(info.get("target") or "").strip()
+    return value if value in (TARGET_NONE, TARGET_SELF, TARGET_UNIT, TARGET_CELL) \
+        else TARGET_SELF
+
+
+def item_range(info):
+    """Дальность применения в клетках. Ноль — цель не наводится."""
+    if isinstance(info, dict):
+        value = info.get("range")
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return min(value, 40)
+    return ITEM_THROW_REACH if item_kind(info) == ITEM_THROW else 0
+
+
+def item_uses_default(info):
+    """Сколько зарядов у нового экземпляра. None — предмет не расходуется."""
+    if not isinstance(info, dict):
+        return None
+    uses = info.get("uses")
+    if isinstance(uses, bool) or not isinstance(uses, int) or uses < 1:
+        return None
+    return min(uses, ITEM_USES_MAX)
+
+
+def item_template(name):
+    """Запись сумки по названию: из каталога, иначе безымянная вещь-инструмент.
+
+    Незнакомое название НЕ отклоняется: хост вправе выдать «легендарный меч», которого
+    в каталоге нет, и терять его из-за отсутствия записи было бы хуже, чем принять как
+    предмет без поведения. Такой предмет ведёт себя как tool: использование объявляется,
+    состояние не меняется.
+    """
+    clean = " ".join(str(name or "").split())[:ITEM_CHARS]
+    if not clean:
+        return None
+    info = item_info(clean)
+    if info is None:
+        return {"name": clean, "uses": None}
+    return {"name": info["name"], "uses": item_uses_default(info)}
 # Навязанные эффекты (ранен, отравлен, напуган). С этого этапа — список записей
 # {"text": ..., "rounds": N | None}, а не одна строка. Причина в живой партии: модель
 # вписала обоим персонажам «Ранен (стабилизирован)» и это осталось до конца сессии, потому
@@ -777,22 +830,76 @@ def item_key(text):
 
 
 def clean_inventory(items):
-    """Названия предметов списком строк.
+    """Сумка списком записей {name, uses}. Единственная форма поля inventory.
 
-    Дубликаты РАЗРЕШЕНЫ намеренно: два факела — это два факела, и снятие одного не должно
-    убирать оба. На экране они сворачиваются в «факел x2», то есть повтор в данных стоит
-    дешевле, чем поле со счётчиком: снятие одного экземпляра — это удаление одного элемента.
+    Строка на входе принимается и превращается в запись по каталогу — это миграция
+    старых сейвов, где сумка была плоским списком названий, и она обязана быть ЗДЕСЬ,
+    а не в normalize: тогда любой путь в поле (сейв, команда, добыча) чинит формат.
+
+    Одинаковые предметы сливаются в ОДИН слот со сложением зарядов, а не занимают два
+    места. Это отличие от прежней сумки, где два факела были двумя строками, и оно
+    вынужденное: у записи есть заряды, и «факел с одним зарядом» рядом с «факелом
+    с одним зарядом» — это два слота из двадцати под одну и ту же вещь. Безлимитность
+    поглощает счётный повтор в обе стороны: верёвка плюс верёвка — одна верёвка.
     """
     if not isinstance(items, list):
         return []
     clean = []
-    for text in items:
-        if not isinstance(text, str):
+    for entry in items:
+        if isinstance(entry, str):
+            entry = item_template(entry)
+        if not isinstance(entry, dict):
             continue
-        text = " ".join(text.split())[:ITEM_CHARS]
-        if text:
-            clean.append(text)
-    return clean[:INVENTORY_LIMIT]
+        name = " ".join(str(entry.get("name") or "").split())[:ITEM_CHARS]
+        if not name:
+            continue
+        uses = entry.get("uses")
+        if isinstance(uses, bool) or not isinstance(uses, int) or uses < 1:
+            # Мусор и ноль зарядов означают «зарядов нет по определению», а не
+            # «выбросить»: у верёвки их нет вовсе, и терять предмет из-за битого
+            # числа в сейве нельзя.
+            uses = None
+        else:
+            uses = min(uses, ITEM_USES_MAX)
+        same = next((item for item in clean
+                     if item_key(item["name"]) == item_key(name)), None)
+        if same is None:
+            clean.append({"name": name, "uses": uses})
+        elif same["uses"] is None or uses is None:
+            same["uses"] = None
+        else:
+            same["uses"] = min(ITEM_USES_MAX, same["uses"] + uses)
+        if len(clean) >= INVENTORY_LIMIT:
+            break
+    return clean
+
+
+def inventory_names(inventory):
+    """Названия предметов сумки списком строк. Для match_item и отчётов."""
+    return [item["name"] for item in clean_inventory(inventory)]
+
+
+def inventory_line(player_or_items):
+    """«верёвка, зелье лечения ×3» — имена и заряды одной строкой.
+
+    Принимает и карточку игрока, и сам список: строку печатают и /inv, и отчёты хоста,
+    и клиент по своей копии данных.
+
+    Счётчик печатается только начиная с ДВУХ: «факел ×1» выглядит как испорченный
+    предмет, а не как один факел. Клиентская копия (item_uses_text) считает так же —
+    два разных написания одного заряда читались бы как разные механики.
+
+    Описания сюда НЕ входят намеренно: рассказчик сумку не видит вовсе, а игроку
+    описание показывает клиент в тултипе. Функция нужна людям, не модели.
+    """
+    items = player_or_items.get("inventory") if isinstance(player_or_items, dict) \
+        else player_or_items
+    parts = []
+    for item in clean_inventory(items):
+        uses = item["uses"]
+        parts.append(item["name"] + (f" ×{uses}" if isinstance(uses, int) and uses > 1
+                                     else ""))
+    return ", ".join(parts)
 
 
 def match_item(raw, items):
@@ -829,10 +936,9 @@ ITEM_AMBIGUOUS = "ambiguous"
 ITEM_FULL = "full"
 ITEM_TOO_MANY = "too_many"
 ITEM_DUPLICATE = "duplicate"
-GEAR_MISSING = "gear_missing"
-# Сколько экземпляров одного предмета терпим, когда предмет выдаёт человек. Два факела —
-# это два факела, а пять верёвок — уже признак опечатки или спама.
-ITEM_SAME_MAX = 4
+# Предмет требует наведения: исход считает сервер по карте (дальность, видимость, КД),
+# а не use_item. Не ошибка игрока, а разделение ответственности, поэтому отдельный код.
+ITEM_NEEDS_TARGET = "needs_target"
 
 
 # Характеристики (этап 10). Причины отказа — по тому же правилу, что у предметов
@@ -1894,7 +2000,7 @@ RANGED_WEAPON_WORDS = ("лук", "арбалет", "праща", "дротик",
 
 
 def player_ranged(player):
-    """Есть ли у игрока дальнее оружие. Смотрит сумку и снаряжение.
+    """Есть ли у игрока дальнее оружие. Смотрит имена предметов сумки.
 
     Нужно, потому что дальность атаки задаётся оружием, а таблицы оружия ещё нет.
     Когда она появится, менять придётся только эту функцию: место вызова спрашивает
@@ -1902,11 +2008,7 @@ def player_ranged(player):
     """
     if not isinstance(player, dict):
         return False
-    names = [str(item) for item in (player.get("inventory") or [])
-             if isinstance(item, str)]
-    names += [str(item.get("name") or "") for item in (player.get("gear") or [])
-              if isinstance(item, dict)]
-    haystack = _yo(" ".join(names)).lower()
+    haystack = _yo(" ".join(inventory_names(player.get("inventory")))).lower()
     return any(_yo(word) in haystack for word in RANGED_WEAPON_WORDS)
 
 
@@ -2261,13 +2363,11 @@ def clean_mana(value):
     return value
 
 
-# Куда наводится заклинание. Слова, а не флаги: их читает и сервер (что просить у
-# игрока), и клиент (протокол), и запись каталога — а новый вид наведения не должен
-# требовать правки сигнатур.
-TARGET_NONE = "нет"      # ни цели, ни клетки: «Свет» горит сам по себе
-TARGET_SELF = "себя"     # только на себя, цель спрашивать не надо («Щит»)
-TARGET_UNIT = "существо" # конкретный юнит на карте («Мистический снаряд»)
-TARGET_CELL = "клетка"   # точка поля, возможно пустая («Огненный шар»)
+# Куда наводится заклинание — те же слова TARGET_*, что у предметов (объявлены вместе
+# с каталогом предметов выше). Один набор намеренно: метательная склянка наводится ровно
+# так же, как заклинание, и второй набор слов означал бы вторую реализацию прицела
+# в клиенте.
+#
 # Радиус Огненного шара в клетках. КНИЖНЫЕ 4 (20 футов при клетке 5 футов) — решение
 # пользователя: «брать книжные, пока минимально отходим от ДнД». Круг радиуса 4 — это
 # 49 клеток на поле 15×15, то есть пятая часть карты: заклинание третьего круга обязано
@@ -2737,6 +2837,10 @@ def clean_unit_combat(unit):
         clean["damage"] = damage.strip()[:8]
     if "ranged" in unit:
         clean["ranged"] = bool(unit.get("ranged"))
+    # Нежить — свойство существа, а не боя, и оно обязано переживать чистку сейва:
+    # святая вода спрашивает его каждый бросок (см. unit_undead).
+    if "undead" in unit:
+        clean["undead"] = bool(unit.get("undead"))
 
     def _number(field, low, high):
         value = unit.get(field)
@@ -2920,9 +3024,9 @@ BESTIARY = {
     "гоблин": {"hp": 7, "ac": 15, "attack": 4, "damage": "1d6+2", "role": ROLE_MELEE,
                "save": 2},
     "скелет": {"hp": 13, "ac": 13, "attack": 4, "damage": "1d6+2", "role": ROLE_MELEE,
-               "save": 2},
+               "save": 2, "undead": True},
     "зомби": {"hp": 22, "ac": 8, "attack": 3, "damage": "1d6+1", "role": ROLE_MELEE,
-              "save": -2},
+              "save": -2, "undead": True},
     "орк": {"hp": 15, "ac": 13, "attack": 5, "damage": "1d12+3", "role": ROLE_MELEE,
             "save": 1},
     "волк": {"hp": 11, "ac": 13, "attack": 4, "damage": "2d4+2", "role": ROLE_MELEE,
@@ -2938,8 +3042,28 @@ BESTIARY = {
     "гоблин-лучник": {"hp": 7, "ac": 15, "attack": 4, "damage": "1d6+2",
                       "role": ROLE_RANGED, "save": 2},
     "утопленник": {"hp": 22, "ac": 8, "attack": 3, "damage": "1d6+1",
-                   "role": ROLE_MELEE, "save": -2},
+                   "role": ROLE_MELEE, "save": -2, "undead": True},
 }
+
+
+def unit_undead(unit, name=""):
+    """Нежить ли это существо. Признак берётся из БЕСТИАРИЯ по имени, а не из слова.
+
+    Нужно святой воде (5e: урон только по нежити и исчадиям). Угадывать по имени
+    свободно нельзя: признак стоит у записи бестиария, и «скелет ключа» не станет
+    нежитью, если такого существа в книге нет. Незнакомое существо нежитью НЕ считается:
+    ложный урон хуже отсутствующего, потому что игрок потратит склянку и не поймёт, за что.
+
+    Имя приходит отдельным аргументом, потому что у юнита на карте своего поля name нет
+    — имя это КЛЮЧ в battle["units"]. Признак может стоять и прямо в юните (поле undead):
+    так его сохраняет clean_unit_combat, чтобы бой не переспрашивал бестиарий каждый раз.
+    """
+    if not isinstance(unit, dict):
+        return False
+    if "undead" in unit:
+        return bool(unit.get("undead"))
+    entry = bestiary_entry(name or unit.get("name") or "")
+    return bool(entry and entry.get("undead"))
 
 
 def _match_word(text, table, default):
@@ -3004,6 +3128,11 @@ def enemy_stats(name, tier=None, role=None, level=1):
                  "save": known.get("save", 0),
                  "ranged": (enemy_role(role) if role else known["role"]) == ROLE_RANGED,
                  "source": "bestiary"}
+        # Признак нежити переезжает в юнит СРАЗУ, при постройке поля: святой воде он
+        # нужен каждый бросок, и спрашивать бестиарий по имени юнита в бою значило бы
+        # заново разбирать «Скелет-стражник 2» на каждом ударе.
+        if known.get("undead"):
+            stats["undead"] = True
     else:
         key = enemy_tier(tier)
         row = ENEMY_TIERS[key]
@@ -3317,73 +3446,230 @@ def class_profile(class_name):
 
 
 def apply_items(inventory, deltas, limit=INVENTORY_LIMIT, trusted=True):
-    """Применяет дельты сумки. Возвращает (новый список, список изменений).
+    """Применяет дельты сумки. Возвращает (новый список записей, список изменений).
 
-    Единственный путь изменения инвентаря: и рассказчик, и /give, и /drop идут сюда.
-    Иначе проверки пришлось бы держать в трёх местах, и они бы разъехались.
+    Единственный путь изменения инвентаря: и /give, и /drop, и передача, и будущая
+    добыча идут сюда. Иначе проверки пришлось бы держать в четырёх местах, и они бы
+    разъехались. С этапа 22 сюда НЕ ходит рассказчик — сумки он больше не видит.
 
-    Изменение: {"add": bool, "item": str, "ok": bool, "reason": код}. При успешном снятии
-    в item лежит название КАК ОНО ЛЕЖАЛО в сумке, а не как его назвали: игрок написал
-    «верёвкой», а снялась «верёвка», и объявлять надо второе.
+    Изменение: {"add": bool, "item": str, "ok": bool, "reason": код, "uses": int|None}.
+    При успешном снятии в item лежит название КАК ОНО ЛЕЖАЛО в сумке, а не как его
+    назвали: игрок написал «верёвкой», а снялась «верёвка», и объявлять надо второе.
 
-    trusted=False — источник дельт ненадёжен (рассказчик). Тогда добавление предмета,
-    который в сумке УЖЕ ЕСТЬ, отклоняется. Причина замерена, а не предположена: за шесть
-    живых раундов модель дважды переписала предмет, которым персонаж просто воспользовался,
-    — сначала ложным минусом («смотал верёвку» → «- верёвка»), потом, после правки промпта,
-    ложным плюсом («укладывает верёвку в сумку» → «+ верёвка»). Это та же болезнь, что
-    у закреплённых фактов: модель пересказывает то, что и так есть в состоянии. Формулировку
-    я правил дважды, и она только меняла форму ошибки, поэтому дальше решает код.
+    Заряды вместо повторов. Второй факел не занимает второй слот, а добавляет заряд
+    имеющемуся; снятие тратит ОДИН заряд и убирает слот, только когда он опустел. До
+    этапа 22 два факела были двумя строками, но у записи есть заряды, и держать «факел
+    (1 заряд)» рядом с «факел (1 заряд)» значило бы занимать два места из двадцати
+    под одну и ту же вещь. Безлимитную вещь (верёвка) второй раз выдать нельзя —
+    ITEM_DUPLICATE: одна верёвка и есть одна верёвка.
 
-    Цена решения: законную находку ВТОРОГО экземпляра того же предмета рассказчик выдать
-    не сможет — второй факел придётся выдать хосту через /give. Промах осознанный: он
-    виден и лечится одной командой, а тихо размножающиеся верёвки не видны, пока игрок
-    не откроет /inv и не начнёт спорить.
+    trusted=False оставлен для ненадёжных источников (сейв, чужой код): тогда предмета
+    вне каталога добавить нельзя. Раньше этим флагом ограничивали рассказчика, но он
+    сумку больше не трогает вовсе — теперь флаг охраняет схему, а не модель.
 
     Снятия применяются раньше добавлений. Иначе обмен в полной сумке («+ меч», «- щит»)
-    отказывал бы в мече из-за предмета, который в том же раунде уходит. Цена: если модель
-    в одном блоке и выдала предмет, и потратила его, снятие не найдёт что снимать и
-    предмет останется. Это редкость и она видна, а отказ при обмене был бы постоянным.
+    отказывал бы в мече из-за предмета, который в том же раунде уходит.
     """
     bag = clean_inventory(inventory)
     changes = []
     deltas = [entry for entry in (deltas if isinstance(deltas, list) else [])
               if isinstance(entry, dict) and isinstance(entry.get("item"), str)]
 
-    def record(add, item, reason=""):
-        changes.append({"add": add, "item": item, "ok": not reason, "reason": reason})
+    def record(add, item, reason="", uses=None):
+        changes.append({"add": add, "item": item, "ok": not reason,
+                        "reason": reason, "uses": uses})
 
     for entry in sorted(deltas, key=lambda item: bool(item.get("add"))):
         name = " ".join(entry["item"].split())[:ITEM_CHARS]
         if not name:
             continue
         if not entry.get("add"):
-            index = match_item(name, bag)
+            index = match_item(name, [item["name"] for item in bag])
             if index is None:
                 # Нет и «непонятно который» — разные отказы: во втором случае предмет есть,
                 # и игроку надо сказать другое, поэтому различаем по числу разных ключей.
                 key = item_key(name)
-                candidates = {item_key(text) for text in bag
-                              if key and item_key(text)[:len(key)] == key}
+                candidates = {item_key(item["name"]) for item in bag
+                              if key and item_key(item["name"])[:len(key)] == key}
                 record(False, name, ITEM_AMBIGUOUS if len(candidates) > 1 else ITEM_MISSING)
                 continue
-            record(False, bag.pop(index))
+            item = bag[index]
+            # Снятие тратит один заряд: у зелья ×3 отдают одно зелье, а не все три.
+            # Безлимитная вещь уходит целиком — делить верёвку на заряды нечем.
+            if isinstance(item["uses"], int) and item["uses"] > 1:
+                item["uses"] -= 1
+                record(False, item["name"], uses=item["uses"])
+            else:
+                bag.pop(index)
+                record(False, item["name"], uses=0)
+            continue
+        template = item_template(name)
+        if template is None:
+            record(True, name, ITEM_MISSING)
+            continue
+        if not trusted and item_info(template["name"]) is None:
+            # Ненадёжный источник не вправе изобретать предметы: у вещи вне каталога
+            # нет поведения, и её появление из сейва или чужого кода — это молчаливая
+            # порча схемы, а не находка.
+            record(True, name, ITEM_MISSING)
+            continue
+        same = next((item for item in bag
+                     if item_key(item["name"]) == item_key(template["name"])), None)
+        if same is not None:
+            if same["uses"] is None or template["uses"] is None:
+                record(True, template["name"], ITEM_DUPLICATE)
+                continue
+            if same["uses"] + template["uses"] > ITEM_USES_MAX:
+                record(True, template["name"], ITEM_TOO_MANY)
+                continue
+            same["uses"] += template["uses"]
+            record(True, same["name"], uses=same["uses"])
             continue
         if len(bag) >= limit:
             # Самое старое НЕ вытесняем: предмет — то, чем игрок рассчитывает
             # воспользоваться, и молча забрать его нельзя.
-            record(True, name, ITEM_FULL)
+            record(True, template["name"], ITEM_FULL)
             continue
-        key = item_key(name)
-        same = sum(1 for text in bag if item_key(text) == key) if key else 0
-        if same and not trusted:
-            record(True, name, ITEM_DUPLICATE)
-            continue
-        if same >= ITEM_SAME_MAX:
-            record(True, name, ITEM_TOO_MANY)
-            continue
-        bag.append(name)
-        record(True, name)
+        bag.append(dict(template))
+        record(True, template["name"], uses=template["uses"])
     return bag, changes
+
+
+def match_inventory(player, argument):
+    """Индекс предмета в сумке игрока или None. Падежи и Ё/Е понимаются.
+
+    Одна точка опознания на все команды (/use, /pass, /drop, будущая торговля): игрок
+    называет вещь как ему удобно, и три разных разбора однажды разошлись бы в том,
+    что считать двусмысленностью.
+    """
+    if not isinstance(player, dict):
+        return None
+    argument = " ".join(str(argument or "").split())
+    if not argument:
+        return None
+    return match_item(argument, inventory_names(player.get("inventory")))
+
+
+def spend_item(player, index):
+    """Тратит ОДИН заряд предмета в сумке. Единственный путь расхода.
+
+    Возвращает {"spent": bool, "left": int}: spent=True — предмет израсходован
+    и убран из сумки. Безлимитная вещь (uses=None) не тратится вовсе.
+
+    Отдельная функция, потому что расход происходит в двух разных местах: у предметов
+    с эффектом на месте (use_item) и у метательных, чей исход считает сервер по карте.
+    Две копии «уменьшить и, если ноль, удалить» однажды разошлись бы, и склянка стала
+    бы бесконечной.
+    """
+    if not isinstance(player, dict):
+        return {"spent": False, "left": 0}
+    bag = clean_inventory(player.get("inventory"))
+    player["inventory"] = bag
+    if not isinstance(index, int) or not 0 <= index < len(bag):
+        return {"spent": False, "left": 0}
+    item = bag[index]
+    if item["uses"] is None:
+        return {"spent": False, "left": 0}
+    item["uses"] -= 1
+    if item["uses"] < 1:
+        bag.pop(index)
+        return {"spent": True, "left": 0}
+    return {"spent": False, "left": item["uses"]}
+
+
+def cured_conditions(player, words):
+    """Снимает состояния, чьи слова совпали с приметами предмета. Возвращает снятое.
+
+    Приметы — куски слов («отравл»), а не полные названия: рассказчик пишет состояние
+    свободным текстом («сильно отравлен», «отравление ядом гоблина»), и совпадать
+    с закрытым списком оно не будет никогда. Закрытый список состояний — отдельный
+    пункт плана; до него противоядие ищет по корню слова.
+    """
+    if not isinstance(player, dict):
+        return []
+    marks = [_yo(word) for word in (words or ()) if str(word or "").strip()]
+    if not marks:
+        return []
+    kept, removed = [], []
+    for entry in clean_conditions(player.get("conditions")):
+        text = _yo(entry["text"])
+        if any(mark in text for mark in marks):
+            removed.append(entry["text"])
+        else:
+            kept.append(entry)
+    if removed:
+        player["conditions"] = kept
+    return removed
+
+
+def use_inventory(player, argument, roller=None):
+    """Использует предмет из сумки. Логика ЗДЕСЬ, рассказчик участия не принимает.
+
+    Возвращает разложенный результат: что использовано, какой эффект, что изменилось.
+    Так предмет нельзя «перепить» хитрой формулировкой заявки: сколько бы игрок ни
+    написал прозы про глоток, списывает код.
+
+    Эффекты по видам каталога:
+      tool  — состояние не меняется, использование только объявляется;
+      heal  — бросок формулы каталога и лечение через ОБЫЧНЫЙ apply_hp;
+      cure  — снятие состояний по приметам записи;
+      light — состояние со сроком (горящий факел модель видит в карточке);
+      throw — ОТКАЗ с кодом ITEM_NEEDS_TARGET: исход считает сервер по карте, потому
+              что здесь нет ни цели, ни поля, ни правил дальности.
+
+    Лечение через apply_hp, а не прямой записью в hp, по той же причине, что и везде:
+    кап по максимуму, единственность пути и структурная проверка «мимо машины состояний
+    не пройти» достаются бесплатно.
+    """
+    if not isinstance(player, dict):
+        return {"ok": False, "reason": ITEM_MISSING}
+    bag = clean_inventory(player.get("inventory"))
+    player["inventory"] = bag
+    index = match_inventory(player, argument)
+    if index is None:
+        key = item_key(" ".join(str(argument or "").split()))
+        candidates = {item_key(item["name"]) for item in bag
+                      if key and item_key(item["name"])[:len(key)] == key}
+        return {"ok": False,
+                "reason": ITEM_AMBIGUOUS if len(candidates) > 1 else ITEM_MISSING}
+    item = bag[index]
+    info = item_info(item["name"]) or {}
+    kind = item_kind(info)
+    result = {"ok": True, "item": item["name"], "effect": kind,
+              "description": info.get("description") or "",
+              "spent": False, "left": item["uses"]}
+    if kind == ITEM_THROW:
+        # Наводимый предмет: цель, дальность и видимость — свойства ПОЛЯ, и решать их
+        # обязан сервер (той же функцией can_reach_cell, что у удара и заклинания).
+        return {"ok": False, "reason": ITEM_NEEDS_TARGET, "item": item["name"],
+                "info": info}
+    if kind == ITEM_HEAL:
+        total, dice = roll_damage(str(info.get("heal") or "1d4"), roller)
+        healed = apply_hp(player, max(1, total))
+        if not healed["ok"]:
+            # Лечить некого (мёртв): заряд НЕ тратим. Иначе игрок терял бы зелье
+            # ровно в тот момент, когда оно и так не помогло.
+            return {"ok": False, "reason": healed["reason"], "item": item["name"]}
+        # Отчёт о лечении собирается ОДНИМ литералом, а не присваиванием по ключу "hp":
+        # структурная проверка «единственный путь изменения hp» (stage9, блок Z) смотрит
+        # именно на присваивания по ключу, и обходить её здесь было бы ровно тем сортом
+        # исключения, из-за которого правило перестаёт быть правилом. То же решение,
+        # что в clean_unit_combat.
+        result = {**result, "heal": max(1, total), "dice": dice, "hp": healed}
+    elif kind == ITEM_CURE:
+        result["cured"] = cured_conditions(player, info.get("cures"))
+    elif kind == ITEM_LIGHT:
+        rounds = info.get("rounds")
+        rounds = rounds if isinstance(rounds, int) and not isinstance(rounds, bool) \
+            and rounds > 0 else CONDITION_DEFAULT_ROUNDS
+        text = str(info.get("condition") or item["name"])
+        add_condition(player, text, min(rounds, CONDITION_ROUNDS_MAX))
+        result["condition"] = text
+        result["rounds"] = min(rounds, CONDITION_ROUNDS_MAX)
+    spent = spend_item(player, index)
+    result["spent"] = spent["spent"]
+    result["left"] = spent["left"] if not spent["spent"] else 0
+    return result
 
 
 # Состояния персонажа. Строки, а не набор флагов: состояние надо печатать в промпт,
@@ -3838,12 +4124,27 @@ def normalize(state):
         if not isinstance(player, dict):
             players[name] = new_player()
             continue
-        # Миграция снаряжения ДО цикла дефолтов, и именно по ОТСУТСТВИЮ ключа: после
-        # дефолтов пустой список неотличим от «предметы потрачены», а выделять их заново
-        # значило бы выдавать верёвку при каждой загрузке. Ключ появился в сейве —
+        # Миграция предметов ДО цикла дефолтов, и именно по ОТСУТСТВИЮ ключа: после
+        # дефолтов пустой список неотличим от «всё потрачено», а выдавать набор заново
+        # значило бы дарить верёвку при каждой загрузке. Ключ появился в сейве —
         # миграция сделана навсегда.
-        if "gear" not in player:
-            player["gear"] = starter_gear()
+        #
+        # Этап 22 слил два хранилища в одно. Старый сейв держит здесь ПЛОСКИЕ СТРОКИ,
+        # а рядом отдельное поле gear с записями — оба переезжают в inventory записями.
+        # gear после переезда удаляется: оставить его значило бы держать в сейве второе
+        # хранилище, которое никто не читает, и однажды кто-нибудь его снова прочтёт.
+        if "inventory" not in player and "gear" not in player:
+            player["inventory"] = [item_template(name) for name in STARTER_ITEMS]
+        else:
+            # Списки берутся ЯВНОЙ проверкой типа, а не через `or []`: строка вместо
+            # списка (битый сейв, правка руками) сложилась бы ПОСИМВОЛЬНО, и сумка
+            # превратилась бы в двадцать однобуквенных предметов.
+            old_bag = player.get("inventory")
+            old_gear = player.get("gear")
+            merged = (old_bag if isinstance(old_bag, list) else []) \
+                + (old_gear if isinstance(old_gear, list) else [])
+            player["inventory"] = clean_inventory(merged)
+        player.pop("gear", None)
         # Признак «сейв не знал про манну» снимаем ДО цикла дефолтов: он допишет
         # mana_max нулём, и после него отсутствие ключа неотличимо от истраченного
         # пула. Та же логика, что у снаряжения выше, и по той же причине.

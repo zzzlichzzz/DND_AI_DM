@@ -637,7 +637,7 @@ async def scenario():
     print("\n=== P. действие восстанавливается следующим раундом")
     srv.state["battle"] = field()
     srv.acted_this_round["Аня"] = "Гоблин"
-    srv.gear_used["Аня"] = "зелье"
+    srv.passed_this_round["Аня"] = "зелье"
     srv.moved_this_round["Аня"] = [3, 7]
     module = __import__("dnd.server", fromlist=["generate_scene"])
     saved = module.generate_scene
@@ -655,9 +655,9 @@ async def scenario():
         module.generate_scene = saved
     check("атака восстановлена началом раунда", srv.acted_this_round == {},
           srv.acted_this_round)
-    check("вместе с предметом и перемещением: все ограничители в одном месте",
-          srv.gear_used == {} and srv.moved_this_round == {},
-          (srv.gear_used, srv.moved_this_round))
+    check("вместе с передачей и перемещением: все ограничители в одном месте",
+          srv.passed_this_round == {} and srv.moved_this_round == {},
+          (srv.passed_this_round, srv.moved_this_round))
 
     print("\n=== Q. команда встроена в справку и правила стола")
     check("/attack есть в справке", "/attack" in HELP_TEXT)

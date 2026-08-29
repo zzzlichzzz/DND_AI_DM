@@ -54,12 +54,23 @@ for name, p in data["players"].items():
     if unknown_mains:
         problem(f"{name}: основные характеристики вне таблицы: {unknown_mains}")
     if len(p["inventory"]) > S.INVENTORY_LIMIT:
-        problem(f"{name}: в сумке {len(p['inventory'])} предметов (лимит {S.INVENTORY_LIMIT})")
-    if len(p["gear"]) > S.CONDITIONS_LIMIT * 2 + 2:
-        notes.append(f"{name}: снаряжения {len(p['gear'])} — необычно много")
-    for item in p["gear"]:
-        if item["kind"] not in S.GEAR_KINDS:
-            problem(f"{name}: снаряжение {item['name']!r} с чужим kind={item['kind']!r}")
+        problem(f"{name}: в сумке {len(p['inventory'])} слотов (лимит {S.INVENTORY_LIMIT})")
+    # Сумка с этапа 22 — список записей {name, uses}, и второго хранилища (gear) больше
+    # нет: normalize сливает его сюда и удаляет. Оставшееся в сейве поле gear значит,
+    # что файл писала старая сборка.
+    if "gear" in p:
+        problem(f"{name}: в сейве осталось поле gear — сохранял сервер до этапа 22")
+    for item in p["inventory"]:
+        if not isinstance(item, dict) or not str(item.get("name") or "").strip():
+            problem(f"{name}: в сумке запись без имени: {item!r}")
+            continue
+        uses = item.get("uses")
+        if uses is not None and not (isinstance(uses, int) and not isinstance(uses, bool)
+                                     and 1 <= uses <= S.ITEM_USES_MAX):
+            problem(f"{name}: у предмета {item['name']!r} заряды {uses!r}")
+        if S.item_info(item["name"]) is None:
+            notes.append(f"{name}: предмет {item['name']!r} вне каталога — "
+                         f"поведения у него нет, только название")
     for entry in p["conditions"]:
         rounds = entry["rounds"]
         if rounds is not None and not 1 <= rounds <= S.CONDITION_ROUNDS_MAX:

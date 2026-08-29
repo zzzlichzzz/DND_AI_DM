@@ -69,7 +69,7 @@ def state_message(battle, reach, **extra):
               "description": "", "traits": "", "skills": "", "conditions": [],
               "mood": "", "class_name": "волшебник", "main_stats": [],
               "stats": {"СИЛ": 10, "ЛОВ": 14, "ТЕЛ": 13, "ИНТ": 15, "МДР": 12, "ХАР": 11},
-              "stat_offer": [], "inventory": [], "gear": [], "gold": 0,
+              "stat_offer": [], "inventory": [], "gold": 0,
               "death_successes": 0, "death_failures": 0, "dead": False,
               "level": 1, "xp": 0, "mana": 4, "mana_max": 4,
               "mana_alias": "манна", "spells": ["Свет", "Мистический снаряд"]}

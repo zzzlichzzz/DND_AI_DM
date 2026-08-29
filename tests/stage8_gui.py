@@ -70,12 +70,17 @@ check("пустая ошибка не оставила голое «ОШИБКА
 check("items без структуры всё равно показан", "текст без структуры" in log_text())
 check("клиент жив", client.log.winfo_exists() == 1)
 
-print("\n=== сумка в карточке игрока по-прежнему рисуется")
+print("\n=== сумки в карточке игрока БОЛЬШЕ НЕТ (этап 22: она приватна)")
 client.handle({"type": "state", "state": {
     "round": 4, "story": "сцена", "premise": "", "options": [], "knowledge": [],
-    "private": "", "players": {
+    "private": "", "inventory": [
+        {"name": "факел", "uses": 2, "kind": "light", "description": "Просмолённая палка.",
+         "target": "себя", "range": 0, "throwable": False},
+        {"name": "верёвка", "uses": None, "kind": "tool", "description": "Пеньковая.",
+         "target": "себя", "range": 0, "throwable": False}],
+    "players": {
         "Аня": {"hp": 8, "max_hp": 10, "description": "гном", "traits": "", "skills": "взлом",
-                "conditions": "", "mood": "", "inventory": ["факел", "факел", "верёвка"]}}}})
+                "conditions": "", "mood": "", "inventory": []}}}})
 labels = []
 
 
@@ -87,8 +92,18 @@ def collect(widget):
 
 
 collect(client.players)
-check("сумка со счётчиком в карточке",
-      any("при себе: факел x2, верёвка" in text for text in labels), labels)
+check("сумки в карточке нет", not any("при себе" in text for text in labels), labels)
+check("и названий предметов тоже",
+      not any("факел" in text or "верёвка" in text for text in labels), labels)
+# Своя сумка живёт на вкладке «Инвентарь» отдельным полем состояния. Здесь проверяем
+# только то, что она вообще нарисовалась: подробности — в stage22_gui.
+inv_labels = []
+collect_target = client.inventory_body
+for child in collect_target.winfo_children():
+    inv_labels.append(child)
+check("витрина инвентаря получила предметы", bool(inv_labels), inv_labels)
+check("строка заполненности посчитана",
+      "2 из" in client.inventory_label.cget("text"), client.inventory_label.cget("text"))
 check("журнал не потерян после state", "Аня получает: ржавый ключ" in log_text())
 
 root.destroy()

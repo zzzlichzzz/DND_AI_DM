@@ -26,22 +26,28 @@ try:
     from .config import load_config
     from .parse import match_name
     from .state import (_stat_code, CONDITION_CHARS, CONDITION_DEFAULT_ROUNDS,
-                        CONDITION_ROUNDS_MAX, CONDITIONS_LIMIT, DEAD, DYING, GEAR_MISSING,
+                        CONDITION_ROUNDS_MAX, CONDITIONS_LIMIT, DEAD, DYING,
                         HP_DEAD,
                         HP_NOT_DYING, HP_NO_CHANGE,
                         HP_TOO_BIG, ITEM_AMBIGUOUS, ITEM_CHARS, ITEM_DUPLICATE, ITEM_FULL,
-                        ITEM_MISSING, ITEM_TOO_MANY, PLAYER_TEXT_LIMITS, EVENT_TITLE_CHARS,
+                        ITEM_MISSING, ITEM_TOO_MANY, ITEM_NEEDS_TARGET,
+                        ITEM_THROW, ITEM_HEAL, ITEM_CURE, ITEM_LIGHT, ITEM_TOOL,
+                        ITEM_CATALOG, ITEM_USES_MAX, match_item,
+                        PLAYER_TEXT_LIMITS, EVENT_TITLE_CHARS,
                         INVENTORY_LIMIT, KNOWLEDGE_LIMIT, STATS_BAD_CODE,
                         STATS_BAD_SET, STATS_BAD_VALUE, STATS_LOCKED, STATS_NO_OFFER,
-                        STATS_NOT_SAVED, add_condition, add_gear, apply_death_save, apply_hp,
+                        STATS_NOT_SAVED, add_condition, apply_death_save, apply_hp,
                         apply_items,
-                        apply_main_stats, apply_stats, armor_class, can_act, clean_conditions, clean_gear, clean_place,
+                        apply_main_stats, apply_stats, armor_class, can_act, clean_conditions, clean_place,
                         BATTLE_DEFAULT_SPEED, MOVE_CELL_TAKEN, roll_initiative,
                         SIDE_ENEMIES, SIDE_PLAYERS,
                         clean_mechanics, cast_spell, clean_private, class_profile,
                         ability_mod, apply_move, condition_line, conditions_line,
                         correct_scene_type,
-                        effective_max_hp, find_gear_template, gear_line,
+                        effective_max_hp, clean_inventory, inventory_line,
+                        inventory_names, item_info, item_kind, item_range,
+                        item_target, item_template, match_inventory, spend_item,
+                        use_inventory, unit_undead, roll_damage,
                         apply_map_block, MAP_BUILD_ATTEMPTS, player_start_cells,
                         apply_unit_hp, enemy_stats, party_level, resolve_attack,
                         can_attack, attack_reach, cell_distance, is_enemy_unit,
@@ -59,7 +65,7 @@ try:
                         merge_knowledge, new_player, offer_stats, rounds_word, save_state,                         mana_max_for_level, SCENE_TYPES, clean_battle, default_battle,
                         set_hp, spellbook_view, action_budget,
                         set_stat, stabilize, state_of, stats_line, tick_conditions,
-                        trim_events, use_gear,
+                        trim_events,
                         validate_move, move_cost)
 except ImportError:
     # Поддержка прямого запуска файла из каталога dnd.
@@ -71,16 +77,19 @@ except ImportError:
     from config import load_config
     from parse import match_name
     from state import (_stat_code, CONDITION_CHARS, CONDITION_DEFAULT_ROUNDS,
-                       CONDITION_ROUNDS_MAX, CONDITIONS_LIMIT, DEAD, DYING, GEAR_MISSING,
+                       CONDITION_ROUNDS_MAX, CONDITIONS_LIMIT, DEAD, DYING,
                        HP_DEAD,
                        HP_NOT_DYING, HP_NO_CHANGE,
                        HP_TOO_BIG, ITEM_AMBIGUOUS, ITEM_CHARS, ITEM_DUPLICATE, ITEM_FULL,
-                       ITEM_MISSING, ITEM_TOO_MANY, PLAYER_TEXT_LIMITS, EVENT_TITLE_CHARS,
+                       ITEM_MISSING, ITEM_TOO_MANY, ITEM_NEEDS_TARGET,
+                       ITEM_THROW, ITEM_HEAL, ITEM_CURE, ITEM_LIGHT, ITEM_TOOL,
+                       ITEM_CATALOG, ITEM_USES_MAX, match_item,
+                       PLAYER_TEXT_LIMITS, EVENT_TITLE_CHARS,
                        INVENTORY_LIMIT, KNOWLEDGE_LIMIT, STATS_BAD_CODE,
                        STATS_BAD_SET, STATS_BAD_VALUE, STATS_LOCKED, STATS_NO_OFFER,
-                       STATS_NOT_SAVED, add_condition, add_gear, apply_death_save, apply_hp,
+                       STATS_NOT_SAVED, add_condition, apply_death_save, apply_hp,
                        apply_items,
-                       apply_main_stats, apply_stats, armor_class, can_act, clean_conditions, clean_gear, clean_place,
+                       apply_main_stats, apply_stats, armor_class, can_act, clean_conditions, clean_place,
                        apply_move, BATTLE_DEFAULT_SPEED, default_battle,
                        MOVE_CELL_TAKEN, roll_initiative,
                        SIDE_ENEMIES, SIDE_PLAYERS,
@@ -88,7 +97,10 @@ except ImportError:
                        ability_mod, clean_battle, mana_max_for_level,
                        condition_line, conditions_line,
                        correct_scene_type,
-                       effective_max_hp, find_gear_template, gear_line,
+                       effective_max_hp, clean_inventory, inventory_line,
+                       inventory_names, item_info, item_kind, item_range,
+                       item_target, item_template, match_inventory, spend_item,
+                       use_inventory, unit_undead, roll_damage,
                        apply_map_block, MAP_BUILD_ATTEMPTS, player_start_cells,
                        apply_unit_hp, enemy_stats, party_level, resolve_attack,
                        can_attack, attack_reach, cell_distance, is_enemy_unit,
@@ -105,14 +117,15 @@ except ImportError:
                        merge_knowledge, new_player, offer_stats, rounds_word, save_state, SCENE_TYPES,
                        set_hp, spellbook_view, action_budget,
                        set_stat, stabilize, state_of, stats_line, tick_conditions,
-                       trim_events, use_gear,
+                       trim_events,
                        validate_move, move_cost)
 
 LISTEN_HOST = "0.0.0.0"
 PORT = int(os.getenv("DND_PORT", "8765"))
 HELP_TEXT = ("/go начать раунд, не дожидаясь остальных (обычно он начинается сам, когда "
              "заявились все), /roll бросить d20, /secret ДЕЙСТВИЕ действие с тайным итогом, "
-             "/use ПРЕДМЕТ использовать снаряжение (логика на сервере, один предмет за раунд), "
+             "/use ПРЕДМЕТ [ЦЕЛЬ] использовать предмет (в бою тратит действие; "
+             "склянку нужно в кого-то бросить), "
              "/desc ТЕКСТ описание персонажа, /traits ТЕКСТ характер, /skills ТЕКСТ умения, "
              "/mood ТЕКСТ настроение, /class ТЕКСТ класс персонажа, "
              "/cond ТЕКСТ навесить эффект себе, /cond нет снять все эффекты, "
@@ -122,8 +135,8 @@ HELP_TEXT = ("/go начать раунд, не дожидаясь осталь�
              "/setstat ИМЯ КОД ЧИСЛО и /setmain ИМЯ КОД [КОД] — правка хоста после сохранения, "
              "/players, "
              "/aid ИМЯ помочь умирающему товарищу, "
-             "/give ИМЯ ПРЕДМЕТ выдать предмет, /drop ПРЕДМЕТ выбросить свой, /inv своя сумка, "
-             "/givegear ИМЯ ПРЕДМЕТ [N] выдать снаряжение (хост), "
+             "/give ИМЯ ПРЕДМЕТ [N] выдать предмет (хост), /pass ИМЯ ПРЕДМЕТ передать свой, "
+             "/drop ПРЕДМЕТ выбросить свой, /inv своя сумка, "
              "/difficulty НИЗКАЯ|СРЕДНЯЯ|ВЫСОКАЯ порог успеха d20 для всех проверок, "
              "/cast ЗАКЛИНАНИЕ применить заклинание, /xp ЧИСЛО [ИМЯ] дать опыт, "
              "/think ЧИСЛО уровень рассуждений модели (0=выкл, 512=средне), "
@@ -155,8 +168,9 @@ SHEET_COMMANDS = {"/desc": ("description", "Описание"),
 # насмерть — механика оказалась бы сильнее людей за столом. Автозапуск раунда этого случая
 # не покрывает: заявок у лежащего нет по правилам, значит и «все заявились» не наступит.
 #
-# Запрещены: свободный текст (заявка действия), /secret, /aid и /drop. Первые три —
-# поступки персонажа, а /drop потому, что достать вещь из сумки без сознания нельзя.
+# Запрещены: свободный текст (заявка действия), /secret, /aid, /drop и /pass. Первые три —
+# поступки персонажа, а /drop и /pass потому, что достать вещь из сумки без сознания
+# нельзя — и вложить её в руку лежащему тоже (это проверяет pass_item отдельно).
 # Хостовые команды (/hp, /give, /know, /premise, /event) остаются: они про стол, а не
 # про персонажа, и отбивать их значило бы наказывать человека за состояние его героя.
 # /use в этом списке НАМЕРЕННО НЕТ. Использовать предмет — поступок: без сознания
@@ -175,7 +189,14 @@ SHEET_COMMANDS = {"/desc": ("description", "Описание"),
 # reaction_used, move_left, disengaged), и появился новый тип сообщения «confirm»
 # (подтверждение дружественного огня перед применением площади). Старый клиент не
 # сумеет ни навести Огненный шар, ни показать, что действие израсходовано.
-PROTO_VERSION = 19
+#
+# 20: сумка стала приватной и структурной. Поле players[*]["inventory"] в снимке теперь
+# ВСЕГДА пусто, а своя сумка приезжает отдельным полем inventory разложенными записями
+# ({name, uses, kind, description, target, range, throwable}) — вместе с признаком passed
+# (передавал ли уже предмет в этом раунде). Поля gear_used больше нет: правило «один
+# предмет за раунд» заменила экономика действий. Старая сборка показала бы пустую сумку
+# у всех и не смогла бы ни применить предмет, ни передать его.
+PROTO_VERSION = 20
 # Пределы, которые клиент должен знать до ввода, одним сообщением с числами. Схему полей
 # сервер НЕ присылает — но без чисел клиент разрешит 400 символов, сервер молча обрежет
 # до 120, и игрок потеряет хвост, не поняв почему.
@@ -232,7 +253,7 @@ CLIENT_FIELDS = ("round", "story", "players", "premise", "scene_type", "battle")
 # в диспетчере, но подсказчик о нём не знал.
 COMMAND_META = {
     "/go": True, "/roll": True, "/secret": False, "/use": False,
-    "/give": True, "/givegear": True, "/drop": False, "/inv": True,
+    "/give": True, "/pass": False, "/drop": False, "/inv": True,
     "/desc": True, "/traits": True, "/skills": True, "/mood": True,
     "/class": True, "/cond": True,
     "/statroll": True, "/stats": True, "/main": True,
@@ -334,11 +355,16 @@ class GameServer:
         self.settings = settings or load_config()
         self.resolving = False
         self.compressing = False
-        # Снаряжение, использованное в текущем раунде: {имя игрока: имя предмета}.
-        # Правило пользователя: за один ход — не больше одного предмета, на любой вид,
-        # включая безлимитную верёвку. Живёт в памяти, как и заявки: раунд без /go-истории
-        # перезапуска не переживает, и это нормально.
-        self.gear_used = {}
+        # Кто в этом раунде уже передавал предмет: {имя игрока: имя предмета}.
+        # В 5e передача вещи — бесплатное взаимодействие с предметом, и его одно за ход
+        # (решение пользователя: «берем книжный вариант»). Живёт в памяти, как и заявки:
+        # раунд перезапуска сервера не переживает, и это нормально.
+        #
+        # Прежнего self.gear_used здесь БОЛЬШЕ НЕТ: правило «один предмет за раунд»
+        # отменено (решение пользователя: «снять ограничение»), его заменила настоящая
+        # экономика действий — использование тратит действие, и считает его
+        # acted_this_round вместе с ударом и кастом.
+        self.passed_this_round = {}
         # Юниты, переместившиеся в текущем раунде: {имя: [x, y]}.
         # Один ход перемещения за раунд, без исключений. Сбрасывается началом раунда.
         self.moved_this_round = {}
@@ -363,8 +389,8 @@ class GameServer:
         # Кто уже потратил ДЕЙСТВИЕ в этом раунде: {имя: чем именно}. Действие за раунд
         # одно (правило 5e), и тратят его /attack, /cast и /disengage — с этапа 21 строка
         # «действие[1\1]» в клиенте перестала быть витриной.
-        # Сбрасывается началом раунда рядом с gear_used и moved_this_round: «действия
-        # восстанавливаются на следующий ход» — требование пользователя, и все
+        # Сбрасывается началом раунда рядом с passed_this_round и moved_this_round:
+        # «действия восстанавливаются на следующий ход» — требование пользователя, и все
         # ограничители снимаются в одном месте, чтобы одно из них не забылось.
         self.acted_this_round = {}
         # Кто потратил РЕАКЦИЮ в этом раунде: {имя: на кого}. Одна на раунд у каждого,
@@ -421,8 +447,14 @@ class GameServer:
         # Только счётчик. Текст событий игрокам не уходит: сжатие сохраняет атрибуцию тайн
         # («только Аня знает»), то есть шкала событий — это текст мастера, а не отряда.
         view["events_count"] = len(self.state.get("events") or [])
-        # Свой использованный за раунд предмет: клиент гасит кнопки снаряжения до конца хода.
-        view["gear_used"] = self.gear_used.get(name, "")
+        # Своя сумка ТОЛЬКО адресату (этап 22). Каталог предметов, их описания и правила
+        # применения знает лишь сервер (клиент не импортирует dnd), поэтому витрина
+        # инвентаря собирается здесь и уходит одному человеку. Чужие сумки не шлём
+        # вовсе — в этом и состоит приватность: клиент, который чужого списка не получил,
+        # не может его показать. Это тот же приём, что у spellbook и private.
+        view["inventory"] = self.inventory_view(name)
+        # Передавал ли уже предмет в этом раунде: клиент гасит пункт «Передать».
+        view["passed"] = self.passed_this_round.get(name, "")
         # Достижимые клетки считает СЕРВЕР и присылает готовым списком. Клиент не
         # импортирует dnd (инвариант), а дублировать геометрию диагоналей и местности
         # в двух реализациях — верный способ показать игроку клетку, по которой
@@ -456,6 +488,11 @@ class GameServer:
                 enriched = dict(player)
                 enriched["eff_max_hp"] = effective_max_hp(player)
                 enriched["ac"] = armor_class(player)
+                # Сумка ВЫРЕЗАЕТСЯ из публичных карточек (этап 22): свою игрок получает
+                # отдельным полем view["inventory"], а чужая не его дело. Пустой список,
+                # а не удаление ключа: клиент рисует карточку по схеме, и отсутствие поля
+                # ему пришлось бы разбирать особым случаем.
+                enriched["inventory"] = []
                 players_view[pname] = enriched
             else:
                 players_view[pname] = player
@@ -489,6 +526,37 @@ class GameServer:
             "move_left": left if isinstance(left, int) else None,
             "disengaged": name in self.disengaged,
         }
+        return view
+
+    def inventory_view(self, name):
+        """Разложенная сумка адресата для клиента (протокол 20).
+
+        Клиент не импортирует dnd (инвариант 2), поэтому каталог предметов, их описания,
+        дальность броска и правила применения знает ТОЛЬКО сервер и присылает готовый
+        список — как reach, spellbook и action_budget.
+
+        Каждая запись самодостаточна для отрисовки квадрата и тултипа:
+        {name, uses, kind, description, target, range, throwable}. kind клиенту нужен
+        не для правил, а для подписи: «выпить», «зажечь», «метнуть» — игрок должен
+        видеть, что делает пункт меню, до того как ткнёт. Правила при этом остаются
+        на сервере: клиент не решает, законна ли цель, он только рисует и спрашивает.
+        """
+        player = (self.state.get("players") or {}).get(name)
+        if not isinstance(player, dict):
+            return []
+        view = []
+        for item in clean_inventory(player.get("inventory")):
+            info = item_info(item["name"])
+            kind = item_kind(info) if info else ITEM_TOOL
+            view.append({
+                "name": item["name"],
+                "uses": item["uses"],
+                "kind": kind,
+                "description": (info or {}).get("description") or "",
+                "target": item_target(info) if info else TARGET_SELF,
+                "range": item_range(info) if info else 0,
+                "throwable": kind == ITEM_THROW,
+            })
         return view
 
     async def send_state(self, writer=None):
@@ -672,8 +740,8 @@ class GameServer:
             await self.give_item(writer, name, command.partition(" ")[2])
         elif command.partition(" ")[0] == "/use":
             await self.use_item(writer, name, command.partition(" ")[2])
-        elif command.partition(" ")[0] == "/givegear":
-            await self.give_gear(writer, name, command.partition(" ")[2])
+        elif command.partition(" ")[0] == "/pass":
+            await self.pass_item(writer, name, command.partition(" ")[2])
         elif command.partition(" ")[0] == "/drop":
             await self.drop_item(writer, name, command.partition(" ")[2])
         elif command == "/inv":
@@ -735,7 +803,7 @@ class GameServer:
         elif command == "/quit":
             await self.close_writer(writer)
         elif command.startswith("/"):
-            # Живой сейв: «/gevigear» вместо «/givegear» ушёл рассказчику как действие,
+            # Живой сейв: «/gevigear» вместо «/give» ушёл рассказчику как действие,
             # и он «сломал» зелье, которого механически не было. Слеш — это явное намерение
             # отдать команду; несостоявшаяся команда обязана вернуться ошибкой с подсказкой,
             # а не превращаться в художественное действие с чужими последствиями.
@@ -1361,10 +1429,6 @@ class GameServer:
         for keyword, (field, label) in SHEET_COMMANDS.items():
             lines.append(f"{label}: {player.get(field) or f'не задано, задай через {keyword} ТЕКСТ'}")
         lines.append(f"Состояние: {conditions_line(player) or 'ничего не висит'}")
-        for item in clean_gear(player.get("gear")):
-            charges = ("без ограничений" if item["uses"] is None
-                       else f"осталось {item['uses']}")
-            lines.append(f"Снаряжение: {item['name']} — {item['description']} ({charges})")
         stats = stats_line(player)
         if stats:
             lines.append(f"Характеристики: {stats}")
@@ -1379,7 +1443,7 @@ class GameServer:
                          f"Окно персонажа или /stats СИЛ=12 ЛОВ=16 …")
         else:
             lines.append("Характеристики ещё не брошены: перезаход или /statroll.")
-        lines.append(f"При себе: {prompt_builder.inventory_line(player.get('inventory')) or 'пусто'}")
+        lines.append(f"При себе: {inventory_line(player) or 'пусто'}")
         return "\n".join(lines)
 
     async def stat_roll(self, writer, name):
@@ -1605,7 +1669,7 @@ class GameServer:
         await self.send_state()
 
     async def give_item(self, writer, name, argument):
-        """Выдать предмет игроку. Право хоста, а не владельца.
+        """/give ИМЯ ПРЕДМЕТ [N] — выдать предмет. Право хоста, а не владельца.
 
         Положить себе предмет — это заявление о мире («я нашёл легендарный меч»), поэтому
         команда адресная: имя получателя обязательно, даже когда выдаёшь самому себе.
@@ -1613,13 +1677,32 @@ class GameServer:
 
         Имя получателя нужно точное, как в /hp: угадывать, кому отдать вещь, опаснее,
         чем попросить набрать имя правильно. В отказе перечислены доступные имена.
+
+        N — сколько экземпляров, то есть сколько ЗАРЯДОВ (этап 22): «/give Аня зелье
+        лечения 3» даёт одно зелье с тремя глотками, а не три слота из двадцати. Команда
+        /givegear, которая раньше выдавала снаряжение отдельным хранилищем, исчезла
+        вместе с самим хранилищем: одна сущность — одна команда.
+
+        Название вне каталога принимается (item_template отдаёт вещь без поведения):
+        хост вправе выдать сюжетный предмет, и терять его из-за отсутствия записи хуже,
+        чем принять как вещь, которую можно только показать и передать.
         """
-        target, _, item = argument.strip().partition(" ")
-        item = " ".join(item.split())[:ITEM_CHARS]
-        if not target or not item:
+        parts = argument.split()
+        if len(parts) < 2:
             await self.send(writer, {"type": "error",
-                                     "message": "Формат: /give ИМЯ ПРЕДМЕТ, например "
-                                                "/give Аня верёвка."})
+                                     "message": f"Формат: /give ИМЯ ПРЕДМЕТ [N], например "
+                                                f"/give Аня зелье лечения 2. "
+                                                f"В каталоге: {self.catalog_line()}."})
+            return
+        target = parts[0]
+        times = int(parts[-1]) if len(parts) > 2 and parts[-1].isdigit() else 1
+        times = max(1, min(times, ITEM_USES_MAX))
+        item = " ".join(parts[1:-1]) if len(parts) > 2 and parts[-1].isdigit() \
+            else " ".join(parts[1:])
+        item = " ".join(item.split())[:ITEM_CHARS]
+        if not item:
+            await self.send(writer, {"type": "error",
+                                     "message": "Формат: /give ИМЯ ПРЕДМЕТ [N]."})
             return
         player = self.state["players"].get(target)
         if player is None:
@@ -1628,17 +1711,33 @@ class GameServer:
                                      "message": f"Игрока «{target}» нет в списке. Есть: {known}."})
             return
         # Через apply_items, а не прямым append: пределы и правила проверяются в одном месте.
-        player["inventory"], changes = apply_items(player["inventory"],
-                                                   [{"add": True, "item": item}])
+        # Повторы одного предмета складываются в заряды, поэтому N дельт, а не N слотов.
+        player["inventory"], changes = apply_items(
+            player["inventory"], [{"add": True, "item": item}] * times)
+        done = [change for change in changes if change["ok"]]
         failed = [change for change in changes if not change["ok"]]
-        if failed:
+        if not done:
             await self.send(writer, {"type": "error",
                                      "message": self.item_refusal(target, failed[0])})
             return
+        if failed:
+            # Часть зарядов легла, часть нет: молчать нельзя — хост должен знать, что
+            # выдал меньше, чем просил.
+            await self.send(writer, {"type": "system",
+                                     "message": f"Выдано {len(done)} из {times}: "
+                                                f"{self.item_refusal(target, failed[0])}"})
+        shown = done[-1]["item"] + (f" ×{done[-1]['uses']}"
+                                    if isinstance(done[-1].get("uses"), int)
+                                    and done[-1]["uses"] > 1 else "")
         save_state(self.state)
-        await self.announce_items([{"name": target, "add": True, "items": [item],
+        await self.announce_items([{"name": target, "add": True, "items": [shown],
                                     "actor": name, "source": "give"}])
         await self.send_state()
+
+    @staticmethod
+    def catalog_line():
+        """Названия каталога предметов одной строкой. Для подсказок в отказах."""
+        return ", ".join(ITEM_CATALOG)
 
     def item_refusal(self, target, change):
         """Фраза отказа по коду причины. Коды приходят из state, формулировки живут здесь."""
@@ -1647,11 +1746,12 @@ class GameServer:
             return (f"У {target} сумка полна: {INVENTORY_LIMIT} предметов. "
                     f"Сначала /drop лишнее.")
         if change["reason"] == ITEM_TOO_MANY:
-            return f"У {target} и так слишком много «{item}», больше не влезает."
+            return (f"У {target} «{item}» уже {ITEM_USES_MAX} — больше зарядов "
+                    f"в один слот не влезает.")
         if change["reason"] == ITEM_DUPLICATE:
-            # Сюда попадает только рассказчик: у /give trusted=True. Игроку эта фраза
-            # не показывается, она печатается хосту в консоль.
-            return f"«{item}» у {target} уже есть, повторная выдача отклонена."
+            # Безлимитная вещь: вторая верёвка это та же верёвка. Отказ адресован
+            # человеку, который её выдаёт, поэтому объясняем причину, а не код.
+            return f"«{item}» у {target} уже есть, а зарядов у этой вещи нет — второй не нужен."
         if change["reason"] == ITEM_AMBIGUOUS:
             return (f"«{item}» подходит сразу к нескольким предметам. "
                     f"Назови точнее, что при себе — покажет /inv.")
@@ -1662,13 +1762,18 @@ class GameServer:
 
     @staticmethod
     def item_line(change):
-        """Готовая фраза об изменении сумки. Одна на все три источника изменений."""
-        goods = prompt_builder.inventory_line(change["items"])
+        """Готовая фраза об изменении сумки. Одна на все источники изменений."""
+        goods = ", ".join(str(item) for item in change["items"])
         name, actor = change["name"], change.get("actor") or ""
         if change.get("source") == "give":
             return f"{actor} выдал {name}: {goods}"
         if change.get("source") == "drop":
             return f"{name} избавился от предмета: {goods}"
+        if change.get("source") == "pass":
+            # Передача — единственный источник, где важны ОБА участника: игрок должен
+            # видеть, к кому вещь ушла, иначе «Аня теряет зелье» читается как потеря.
+            return (f"{actor} передал {name}: {goods}" if change["add"]
+                    else f"{name} отдал предмет: {goods}")
         return f"{name} {'получает' if change['add'] else 'теряет'}: {goods}"
 
     async def announce_items(self, changes):
@@ -1718,48 +1823,113 @@ class GameServer:
                                     "actor": name, "source": "drop"}])
         await self.send_state()
 
-    def apply_scene_items(self, items):
-        """Дельты сумок от рассказчика. Вызывается под блокировкой из resolve_round.
+    async def pass_item(self, writer, name, argument):
+        """/pass ИМЯ ПРЕДМЕТ — передать предмет другому игроку.
 
-        Возвращает список изменений в форме announce_items. Отказы туда НЕ попадают: они
-        печатаются хосту в консоль. Игроку сообщение «рассказчик пытался снять факел,
-        которого нет» рассказывает про сбой механики, а не про игру, и в сцене всё равно
-        уже описано словами; хосту же это единственный след, что модель путается.
+        В 5e передача вещи — БЕСПЛАТНОЕ взаимодействие с предметом, а не действие
+        (решение пользователя: «берем книжный вариант»). Поэтому действие раунда она не
+        тратит, но одна за раунд: книжное «одно бесплатное взаимодействие в ход» — это
+        ровно тот предел, который отличает передачу от раздачи всего рюкзака за миг.
 
-        Инвариант 1 ослаблен осознанно, как и планировалось: модель предлагает, код решает.
-        Все пределы проверяет apply_items, и ни одной вещи мимо него не проходит.
+        Передача идёт ОДНОЙ парой дельт через apply_items, и снятие проверяется ПЕРВЫМ:
+        иначе полная сумка получателя оставила бы предмет снятым у дающего и не выданным
+        никому — вещь исчезла бы из игры.
+
+        Расстояние не проверяется, и это осознанно: отряд считается стоящим рядом, пока
+        не появится правило «на расстоянии вытянутой руки». На поле боя это уже неверно,
+        и когда дойдёт очередь до дальности передачи, проверять её будет can_reach_cell —
+        тот же аппарат, что у удара и заклинания.
         """
-        changed = []
-        for name, deltas in (items or {}).items():
-            player = self.state["players"].get(name)
-            if player is None:
-                continue
-            player["inventory"], changes = apply_items(player["inventory"], deltas,
-                                                       trusted=False)
-            for change in changes:
-                if not change["ok"]:
-                    print(f"предметы {name}: "
-                          f"{'выдать' if change['add'] else 'снять'} «{change['item']}» "
-                          f"не удалось ({change['reason']})")
-            for add in (True, False):
-                goods = [change["item"] for change in changes
-                         if change["ok"] and change["add"] is add]
-                if goods:
-                    changed.append({"name": name, "add": add, "items": goods,
-                                    "source": "scene"})
-        return changed
+        player = self.state["players"].get(name)
+        if player is None:
+            await self.send(writer, {"type": "error", "message": "Тебя нет в списке игроков."})
+            return
+        parts = argument.split()
+        if len(parts) < 2:
+            await self.send(writer, {"type": "error",
+                                     "message": f"Формат: /pass ИМЯ ПРЕДМЕТ. У тебя: "
+                                                f"{inventory_line(player) or 'пусто'}."})
+            return
+        target, item_text = parts[0], " ".join(parts[1:])
+        if target == name:
+            await self.send(writer, {"type": "error",
+                                     "message": "Себе передавать нечего — предмет и так твой."})
+            return
+        receiver = self.state["players"].get(target)
+        if receiver is None:
+            known = ", ".join(n for n in self.state["players"] if n != name) or "никого"
+            await self.send(writer, {"type": "error",
+                                     "message": f"Игрока «{target}» нет в списке. Есть: {known}."})
+            return
+        if not can_act(receiver):
+            # Лежащему без сознания вещь в руку не вложить: он её не возьмёт и не
+            # применит. Это то же правило, по которому /use запрещён без сознания.
+            await self.send(writer, {"type": "error",
+                                     "message": f"{target} {condition_line(receiver)} — "
+                                                f"принять предмет не может."})
+            return
+        passed = self.passed_this_round.get(name)
+        if passed:
+            await self.send(writer, {"type": "error",
+                                     "message": f"В этом раунде ты уже передавал предмет "
+                                                f"(«{passed}»). Свободное взаимодействие "
+                                                f"с предметом одно за ход."})
+            return
+        index = match_inventory(player, item_text)
+        if index is None:
+            await self.send(writer, {"type": "error",
+                                     "message": f"«{item_text}» у тебя нет или непонятно, "
+                                                f"который. При себе: "
+                                                f"{inventory_line(player) or 'пусто'}."})
+            return
+        item_name = inventory_names(player.get("inventory"))[index]
+        # Сначала пробуем ПОЛОЖИТЬ получателю, и только при успехе снимаем у дающего:
+        # обратный порядок терял бы предмет, когда сумка получателя полна.
+        receiver["inventory"], got = apply_items(receiver["inventory"],
+                                                 [{"add": True, "item": item_name}])
+        failed = [change for change in got if not change["ok"]]
+        if failed:
+            await self.send(writer, {"type": "error",
+                                     "message": self.item_refusal(target, failed[0])})
+            return
+        player["inventory"], gone = apply_items(player["inventory"],
+                                                [{"add": False, "item": item_name}])
+        if not all(change["ok"] for change in gone):
+            # Снять не удалось, хотя match_inventory предмет нашёл: единственный путь
+            # сюда — рассинхрон схемы. Откатываем выдачу, иначе предмет размножится.
+            receiver["inventory"], _back = apply_items(
+                receiver["inventory"], [{"add": False, "item": item_name}])
+            await self.send(writer, {"type": "error",
+                                     "message": f"«{item_name}» передать не удалось."})
+            return
+        self.passed_this_round[name] = item_name
+        save_state(self.state)
+        await self.announce_items([{"name": target, "add": True, "items": [item_name],
+                                    "actor": name, "source": "pass"}])
+        # Рассказчику — факт передачи, но БЕЗ описания предмета: он и не должен знать,
+        # что это за вещь. Передача из рук в руки видна со стороны, и её стоит описать.
+        self.remember_mechanics(f"{name} передал {target} предмет ({item_name}).")
+        await self.send_state()
 
     async def use_item(self, writer, name, argument):
-        """/use ПРЕДМЕТ — использовать снаряжение. Логика на сервере, рассказчик в стороне.
+        """/use ПРЕДМЕТ [ЦЕЛЬ] — использовать предмет из сумки. Логика на сервере.
 
-        Разделение труда: код решает ИСХОД (зелье лечит ровно треть максимума и тратится,
-        верёвка не кончается), рассказчик получает готовый факт механикой раунда и описывает
-        его словами. Так предмет нельзя «перепить» хитрой формулировкой заявки: сколько бы
-        игрок ни написал прозы про глоток, списывает код.
+        Разделение труда: код решает ИСХОД (зелье лечит по формуле каталога и тратится,
+        верёвка не кончается, склянка летит по правилам броска), рассказчик получает
+        готовый факт механикой раунда и описывает его словами. Так предмет нельзя
+        «перепить» хитрой формулировкой заявки: сколько бы игрок ни написал прозы про
+        глоток, списывает код.
 
-        За один раунд — ОДИН предмет на игрока, без исключений для безлимитных (решение
-        пользователя). Ограничение держит self.gear_used и снимается началом следующего
-        раунда; перезапуск сервера его забывает, как и незаявленные действия.
+        Использование ТРАТИТ ДЕЙСТВИЕ раунда (5e, решение пользователя: «берем книжный
+        вариант»). Но только В БОЮ — ровно как у заклинаний: раунд мирной сцены это
+        единица рассказа произвольной длины, и мерить разговор шестью секундами схватки
+        значило бы запрещать второй глоток за полчаса пути. Вне боя ограничения нет
+        вовсе (решение пользователя: «снять ограничение»), прежнее «один предмет за
+        раунд» отменено — его заменила настоящая экономика действий.
+
+        Метательный предмет (алхимический огонь, святая вода) наводится и считается
+        ЗДЕСЬ, потому что дальность и видимость — свойства поля: use_inventory возвращает
+        отказ ITEM_NEEDS_TARGET, и дальше работает throw_item тем же аппаратом, что удар.
 
         Без сознания команда недоступна через allowed(): выпить зелье — поступок.
         """
@@ -1767,51 +1937,194 @@ class GameServer:
         if player is None:
             await self.send(writer, {"type": "error", "message": "Тебя нет в списке игроков."})
             return
-        used = self.gear_used.get(name)
-        if used:
-            await self.send(writer, {"type": "error",
-                                     "message": f"В этом раунде снаряжение уже использовано "
-                                                f"(«{used}»). За один ход — один предмет."})
-            return
         argument = " ".join(argument.split())
         if not argument:
-            own = gear_line(player)
             await self.send(writer, {"type": "error",
-                                     "message": f"Формат: /use ПРЕДМЕТ. У тебя: {own or 'ничего'}."})
+                                     "message": f"Формат: /use ПРЕДМЕТ. У тебя: "
+                                                f"{inventory_line(player) or 'ничего'}."})
             return
-        result = use_gear(player, argument)
+        # Действие считается только на поле: битва мерит время раундами, мирная сцена нет.
+        _battle, _units, _me, stand_refusal = self.battle_stand(name)
+        on_field = not stand_refusal
+        if on_field and name in self.acted_this_round:
+            await self.send(writer, {"type": "error", "message": self.action_refusal(name)})
+            return
+        # Метательный предмет отделяется ДО применения: у него в аргументе ещё и цель,
+        # и опознавать предмет надо по началу строки, а не по всей.
+        thrown = self.match_throw(player, argument)
+        if thrown is not None:
+            await self.throw_item(writer, name, thrown, on_field)
+            return
+        result = use_inventory(player, argument)
         if not result["ok"]:
-            own = gear_line(player)
+            if result["reason"] == ITEM_NEEDS_TARGET:
+                await self.send(writer, {"type": "error",
+                                         "message": f"«{result['item']}» надо в кого-то "
+                                                    f"бросить: /use {result['item']} ЦЕЛЬ."})
+                return
+            if result["reason"] == ITEM_AMBIGUOUS:
+                await self.send(writer, {"type": "error",
+                                         "message": f"«{argument}» подходит сразу к нескольким "
+                                                    f"предметам. Назови точнее: "
+                                                    f"{inventory_line(player)}."})
+                return
+            if result["reason"] == HP_DEAD:
+                await self.send(writer, {"type": "error",
+                                         "message": "Мёртвому зелье не поможет."})
+                return
             await self.send(writer, {"type": "error",
-                                     "message": f"«{argument}» в снаряжении не найдено или "
-                                                f"использовать нельзя. Твоё снаряжение: "
-                                                f"{own or 'пусто'}."})
+                                     "message": f"«{argument}» у тебя нет. При себе: "
+                                                f"{inventory_line(player) or 'пусто'}."})
             return
-        # Запоминаем ПОСЛЕ успеха и ДО объявлений: рассылка уходит вне блокировки, и без
-        # этой строки второй быстрый клик по кнопке успел бы пройти до конца раунда.
-        self.gear_used[name] = result["item"]
+        if on_field:
+            self.spend_action(name, f"использовал {result['item']}")
         save_state(self.state)
-        if result["effect"] == "heal":
+        if result["effect"] == ITEM_HEAL:
             # Объявление здоровья несёт и структуру, и фразу, и идёт игрокам; а вот в
             # механику для рассказчика уходит ОСОБАЯ строка с явным «уже применено».
             # Иначе модель читала бы «Аня восстанавливает 3 HP» как происходящее и
             # добавляла те же 3 HP блоком ХП — двойное лечение из чистого пересказа.
-            note = (f"{name}: зелье лечения, +{result['heal']} HP уже применено игрой, "
+            note = (f"{name} выпил зелье: +{result['heal']} HP уже применено игрой, "
                     f"теперь {result['hp']['hp']}/{result['hp']['max_hp']} HP. "
                     f"Лечение не дублируй и блок ХП для этого не нужен.")
             await self.announce_hp(name, result["hp"], source="item", actor=name,
                                    mechanics_text=note)
-            if result["spent"]:
-                await self.system(f"{name} израсходовал «{result['item']}».")
+        elif result["effect"] == ITEM_CURE:
+            if result["cured"]:
+                await self.system(f"{name} использует {result['item']}: снято — "
+                                  f"{', '.join(result['cured'])}.")
+                self.remember_mechanics(f"{name} применил {result['item']} и избавился "
+                                        f"от состояния: {', '.join(result['cured'])}. "
+                                        f"Игра эффект уже сняла.")
             else:
-                await self.system(f"У «{result['item']}» осталось зарядов: {result['left']}.")
+                # Ничего не сняло — предмет всё равно потрачен: выпить противоядие
+                # наудачу это выбор игрока, и отменять его код не вправе.
+                await self.system(f"{name} использует {result['item']}, но снимать "
+                                  f"было нечего.")
+                self.remember_mechanics(f"{name} применил {result['item']} впустую: "
+                                        f"снимать было нечего.")
+        elif result["effect"] == ITEM_LIGHT:
+            await self.system(f"{name} использует {result['item']}: "
+                              f"{result['description']} "
+                              f"({rounds_word(result['rounds'])}).")
+            self.remember_mechanics(f"{name} зажёг {result['item']}: "
+                                    f"{result['description']} Состояние "
+                                    f"«{result['condition']}» игра уже навесила на "
+                                    f"{rounds_word(result['rounds'])}.")
         else:
-            line = (f"{name} использует {result['item']}: {result['description']}.")
-            await self.system(line)
+            await self.system(f"{name} использует {result['item']}: {result['description']}")
             # Факт для рассказчика: он не видел ни предмета, ни описания в карточке
             # (сервер — источник правды), поэтому описание едет вместе с использованием.
-            self.remember_mechanics(f"{name} использовал снаряжение {result['item']} "
+            self.remember_mechanics(f"{name} использовал предмет {result['item']} "
                                     f"({result['description']}).")
+        if result["spent"]:
+            await self.system(f"{name} израсходовал «{result['item']}».")
+        elif result["left"]:
+            await self.system(f"У «{result['item']}» осталось зарядов: {result['left']}.")
+        await self.send_state()
+
+    @staticmethod
+    def match_throw(player, argument):
+        """Метательный предмет по началу строки: (индекс, имя, запись, остаток) или None.
+
+        Отдельно от match_inventory, потому что у метательного в аргументе есть ХВОСТ —
+        цель: «/use алхимический огонь Гоблин». Опознать предмет можно только по началу
+        строки, и по той же причине, по которой это делает match_spell для заклинаний:
+        названия многословны, и отделить имя от цели можно лишь зная каталог.
+        """
+        if not isinstance(player, dict):
+            return None
+        raw = " ".join(str(argument or "").split())
+        names = inventory_names(player.get("inventory"))
+        best = None
+        for index, item_name in enumerate(names):
+            info = item_info(item_name)
+            if info is None or item_kind(info) != ITEM_THROW:
+                continue
+            folded = item_name.casefold().replace("ё", "е")
+            head = raw.casefold().replace("ё", "е")
+            if head == folded or head.startswith(folded + " "):
+                if best is None or len(folded) > len(best[1].casefold()):
+                    best = (index, item_name, info, raw[len(item_name):].strip())
+        return best
+
+    async def throw_item(self, writer, name, thrown, on_field):
+        """Бросок метательного предмета: попадание, урон, расход. Тем же аппаратом, что удар.
+
+        Здесь сходится всё то же, что в /attack: дальность и прямая видимость поля
+        (can_reach_cell), бросок попадания против КД (rules.attack_check внутри
+        resolve_attack), урон кубиком сервера и снятие фигурки при нуле здоровья
+        (apply_unit_hp). Модель не участвует ни в чём — получает готовый факт.
+
+        Святая вода по живому существу НЕ тратится и урона не наносит (5e: только по
+        нежити и исчадиям). Признак нежити стоит в бестиарии, а не угадывается по имени;
+        промах игрока это его выбор, а вот отобрать склянку за неверную цель значило бы
+        наказать за незнание бестиария, которого он не видит.
+        """
+        index, item_name, info, rest = thrown
+        player = self.state["players"].get(name)
+        if not on_field:
+            await self.send(writer, {"type": "error",
+                                     "message": f"«{item_name}» бросают в бою: цель нужна "
+                                                f"на карте."})
+            return
+        battle, units, me, refusal = self.battle_stand(name)
+        if refusal:
+            await self.send(writer, {"type": "error", "message": refusal})
+            return
+        victim = enemy_unit_name(units, rest) or ""
+        foe = units.get(victim) if victim else None
+        if not isinstance(foe, dict):
+            foes = ", ".join(unit_name for unit_name, unit in units.items()
+                             if not unit.get("is_player")) or "никого"
+            await self.send(writer, {"type": "error",
+                                     "message": f"Кого целим? Формат: /use {item_name} ЦЕЛЬ. "
+                                                f"На поле: {foes}."})
+            return
+        reach = item_range(info)
+        ok, why = can_reach_cell(battle, me.get("pos"), foe.get("pos"), reach)
+        if not ok:
+            await self.send(writer, {"type": "error",
+                                     "message": f"Бросок не выйдет: {why} "
+                                                f"(дальность {reach})."})
+            return
+        if info.get("undead_only") and not unit_undead(foe, victim):
+            await self.send(writer, {"type": "error",
+                                     "message": f"{victim} — не нежить, святая вода ему "
+                                                f"безвредна. Склянка осталась при тебе."})
+            return
+        # Порядок как у /attack: сначала тратим действие и заряд, потом считаем исход.
+        # Иначе промах оставлял бы склянку в сумке, и бросать можно было бы до попадания.
+        self.spend_action(name, f"бросил {item_name}")
+        spent = spend_item(player, index)
+        hit = resolve_attack(player, foe, ranged=True)
+        kind = info.get("damage_kind") or ""
+        if not hit["ok"]:
+            fact = (f"{name} бросил {item_name} в {victim} и промахнулся "
+                    f"(бросок {hit['attack']['roll']}+{hit['attack']['bonus']} против "
+                    f"КД {hit['attack']['dc']}). Склянка разбилась впустую.")
+            self.remember_mechanics(fact)
+            self.log_battle(f"{name}: {item_name} в {victim} — промах.")
+            await self.system(f"{name} метнул {item_name} в {victim} и промахнулся.")
+        else:
+            total, dice = roll_damage(str(info.get("damage") or "1d4"))
+            result = apply_unit_hp(battle, victim, -max(1, total))
+            hp_left = result.get("hp", 0) if result.get("ok") else 0
+            dead = bool(result.get("ok") and result.get("dead"))
+            fact = (f"{name} попал в {victim} броском {item_name}: "
+                    f"{max(1, total)} {kind} урона"
+                    + (f", {victim} убит." if dead
+                       else f", у {victim} осталось {hp_left} HP."))
+            self.remember_mechanics(fact)
+            self.log_battle(f"{name}: {item_name} в {victim} — "
+                            f"{max(1, total)} урона{', убит' if dead else ''}.")
+            await self.system(f"{name} метнул {item_name} в {victim}: "
+                              f"{max(1, total)} урона (кубики {dice})."
+                              + (f" {victim} падает." if dead else ""))
+        if spent["spent"]:
+            await self.system(f"{name} израсходовал «{item_name}».")
+        save_state(self.state)
+        await self.close_if_won(self.state["round"])
         await self.send_state()
 
     async def grant_xp(self, writer, name, argument):
@@ -2883,59 +3196,23 @@ class GameServer:
                         f"— {listed}.")
         return done
 
-    async def give_gear(self, writer, name, argument):
-        """/givegear ИМЯ ПРЕДМЕТ [N] — выдать снаряжение из каталога. Право хоста.
-
-        Каталог пока стартовый (верёвка, зелье), поэтому выдача идёт по шаблону: так
-        описание и поведение предмета не набираются руками и не расходятся с теми,
-        что уже у других игроков. Когда появятся торговцы и генерация предметов,
-        источник шаблонов расширится, а команда останется.
-        """
-        parts = argument.split()
-        if len(parts) < 2:
-            await self.send(writer, {"type": "error",
-                                     "message": f"Формат: /givegear ИМЯ ПРЕДМЕТ [N]. "
-                                                f"В каталоге: верёвка, зелье лечения."})
-            return
-        target = parts[0]
-        times = int(parts[-1]) if len(parts) > 2 and parts[-1].isdigit() else 1
-        template_name = " ".join(parts[1:-1]) if len(parts) > 2 and parts[-1].isdigit() \
-            else " ".join(parts[1:])
-        player = self.state["players"].get(target)
-        if player is None:
-            known = ", ".join(self.state["players"]) or "никого"
-            await self.send(writer, {"type": "error",
-                                     "message": f"Игрока «{target}» нет в списке. Есть: {known}."})
-            return
-        template = find_gear_template(template_name)
-        if template is None:
-            await self.send(writer, {"type": "error",
-                                     "message": f"«{template_name}» нет в каталоге снаряжения. "
-                                                f"Есть: верёвка, зелье лечения."})
-            return
-        add_gear(player, template, times)
-        save_state(self.state)
-        shown = template["name"] + (f" ×{times}" if times > 1 else "")
-        await self.system(f"{name} выдал {target} снаряжение: {shown}.")
-        await self.send_state()
-
     def inventory_report(self, name):
+        """Своя сумка словами. Одна на все предметы: хранилище теперь одно (этап 22)."""
         player = self.state["players"].get(name)
         if not player:
             return "Тебя нет в списке игроков."
-        lines = []
-        bag = prompt_builder.inventory_line(player.get("inventory"))
-        if bag:
-            lines.append(f"При себе ({len(player['inventory'])} из {INVENTORY_LIMIT}): {bag}")
-        else:
-            lines.append("При себе пусто. Предметы выдаёт /give ИМЯ ПРЕДМЕТ.")
-        for item in clean_gear(player.get("gear")):
-            charges = ("без ограничений" if item["uses"] is None
+        bag = clean_inventory(player.get("inventory"))
+        if not bag:
+            return ("При себе пусто. Предметы выдаёт хост командой /give ИМЯ ПРЕДМЕТ, "
+                    "а находки приносит игра.")
+        lines = [f"При себе ({len(bag)} из {INVENTORY_LIMIT}):"]
+        for item in bag:
+            info = item_info(item["name"]) or {}
+            charges = ("не расходуется" if item["uses"] is None
                        else f"осталось {item['uses']}")
-            lines.append(f"Снаряжение: {item['name']} — {item['description']} ({charges}). "
-                         f"Использование: /use {item['name']}")
-        if not any(line.startswith("Снаряжение") for line in lines):
-            lines.append("Снаряжения нет — выдаёт хост (/givegear).")
+            about = info.get("description") or "предмет без описания"
+            lines.append(f"  {item['name']} — {about} ({charges}). "
+                         f"/use {item['name']} или /pass ИМЯ {item['name']}")
         return "\n".join(lines)
 
     async def add_fact(self, writer, name, text):
@@ -3371,13 +3648,12 @@ class GameServer:
             secret = set(self.secret)
             self.actions.clear()
             self.secret.clear()
-            # Новый ход — новое снаряжение: ограничение «один предмет за раунд» снимается
-            # здесь же, под блокировкой, чтобы между снятием и стартом генерации никто
-            # не успел использовать второй предмет «в старом» раунде. Действие,
-            # перемещение, остаток шагов, реакция и отход восстанавливаются тем же
-            # движением: все ограничители раунда живут в одном месте, иначе один из них
-            # однажды забудется.
-            self.gear_used.clear()
+            # Новый ход — новые возможности: передача предмета, действие, перемещение,
+            # остаток шагов, реакция и отход восстанавливаются тем же движением, здесь же
+            # под блокировкой, чтобы между снятием и стартом генерации никто не успел
+            # сделать второй ход «в старом» раунде. Все ограничители живут в одном месте,
+            # иначе один из них однажды забудется.
+            self.passed_this_round.clear()
             self.moved_this_round.clear()
             self.move_anchor.clear()
             self.move_left.clear()
@@ -3519,7 +3795,6 @@ class GameServer:
 
         async with self.lock:
             self.resolving = False
-            loot = []
             hurt = []
             effects = []
             expired = []
@@ -3743,15 +4018,22 @@ class GameServer:
                     if self.map_attempts >= MAP_BUILD_ATTEMPTS:
                         battle_now["ready"] = True
                         diag.warn("сдаюсь: инструкция построения уходит из промпта")
-                # В торговле блоки ПРЕДМЕТЫ и ХП у модели отобраны самим форматом; если
-                # она всё же их написала, код молча не применяет — иначе лавка стала бы
-                # вторым источником предметов и урона рядом с /buy.
+                # Блок ПРЕДМЕТЫ у модели отобран целиком (этап 22): сумки приватны, и
+                # рассказчик не источник вещей. Разбор маркер по-прежнему узнаёт
+                # (parse.DROPPED), поэтому «+ верёвка» не выльется игрокам в прозу; сюда
+                # словарь items приходит уже пустым. Проверка оставлена сторожем: если
+                # блок однажды вернут в формат, отсутствие обработчика будет видно хосту,
+                # а не проявится молчаливым исчезновением дельт.
+                if items:
+                    print(f"ПРЕДМЕТЫ: блок рассказчика отброшен "
+                          f"(адресатов {len(items)}) — сумками распоряжается игра")
+                    diag.warn(f"блок ПРЕДМЕТЫ отброшен: {len(items)} адресатов")
+                # ХП у торговли отобраны самим форматом; если модель всё же их написала,
+                # код молча не применяет — иначе лавка стала бы вторым источником урона.
                 if self.state.get("scene_type") == "торговля":
-                    if items or health:
-                        print(f"торговля: отброшены блоки рассказчика "
-                              f"(предметов {len(items)}, хп {len(health)})")
+                    if health:
+                        print(f"торговля: отброшены блоки ХП рассказчика ({len(health)})")
                 else:
-                    loot = self.apply_scene_items(items)
                     hurt = self.apply_scene_hp(health)
                 # Перемещения врагов из блока ХОД (этап 19в). Применяются только на
                 # готовом поле и только к неигрокам; проверку дистанции и стен делает
@@ -3814,9 +4096,6 @@ class GameServer:
         if place_changed:
             await self.system(f"Локация: {place_changed}.")
         await self.send_scene(public, private, model)
-        # Изменения сумок объявляются отдельно, а не только цифрами в карточке: код применил
-        # чужое решение, и это должно быть видно, иначе бред заметят через час.
-        await self.announce_items(loot)
         # Эффекты объявляются по той же причине, и особенно их СНЯТИЕ: снимает их код по
         # сроку, и без объявления игрок увидел бы, что «отравлен» пропал из карточки сам,
         # то есть решил бы, что это сбой.

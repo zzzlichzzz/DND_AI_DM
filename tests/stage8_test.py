@@ -1,6 +1,18 @@
-"""Этап 8: автоматический инвентарь. Маркер ПРЕДМЕТЫ, дельты, валидация, объявление.
+"""Этап 8, переписан этапом 22: сумка стала приватной и структурной.
 
-Ни одного сетевого запроса: разбор и применение проверяются на дословных текстах.
+Что изменилось и почему тест другой. Этап 8 давал рассказчику блок ПРЕДМЕТЫ, и половина
+этого файла проверяла разбор дельт со знаками. Этап 22 блок ОТОБРАЛ целиком (решение
+пользователя: «снимать, убирать предметы вообще отбираем у нейросети, этим управляет
+сервер»), а сумку превратил из плоского списка строк в список записей {name, uses}.
+
+Поэтому здесь проверяется ровно то, что осталось живым:
+- маркер ПРЕДМЕТЫ по-прежнему УЗНАЁТСЯ и отбрасывается (иначе «+ верёвка» уехало бы
+  игрокам в прозу — то есть отказ от блока сделал бы сцену грязнее, чем она была);
+- apply_items как единственный путь, теперь с зарядами вместо повторов;
+- /give, /drop, /pass через тот же apply_items;
+- структурная проверка «мимо apply_items в сумку не попасть».
+
+Ни одного сетевого запроса.
 """
 import asyncio
 import ast
@@ -28,303 +40,172 @@ def check(name, cond, extra=""):
     print(("  OK   " if cond else "  FAIL ") + name + ("  " + str(extra) if extra else ""))
 
 
-def deltas(text):
-    """Дельты из блока ПРЕДМЕТЫ для Ани."""
-    scene = parse_scene(f"### ВСЕМ\nсцена\n### ПРЕДМЕТЫ: Аня\n{text}", ["Аня", "Борис"])
-    return scene["items"].get("Аня", []), scene["warnings"]
+def bag_names(bag):
+    """Сумка именами со зарядами: «факел×2» — для читаемых сообщений о провале."""
+    return [item["name"] + (f"×{item['uses']}"
+                            if isinstance(item["uses"], int) and item["uses"] > 1 else "")
+            for item in bag]
 
 
-def names(entries):
-    return [(("+" if e["add"] else "-") + e["item"]) for e in entries]
+def items(*names):
+    """Сумка из названий каталога. Короткая запись для фикстур."""
+    return S.clean_inventory(list(names))
 
 
-print("\n=== A. разбор дельт: знак обязателен")
-got, _w = deltas("+ верёвка\n- факел")
-check("плюс и минус", names(got) == ["+верёвка", "-факел"], names(got))
-got, _w = deltas("+верёвка\n-факел")
-check("без пробела после знака", names(got) == ["+верёвка", "-факел"], names(got))
-for dash in ("−", "–", "—"):
-    got, _w = deltas(f"{dash} факел")
-    check(f"минус в начертании «{dash}»", names(got) == ["-факел"], names(got))
-got, _w = deltas("* верёвка\n• факел")
-check("маркер списка без знака НЕ дельта", got == [], names(got))
-
-# Главное решение этапа: строка без знака отбрасывается. Модель охотно перечисляет всю
-# сумку целиком, и если считать такие строки добавлениями, инвентарь удваивался бы каждый
-# раунд. Проверяем ровно этот случай.
-got, warns = deltas("факел\nверёвка\nзелье лечения")
-check("перечисленная сумка НЕ становится добавлениями", got == [], names(got))
-check("хост предупреждён про блок без знаков",
-      any("нет ни одной дельты" in w for w in warns), warns)
-
-got, _w = deltas("+ верёвка\nфакел\n- зелье")
-check("годные дельты из смешанного блока берутся",
-      names(got) == ["+верёвка", "-зелье"], names(got))
-got, warns = deltas("нет")
-check("«нет» — не предмет", got == [], names(got))
-got, _w = deltas("- нет")
-check("«- нет» не снимает предмет «нет»", got == [], names(got))
-got, _w = deltas("+ ")
-check("знак без названия игнорируется", got == [], names(got))
-got, _w = deltas("+ ФАКЕЛ")
-check("регистр названия сохраняется как пришёл", names(got) == ["+ФАКЕЛ"], names(got))
-
-print("\n=== B. количество разбирается, а хранится повторами")
-for text in ("+ факел x2", "+ факел х2", "+ факел *2", "+ факел (2)", "+ 2 факела",
-             "+ факел 2 шт", "+ факел x 2"):
-    got, _w = deltas(text)
-    check(f"«{text}» даёт две записи", len(got) == 2 and all(e["add"] for e in got),
-          names(got))
-got, _w = deltas("+ факел x2")
-check("две записи одинаковы", got[0]["item"] == got[1]["item"], names(got))
-got, _w = deltas("+ зелье 3")
-check("число в хвосте без x тоже считается", len(got) == 3, names(got))
-# Название магического предмета важнее подсчёта: распад «меча +2» на два «меча +» был бы
-# хуже любого промаха в количестве, поэтому знак перед числом количеством не считается.
-got, _w = deltas("+ меч +2")
-check("«меч +2» не превращается в два меча", len(got) == 1, names(got))
-check("и название магического предмета не обрезано",
-      got and got[0]["item"] == "меч +2", names(got))
-got, _w = deltas("+ щит -1")
-check("«щит -1» тоже цел", len(got) == 1 and got[0]["item"] == "щит -1", names(got))
-got, _w = deltas("+ факел x999")
-check("абсурдное количество урезано", len(got) <= PA.ITEMS_MAX, len(got))
-got, _w = deltas("\n".join(f"+ вещь {i}" for i in range(50)))
-check("штучный предел блока соблюдён", len(got) == PA.ITEMS_MAX, len(got))
-
-print("\n=== C. адресация блока")
-scene = parse_scene("### ВСЕМ\nсцена\n### ПРЕДМЕТЫ: Аня\n+ верёвка\n"
-                    "### ПРЕДМЕТЫ: Борис\n- топор", ["Аня", "Борис"])
-check("двум адресатам — разные дельты",
-      names(scene["items"]["Аня"]) == ["+верёвка"]
-      and names(scene["items"]["Борис"]) == ["-топор"], scene["items"])
-scene = parse_scene("### ВСЕМ\nсцена\n### ПРЕДМЕТЫ: Аня и Борис\n+ факел", ["Аня", "Борис"])
-check("список адресатов получает одну и ту же дельту",
-      names(scene["items"]["Аня"]) == ["+факел"]
-      and names(scene["items"]["Борис"]) == ["+факел"], scene["items"])
-scene = parse_scene("### ВСЕМ\nсцена\n### ПРЕДМЕТЫ: Анна\n+ факел", ["Аня", "Борис"])
-check("опечатка в имени опознана", names(scene["items"].get("Аня", [])) == ["+факел"],
-      scene["items"])
-scene = parse_scene("### ВСЕМ\nсцена\n### ПРЕДМЕТЫ: Мурзилка\n+ факел", ["Аня", "Борис"])
-check("неизвестный адресат — ничего не применяем", scene["items"] == {}, scene["items"])
-check("и предупреждаем хоста",
-      any("предметы для неизвестного имени" in w for w in scene["warnings"]),
+print("\n=== A. блок ПРЕДМЕТЫ у рассказчика отобран, но маркер узнаётся")
+scene = parse_scene("### ВСЕМ\nсцена\n### ПРЕДМЕТЫ: Аня\n+ верёвка\n- факел",
+                    ["Аня", "Борис"])
+check("дельты не применяются: словарь items пуст", scene["items"] == {}, scene["items"])
+check("блок помечен отброшенным", "ПРЕДМЕТЫ" in scene["dropped"], scene["dropped"])
+check("содержимое НЕ уехало игрокам в прозу",
+      "верёвка" not in scene["public"] and "факел" not in scene["public"],
+      scene["public"])
+check("хост предупреждён", any("ПРЕДМЕТЫ" in w for w in scene["warnings"]),
       scene["warnings"])
-scene = parse_scene("### ВСЕМ\nсцена\n### ПРЕДМЕТЫ\n+ факел", ["Аня"])
-check("блок без имени не применяется никому", scene["items"] == {}, scene["items"])
-scene = parse_scene("### ВСЕМ\nсцена\n### ПРЕДМЕТЫ: Аня\n+ верёвка\n"
-                    "### ПРЕДМЕТЫ: Аня\n- факел", ["Аня"])
-check("повторный маркер дописывает, а не затирает",
-      names(scene["items"]["Аня"]) == ["+верёвка", "-факел"], scene["items"])
+check("сцена цела", scene["public"] == "сцена", scene["public"])
+check("ПРЕДМЕТЫ в списке отброшенных блоков", "ПРЕДМЕТЫ" in PA.DROPPED, PA.DROPPED)
+# Маркер должен закрывать блок, а не прилипать к соседям: иначе «### ХП: Аня / -3»
+# после отброшенных предметов потерялось бы вместе с ними.
+scene = parse_scene("### ВСЕМ\nсцена\n### ПРЕДМЕТЫ: Аня\n+ меч\n### ХП: Аня\n-3", ["Аня"])
+check("соседний блок ХП не съеден отброшенными предметами",
+      scene["hp"] == {"Аня": -3}, scene["hp"])
+scene = parse_scene("### ВСЕМ\nПредметы отряда были скудны.", ["Аня"])
+check("проза со словом «предметы» маркером не стала",
+      "скудны" in scene["public"] and not scene["dropped"], scene)
 
-print("\n=== D. маркер не съедает прозу")
-for line in ("Предметы отряда были скудны.", "предметы валялись на полу",
-             "Все предметы, что были у Ани, пропали."):
-    scene = parse_scene(f"### ВСЕМ\n{line}\n+ факел", ["Аня"])
-    check(f"проза «{line[:28]}...» не стала маркером",
-          scene["items"] == {} and line in scene["public"], scene["items"])
-scene = parse_scene("### ВСЕМ\nсцена\n**### ПРЕДМЕТЫ: Аня**\n+ факел", ["Аня"])
-check("маркер в звёздочках работает", names(scene["items"].get("Аня", [])) == ["+факел"],
-      scene["items"])
-scene = parse_scene("предметы: Аня\n+ факел", ["Аня"])
-check("голое слово строчными не маркер", scene["items"] == {}, scene["items"])
-scene = parse_scene("### ПРЕДМЕТЫ: Аня\n+ факел", ["Аня"])
-check("ответ из одного блока предметов разбирается",
-      scene["public"] == "" and names(scene["items"].get("Аня", [])) == ["+факел"], scene)
+print("\n=== B. блока ПРЕДМЕТЫ больше нет и в промпте")
+check("маркер ушёл из FORMAT", "### ПРЕДМЕТЫ" not in P.FORMAT)
+check("и спецификация дельт тоже", "НЕ значит его лишиться" not in P.FORMAT)
+check("сумка ушла из карточки промпта",
+      "inventory" not in dict(P.SHEET_ORDER), P.SHEET_ORDER)
+check("правило «чего нет в списке — того нет» убрано",
+      "того у персонажа нет" not in P.ROLE)
+check("вместо него сказано, что сумок модель не знает",
+      "ты НЕ знаешь и знать не должен" in P.ROLE)
+blocks = P.FORMAT.count("### ")
+# Проверка на ЧИСЛО блоков, а не «есть ли такой-то»: каждый вид блока слегка ухудшает
+# соблюдение остальных, поэтому блоки добавляются и убираются по одному, с замером.
+# Этап 9 добавил седьмой (ХП), этап 11 убрал два (ДЕЙСТВИЯ, ЗНАНИЕ), этап 22 — ПРЕДМЕТЫ.
+check("блоков в FORMAT ровно четыре", blocks == 4, blocks)
+print(f"   FORMAT стоит ~{P.estimate_tokens(P.FORMAT)} токенов")
+
+print("\n=== C. clean_inventory: записи вместо строк")
+check("строка на входе становится записью каталога",
+      S.clean_inventory(["верёвка"]) == [{"name": "верёвка", "uses": None}],
+      S.clean_inventory(["верёвка"]))
+check("расходник получает заряды из каталога",
+      S.clean_inventory(["зелье лечения"])[0]["uses"] == 1,
+      S.clean_inventory(["зелье лечения"]))
+check("повтор расходника складывает заряды, а не занимает слот",
+      S.clean_inventory(["зелье лечения", "зелье лечения"])
+      == [{"name": "зелье лечения", "uses": 2}],
+      S.clean_inventory(["зелье лечения", "зелье лечения"]))
+check("повтор безлимитной вещи остаётся одной вещью",
+      S.clean_inventory(["верёвка", "верёвка"]) == [{"name": "верёвка", "uses": None}],
+      S.clean_inventory(["верёвка", "верёвка"]))
+check("безлимитность поглощает счётный повтор",
+      S.clean_inventory([{"name": "верёвка", "uses": 3}, "верёвка"])[0]["uses"] is None)
+check("мусор в списке пропущен, годное осталось",
+      bag_names(S.clean_inventory(["факел", None, 42, "  ", ["меч"]]))
+      == ["факел"], S.clean_inventory(["факел", None, 42, "  ", ["меч"]]))
+check("не-список даёт пустую сумку",
+      S.clean_inventory("факел") == [] and S.clean_inventory(None) == [])
+check("длина названия обрезана",
+      len(S.clean_inventory([{"name": "п" * 200}])[0]["name"]) == S.ITEM_CHARS)
+check("предел слотов соблюдён",
+      len(S.clean_inventory([{"name": f"вещь {i}"} for i in range(100)]))
+      == S.INVENTORY_LIMIT)
+check("заряды выше потолка урезаны",
+      S.clean_inventory([{"name": "зелье лечения", "uses": 999}])[0]["uses"]
+      == S.ITEM_USES_MAX)
+check("мусор в зарядах превращается в «без зарядов», а не выбрасывает предмет",
+      S.clean_inventory([{"name": "факел", "uses": "много"}])
+      == [{"name": "факел", "uses": None}])
+first = S.clean_inventory(["факел"])
+check("clean_inventory возвращает НОВЫЙ список", S.clean_inventory(first) is not first)
+check("inventory_line печатает заряды",
+      S.inventory_line(items("верёвка", "зелье лечения", "зелье лечения"))
+      == "верёвка, зелье лечения ×2",
+      S.inventory_line(items("верёвка", "зелье лечения", "зелье лечения")))
+check("inventory_line принимает и карточку игрока",
+      S.inventory_line({"inventory": items("факел")}) == "факел")
+check("пустая сумка даёт пустую строку",
+      S.inventory_line([]) == "" and S.inventory_line(None) == "")
+
+print("\n=== D. apply_items: снятия раньше добавлений, заряды вместо повторов")
+bag, changes = S.apply_items(items("факел"), [{"add": True, "item": "верёвка"}])
+check("добавление", bag_names(bag) == ["факел", "верёвка"], bag_names(bag))
+bag, changes = S.apply_items(items("факел", "верёвка"),
+                             [{"add": False, "item": "факел"}])
+check("снятие", bag_names(bag) == ["верёвка"], bag_names(bag))
+bag, changes = S.apply_items(items("верёвка"), [{"add": False, "item": "верёвкой"}])
+check("падеж при снятии", bag == [], bag)
+check("объявляется название из сумки, а не из дельты",
+      changes[0]["item"] == "верёвка", changes)
+
+bag, changes = S.apply_items(items("зелье лечения"),
+                             [{"add": True, "item": "зелье лечения"}])
+check("второй расходник добавляет заряд, а не слот",
+      bag_names(bag) == ["зелье лечения×2"], bag_names(bag))
+check("в изменении видно, сколько зарядов стало",
+      changes[0]["uses"] == 2, changes)
+bag, changes = S.apply_items(bag, [{"add": False, "item": "зелье"}])
+check("снятие тратит ОДИН заряд", bag_names(bag) == ["зелье лечения"], bag_names(bag))
+bag, changes = S.apply_items(items("верёвка"), [{"add": True, "item": "верёвка"}])
+check("безлимитную вещь второй раз не выдать", bag_names(bag) == ["верёвка"], bag)
+check("причина duplicate", [c["reason"] for c in changes] == [S.ITEM_DUPLICATE], changes)
+bag, changes = S.apply_items([{"name": "зелье лечения", "uses": S.ITEM_USES_MAX}],
+                             [{"add": True, "item": "зелье лечения"}])
+check("сверх потолка зарядов не влезает",
+      bag[0]["uses"] == S.ITEM_USES_MAX, bag)
+check("причина too_many", [c["reason"] for c in changes] == [S.ITEM_TOO_MANY], changes)
+
+full = S.clean_inventory([f"вещь {i}" for i in range(S.INVENTORY_LIMIT)])
+bag, changes = S.apply_items(full, [{"add": True, "item": "меч"},
+                                    {"add": False, "item": "вещь 0"}])
+check("обмен в полной сумке проходит: снятие применяется первым",
+      "меч" in bag_names(bag) and "вещь 0" not in bag_names(bag), bag_names(bag))
+check("предел не превышен", len(bag) == S.INVENTORY_LIMIT, len(bag))
+bag, changes = S.apply_items(full, [{"add": True, "item": "меч"}])
+check("в полную сумку без обмена не влезает", "меч" not in bag_names(bag), bag_names(bag))
+check("отказ помечен причиной full",
+      [c["reason"] for c in changes] == [S.ITEM_FULL], changes)
+check("первый предмет НЕ вытеснен", bag[0]["name"] == "вещь 0", bag[0])
+
+bag, changes = S.apply_items(items("факел"), [{"add": False, "item": "меч"}])
+check("снятие того, чего нет, не меняет сумку", bag_names(bag) == ["факел"], bag)
+check("причина missing", [c["reason"] for c in changes] == [S.ITEM_MISSING], changes)
+bag, changes = S.apply_items(items("зелье лечения", "зелье силы"),
+                             [{"add": False, "item": "зелье"}])
+check("двусмысленное снятие не угадывается", len(bag) == 2, bag_names(bag))
+check("причина ambiguous — отдельная от missing",
+      [c["reason"] for c in changes] == [S.ITEM_AMBIGUOUS], changes)
+
+# Ненадёжный источник (сейв, чужой код) не вправе изобретать предметы: у вещи вне
+# каталога нет поведения, и её появление — молчаливая порча схемы, а не находка.
+bag, changes = S.apply_items([], [{"add": True, "item": "меч бесконечности"}],
+                             trusted=False)
+check("недоверенный источник вещь вне каталога не добавит", bag == [], bag)
+bag, _c = S.apply_items([], [{"add": True, "item": "верёвка"}], trusted=False)
+check("а каталожную — добавит", bag_names(bag) == ["верёвка"], bag)
+bag, _c = S.apply_items([], [{"add": True, "item": "меч бесконечности"}])
+check("хост сюжетный предмет выдать может (tool без поведения)",
+      bag_names(bag) == ["меч бесконечности"], bag)
+
+original = items("факел")
+bag, _c = S.apply_items(original, [{"add": True, "item": "верёвка"}])
+check("исходный список НЕ мутируется", bag_names(original) == ["факел"], original)
+check("возвращается новый объект", bag is not original)
+for junk in (None, "строка", 42, [{"add": True}], [{"item": 5}], [None, "x"]):
+    bag, changes = S.apply_items(items("факел"), junk)
+    check(f"мусор {junk!r:16.16} не роняет apply_items",
+          bag_names(bag) == ["факел"], bag)
 
 print("\n=== E. схема ответа парсера не сломана")
 scene = parse_scene("текст без разметки", ["Аня"])
 check("items есть всегда", isinstance(scene.get("items"), dict), scene.get("items"))
-check("items пуст, когда блока нет", scene["items"] == {}, scene["items"])
 crashed = parse_scene(None, None)
 check("на мусоре items тоже есть", isinstance(crashed.get("items"), dict), crashed)
-
-print("\n=== F. apply_items: снятия раньше добавлений")
-bag, changes = S.apply_items(["факел"], [{"add": True, "item": "верёвка"}])
-check("добавление", bag == ["факел", "верёвка"], bag)
-bag, changes = S.apply_items(["факел", "верёвка"], [{"add": False, "item": "факел"}])
-check("снятие", bag == ["верёвка"], bag)
-bag, changes = S.apply_items(["факел"], [{"add": False, "item": "факелы"}])
-check("падеж при снятии", bag == [], bag)
-check("объявляется название из сумки, а не из дельты",
-      changes[0]["item"] == "факел", changes)
-
-full = [f"вещь {i}" for i in range(S.INVENTORY_LIMIT)]
-bag, changes = S.apply_items(full, [{"add": True, "item": "меч"},
-                                    {"add": False, "item": "вещь 0"}])
-check("обмен в полной сумке проходит: снятие применяется первым",
-      "меч" in bag and "вещь 0" not in bag, bag)
-check("предел не превышен", len(bag) == S.INVENTORY_LIMIT, len(bag))
-bag, changes = S.apply_items(full, [{"add": True, "item": "меч"}])
-check("в полную сумку без обмена не влезает", "меч" not in bag, bag)
-check("отказ помечен причиной full",
-      [c["reason"] for c in changes] == [S.ITEM_FULL], changes)
-check("первый предмет НЕ вытеснен", bag[0] == "вещь 0", bag[0])
-
-bag, changes = S.apply_items(["факел"], [{"add": False, "item": "меч"}])
-check("снятие того, чего нет, не меняет сумку", bag == ["факел"], bag)
-check("причина missing", [c["reason"] for c in changes] == [S.ITEM_MISSING], changes)
-bag, changes = S.apply_items(["зелье лечения", "зелье силы"],
-                             [{"add": False, "item": "зелье"}])
-check("двусмысленное снятие не угадывается", len(bag) == 2, bag)
-check("причина ambiguous — отдельная от missing",
-      [c["reason"] for c in changes] == [S.ITEM_AMBIGUOUS], changes)
-
-# Замерено на живой модели за шесть раундов: она дважды переписала предмет, которым
-# персонаж просто ВОСПОЛЬЗОВАЛСЯ. Сначала ложным минусом («смотал верёвку» → «- верёвка»),
-# а после правки промпта — ложным плюсом («укладывает верёвку в сумку» → «+ верёвка»).
-# Формулировку правил дважды, и она только меняла форму ошибки. Дальше решает код:
-# из ненадёжного источника предмет, который уже есть, не добавляется.
-bag, changes = S.apply_items(["верёвка", "отмычки"], [{"add": True, "item": "верёвка"}],
-                             trusted=False)
-check("рассказчик не может выдать то, что уже есть", bag == ["верёвка", "отмычки"], bag)
-check("причина duplicate", [c["reason"] for c in changes] == [S.ITEM_DUPLICATE], changes)
-bag, _c = S.apply_items(["верёвка"], [{"add": True, "item": "верёвки"}], trusted=False)
-check("повтор ловится по основе, а не по точному написанию", bag == ["верёвка"], bag)
-bag, _c = S.apply_items(["верёвка"], [{"add": True, "item": "факел"}], trusted=False)
-check("новый предмет рассказчик выдать может", bag == ["верёвка", "факел"], bag)
-# Цена решения: законную находку второго экземпляра рассказчик выдать не сможет, это
-# делает хост через /give. Промах осознанный и односторонний — проверяем, что /give умеет.
-bag, changes = S.apply_items(["факел"], [{"add": True, "item": "факел"}], trusted=True)
-check("хост второй экземпляр выдать может", bag == ["факел", "факел"], bag)
-check("по умолчанию источник доверенный",
-      S.apply_items(["факел"], [{"add": True, "item": "факел"}])[0] == ["факел", "факел"])
-# Обмен «отдал и получил обратно» в одном раунде: снятие идёт первым, поэтому повтор
-# не срабатывает и предмет остаётся. Иначе честная передача туда-обратно теряла бы вещь.
-bag, changes = S.apply_items(["факел"], [{"add": True, "item": "факел"},
-                                         {"add": False, "item": "факел"}], trusted=False)
-check("снять и выдать тот же предмет за раунд не теряет его", bag == ["факел"], bag)
-
-# Предел на число одинаковых остаётся для доверенного источника: пять верёвок от /give —
-# это опечатка или спам, а не находка.
-bag, changes = S.apply_items([], [{"add": True, "item": "верёвка"}] * 8)
-check("повторные выдачи от хоста упираются в предел",
-      len(bag) == S.ITEM_SAME_MAX, bag)
-check("лишние помечены too_many",
-      all(c["reason"] == S.ITEM_TOO_MANY for c in changes if not c["ok"]), changes)
-bag, changes = S.apply_items(["верёвка"] * S.ITEM_SAME_MAX,
-                             [{"add": True, "item": "верёвки"}])
-check("предел считается по основе, а не по точному названию",
-      len(bag) == S.ITEM_SAME_MAX, bag)
-
-bag, changes = S.apply_items(["факел", "факел"], [{"add": False, "item": "факел"}])
-check("из двух снимается один", bag == ["факел"], bag)
-bag, _c = S.apply_items(["факел"], [{"add": True, "item": "п" * 200}])
-check("длинное название обрезано", len(bag[-1]) == S.ITEM_CHARS, len(bag[-1]))
-bag, _c = S.apply_items(["факел"], [{"add": True, "item": "   "}])
-check("пустое название игнорируется", bag == ["факел"], bag)
-
-original = ["факел"]
-bag, _c = S.apply_items(original, [{"add": True, "item": "меч"}])
-check("исходный список НЕ мутируется", original == ["факел"], original)
-check("возвращается новый объект", bag is not original)
-for junk in (None, "строка", 42, [{"add": True}], [{"item": 5}], [None, "x"]):
-    bag, changes = S.apply_items(["факел"], junk)
-    check(f"мусор {junk!r:16.16} не роняет apply_items", bag == ["факел"], bag)
-
-print("\n=== G. ROLE и FORMAT")
-check("блок ПРЕДМЕТЫ появился в FORMAT", "### ПРЕДМЕТЫ" in P.FORMAT)
-check("сказано, что перечислять сумку нельзя", "Всю сумку НЕ перечисляй" in P.FORMAT)
-check("сказано, что строки без знака игнорируются", "без знака игнорируются" in P.FORMAT)
-check("расходники упомянуты", "Расходники" in P.FORMAT)
-# Правка после живого замера: модель списывала предмет, которым просто воспользовались.
-check("сказано, что использовать — не значит лишиться",
-      "НЕ значит его лишиться" in P.FORMAT)
-check("есть указание не писать минус при сомнении",
-      "Если сомневаешься" in P.FORMAT)
-# Правило «сам список не меняй» противоречило бы новому блоку. Прямое противоречие внутри
-# промпта — худший вид инструкции: модель выбирает, какую половину слушать.
-check("устаревший запрет менять список убран", "Сам список не меняй" not in P.ROLE)
-check("правило про предмет из воздуха на месте", "НЕ выдавай ему этот предмет" in P.ROLE)
-check("правило «чего нет — того нет» на месте", "того у персонажа нет" in P.ROLE)
-blocks = P.FORMAT.count("### ")
-# Проверка на ЧИСЛО блоков, а не на «есть ли ПРЕДМЕТЫ»: смысл её в том, что каждый новый
-# вид блока слегка ухудшает соблюдение всех остальных, поэтому блоки добавляются по одному
-# с замером. Этап 9 добавил седьмой — ХП, а этап 11 убрал два: ДЕЙСТВИЯ ломали игру
-# предметами, ЗНАНИЕ собирало пересказы. Число правится сознательно вместе с этапом,
-# иначе проверка молча перестала бы что-либо охранять.
-check("блоков в FORMAT ровно пять (семь минус ДЕЙСТВИЯ и ЗНАНИЕ)", blocks == 5, blocks)
-check("блок предметов среди них", "### ПРЕДМЕТЫ: Имя" in P.FORMAT)
-check("убранных блоков в FORMAT нет",
-      "ДЕЙСТВИЯ" not in P.FORMAT and "ЗНАНИЕ" not in P.FORMAT)
-print(f"   FORMAT стоит ~{P.estimate_tokens(P.FORMAT)} токенов")
-
-print("\n=== H. дословные ответы живой модели")
-# Побочная находка замера этапа 8: в блоке ЗНАНИЕ модель написала «Медальон вибрирует при
-# касании: Аня.» — с точкой после имени. Блок ЗНАНИЕ с этапа 11 не запрашивается, и срез
-# дублированного имени вместе с ним уехал; теперь проверяем главное — что такой блок
-# отбрасывается целиком и его текст не оказывается ни в прозе, ни в личном блоке.
-scene = parse_scene("### ВСЕМ\nсцена\n### ЗНАНИЕ: Аня\nМедальон вибрирует при касании: Аня.",
-                    ["Аня"])
-check("блок ЗНАНИЕ отброшен целиком",
-      scene["dropped"] == ["ЗНАНИЕ"] and "Медальон" not in scene["public"]
-      and scene["private"] == {}, scene)
-
-# Снято с gemini-3.1-flash-lite. Инвентарь Ани: факел, верёвка, отмычки.
-LIVE_GOOD = """### ВСЕМ
-Аня подносит факел к решётке, и пламя выхватывает из темноты ржавый замок. Отмычки входят
-неохотно, но замок поддаётся. Факел, догорев, шипит и гаснет в луже.
-
-### ДЕЙСТВИЯ
-- спуститься в колодец на верёвке
-- обыскать сторожку
-
-### ПРЕДМЕТЫ: Аня
-- факел
-+ ржавый ключ"""
-scene = parse_scene(LIVE_GOOD, ["Аня", "Борис"])
-check("живой ответ разобран", names(scene["items"]["Аня"]) == ["-факел", "+ржавый ключ"],
-      scene["items"])
-bag, changes = S.apply_items(["факел", "верёвка", "отмычки"], scene["items"]["Аня"])
-check("сумка после живого ответа верна", bag == ["верёвка", "отмычки", "ржавый ключ"], bag)
-check("отказов не было", all(c["ok"] for c in changes), changes)
-check("блок ДЕЙСТВИЯ из того же ответа отброшен и не тронул предметы",
-      scene["dropped"] == ["ДЕЙСТВИЯ"] and "верёвке" not in scene["public"],
-      (scene["dropped"], scene["public"]))
-
-# Тот же прогон, где модель перечислила сумку целиком вместо дельт. Это ровно то, из-за
-# чего знак сделан обязательным: без него сумка Ани удвоилась бы.
-LIVE_DUMP = """### ВСЕМ
-Аня открывает замок.
-
-### ПРЕДМЕТЫ: Аня
-факел
-верёвка
-отмычки
-ржавый ключ"""
-scene = parse_scene(LIVE_DUMP, ["Аня"])
-check("сумка целиком не применяется", scene["items"] == {}, scene["items"])
-bag, _c = S.apply_items(["факел", "верёвка", "отмычки"], scene["items"].get("Аня", []))
-check("инвентарь не удвоился", bag == ["факел", "верёвка", "отмычки"], bag)
-naive = [line for line in LIVE_DUMP.splitlines() if line.strip() in ("факел", "верёвка")]
-check("проверка способна упасть: строки без знака в тексте действительно есть", bool(naive))
-
-# Модель снимает предмет, которого нет: проверено на дословной сцене с пустой сумкой.
-LIVE_PHANTOM = """### ВСЕМ
-Аня шарит по поясу, но факела там нет.
-
-### ПРЕДМЕТЫ: Аня
-- факел"""
-scene = parse_scene(LIVE_PHANTOM, ["Аня"])
-bag, changes = S.apply_items(["верёвка"], scene["items"]["Аня"])
-check("снятие фантома не портит сумку", bag == ["верёвка"], bag)
-check("фантом помечен отказом", [c["reason"] for c in changes] == [S.ITEM_MISSING], changes)
-
-# Живой обмен предметом между персонажами: минус у одного, плюс у другого в одном ответе.
-LIVE_TRADE = """### ВСЕМ
-Борис протягивает Ане один из своих факелов.
-
-### ПРЕДМЕТЫ: Аня
-+ факел
-
-### ПРЕДМЕТЫ: Борис
-- факел"""
-scene = parse_scene(LIVE_TRADE, ["Аня", "Борис"])
-anya_bag, _c = S.apply_items(["верёвка"], scene["items"]["Аня"])
-boris_bag, _c = S.apply_items(["факел", "факел", "топор"], scene["items"]["Борис"])
-check("при обмене предмет не размножился",
-      anya_bag.count("факел") == 1 and boris_bag.count("факел") == 1,
-      (anya_bag, boris_bag))
 
 
 class W:
@@ -374,88 +255,58 @@ async def round_with(srv, text, actor="Аня", action="действую"):
 
 
 async def scenario():
-    print("\n=== I. раунд применяет дельты и объявляет их")
+    print("\n=== F. рассказчик сумку не меняет ни при каких дельтах")
     srv, anya, boris = server()
-    srv.state["players"]["Аня"]["inventory"] = ["факел", "верёвка"]
+    srv.state["players"]["Аня"]["inventory"] = items("факел", "верёвка")
     await round_with(srv, "### ВСЕМ\nФакел гаснет, Аня находит ключ.\n"
                           "### ПРЕДМЕТЫ: Аня\n- факел\n+ ржавый ключ")
-    check("сумка изменена рассказчиком",
-          srv.state["players"]["Аня"]["inventory"] == ["верёвка", "ржавый ключ"],
+    check("сумка не изменена",
+          bag_names(srv.state["players"]["Аня"]["inventory"]) == ["факел", "верёвка"],
           srv.state["players"]["Аня"]["inventory"])
-    check("сумка уехала в сейв",
-          "ржавый ключ" in open(os.environ["DND_SAVE"], encoding="utf-8").read())
-    items = boris.of("items")
-    check("изменения объявлены всем, а не только владельцу", len(items) == 2, items)
-    check("прибыль и убыль — отдельные сообщения",
-          sorted(m["add"] for m in items) == [False, True], items)
-    gain = next(m for m in items if m["add"])
-    print("   " + gain["message"])
-    check("в сообщении есть готовая строка", "получает: ржавый ключ" in gain["message"],
-          gain["message"])
-    check("в сообщении есть структура для интерфейса",
-          gain["name"] == "Аня" and gain["items"] == ["ржавый ключ"]
-          and gain["source"] == "scene", gain)
-    loss = next(m for m in items if not m["add"])
-    check("убыль названа теряет", "теряет: факел" in loss["message"], loss["message"])
-    check("состояние разослано: клиент видит и текст, и цифры", bool(boris.of("state")))
+    check("ключа в сумке нет",
+          "ржавый ключ" not in bag_names(srv.state["players"]["Аня"]["inventory"]))
+    check("объявлений об изменении сумки не было", boris.of("items") == [],
+          boris.of("items"))
+    check("раунд всё равно прошёл", srv.state["round"] == 2, srv.state["round"])
+    check("проза дошла до игроков", bool(boris.of("scene")), boris.sent)
 
-    print("\n=== J. валидация отказывает молча для игроков")
+    print("\n=== G. сумка не уходит в снимок состояния соседа")
     srv2, anya2, boris2 = server()
-    srv2.state["players"]["Аня"]["inventory"] = ["верёвка"]
-    await round_with(srv2, "### ВСЕМ\nАня шарит по поясу, но факела нет.\n"
-                           "### ПРЕДМЕТЫ: Аня\n- факел")
-    check("фантом не изменил сумку", srv2.state["players"]["Аня"]["inventory"] == ["верёвка"],
-          srv2.state["players"]["Аня"]["inventory"])
-    check("игрокам про сбой механики не сообщали", boris2.of("items") == [],
-          boris2.of("items"))
-    check("раунд всё равно прошёл", srv2.state["round"] == 2, srv2.state["round"])
+    srv2.state["players"]["Аня"]["inventory"] = items("факел", "зелье лечения")
+    view = srv2.state_for("Борис")
+    check("в карточке Ани сумка пуста",
+          view["players"]["Аня"]["inventory"] == [],
+          view["players"]["Аня"]["inventory"])
+    check("Борис получил свою сумку отдельным полем",
+          view["inventory"] == [], view["inventory"])
+    mine = srv2.state_for("Аня")
+    check("а Аня — свою, разложенную",
+          [entry["name"] for entry in mine["inventory"]] == ["факел", "зелье лечения"],
+          mine["inventory"])
+    potion = next(e for e in mine["inventory"] if e["name"] == "зелье лечения")
+    check("в записи есть вид, описание и заряды",
+          potion["kind"] == S.ITEM_HEAL and potion["description"] and potion["uses"] == 1,
+          potion)
+    check("и признак «наводить ли»", potion["throwable"] is False, potion)
 
-    srv3, anya3, _b3 = server()
-    srv3.state["players"]["Аня"]["inventory"] = [f"вещь {i}" for i in range(S.INVENTORY_LIMIT)]
-    await round_with(srv3, "### ВСЕМ\nАня находит меч.\n### ПРЕДМЕТЫ: Аня\n+ меч")
-    check("в полную сумку рассказчик не втискивает",
-          len(srv3.state["players"]["Аня"]["inventory"]) == S.INVENTORY_LIMIT,
-          len(srv3.state["players"]["Аня"]["inventory"]))
-    check("и ничего не вытеснил", srv3.state["players"]["Аня"]["inventory"][0] == "вещь 0")
-
-    srv4, anya4, _b4 = server()
-    await round_with(srv4, "### ВСЕМ\nсцена\n### ПРЕДМЕТЫ: Мурзилка\n+ меч")
-    check("выдуманный игрок не создан", "Мурзилка" not in srv4.state["players"],
-          list(srv4.state["players"]))
-    check("сумки живых игроков не тронуты",
-          srv4.state["players"]["Аня"]["inventory"] == [], srv4.state["players"]["Аня"])
-
-    print("\n=== K. ошибка модели не портит сумку")
-    srv5, anya5, _b5 = server()
-    srv5.state["players"]["Аня"]["inventory"] = ["факел"]
-    module = __import__("dnd.server", fromlist=["generate_scene"])
-    saved = module.generate_scene
-
-    async def broken(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0, role=None):
-        return None, "квота кончилась", None
-
-    module.generate_scene = broken
-    srv5.actions["Аня"] = "жгу паутину"
-    try:
-        await srv5.resolve_round()
-    finally:
-        module.generate_scene = saved
-    check("при отказе модели сумка цела", srv5.state["players"]["Аня"]["inventory"] == ["факел"],
-          srv5.state["players"]["Аня"]["inventory"])
-    check("заявка возвращена в очередь", srv5.actions.get("Аня") == "жгу паутину",
-          srv5.actions)
-
-    print("\n=== L. /give и /drop идут через тот же apply_items")
+    print("\n=== H. /give и /drop идут через тот же apply_items")
     srv6, anya6, boris6 = server()
     await srv6.handle(anya6, "Аня", {"command": "/give Аня факел"})
-    check("/give работает", srv6.state["players"]["Аня"]["inventory"] == ["факел"],
+    check("/give работает",
+          bag_names(srv6.state["players"]["Аня"]["inventory"]) == ["факел"],
           srv6.state["players"]["Аня"]["inventory"])
     check("/give объявлен типом items", bool(boris6.of("items")), boris6.sent)
     give = boris6.of("items")[-1]
     check("/give помечен источником give", give["source"] == "give", give)
     check("/give назван по-старому", "выдал Аня: факел" in give["message"], give["message"])
+    await srv6.handle(anya6, "Аня", {"command": "/give Аня зелье лечения 3"})
+    check("N в /give — это заряды, а не слоты",
+          bag_names(srv6.state["players"]["Аня"]["inventory"])
+          == ["факел", "зелье лечения×3"],
+          srv6.state["players"]["Аня"]["inventory"])
 
-    srv6.state["players"]["Аня"]["inventory"] = [f"вещь {i}" for i in range(S.INVENTORY_LIMIT)]
+    srv6.state["players"]["Аня"]["inventory"] = \
+        S.clean_inventory([f"вещь {i}" for i in range(S.INVENTORY_LIMIT)])
     await srv6.handle(anya6, "Аня", {"command": "/give Аня ещё вещь"})
     check("/give в полную сумку отбит", "сумка полна" in anya6.last("error"),
           anya6.last("error"))
@@ -463,9 +314,11 @@ async def scenario():
           len(srv6.state["players"]["Аня"]["inventory"]) == S.INVENTORY_LIMIT)
 
     srv7, anya7, boris7 = server()
-    srv7.state["players"]["Аня"]["inventory"] = ["верёвка", "зелье лечения", "зелье силы"]
+    srv7.state["players"]["Аня"]["inventory"] = items("верёвка", "зелье лечения",
+                                                     "зелье силы")
     await srv7.handle(anya7, "Аня", {"command": "/drop верёвкой"})
-    check("/drop понимает падеж", "верёвка" not in srv7.state["players"]["Аня"]["inventory"],
+    check("/drop понимает падеж",
+          "верёвка" not in bag_names(srv7.state["players"]["Аня"]["inventory"]),
           srv7.state["players"]["Аня"]["inventory"])
     drop = boris7.of("items")[-1]
     check("/drop помечен источником drop", drop["source"] == "drop", drop)
@@ -481,10 +334,10 @@ async def scenario():
     check("отказ «нет предмета» отличается от «неоднозначно»",
           "нет" in anya7.last("error") and "нескольким" not in anya7.last("error"),
           anya7.last("error"))
-    check("/give, /drop, /inv по-прежнему в помощи",
-          all(cmd in HELP_TEXT for cmd in ("/give", "/drop", "/inv")))
+    check("/give, /drop, /pass, /inv в помощи",
+          all(cmd in HELP_TEXT for cmd in ("/give", "/drop", "/pass", "/inv")))
 
-    print("\n=== M. каждый код отказа имеет свою фразу")
+    print("\n=== I. каждый код отказа имеет свою фразу")
     srv8, _a8, _b8 = server()
     seen = set()
     for reason in (S.ITEM_FULL, S.ITEM_TOO_MANY, S.ITEM_DUPLICATE, S.ITEM_AMBIGUOUS,
@@ -494,24 +347,10 @@ async def scenario():
         check(f"фраза для «{reason}» непустая и своя", phrase and phrase not in seen, phrase)
         seen.add(phrase)
 
-    print("\n=== O. рассказчику дельты идут как ненадёжные, командам — как доверенные")
-    srv9, anya9, boris9 = server()
-    srv9.state["players"]["Аня"]["inventory"] = ["верёвка"]
-    await round_with(srv9, "### ВСЕМ\nАня сматывает верёвку.\n"
-                           "### ПРЕДМЕТЫ: Аня\n+ верёвка")
-    check("повторная выдача от рассказчика отклонена",
-          srv9.state["players"]["Аня"]["inventory"] == ["верёвка"],
-          srv9.state["players"]["Аня"]["inventory"])
-    check("игрокам про это не сообщали", boris9.of("items") == [], boris9.of("items"))
-    await srv9.handle(anya9, "Аня", {"command": "/give Аня верёвка"})
-    check("а хост второй экземпляр выдать может",
-          srv9.state["players"]["Аня"]["inventory"] == ["верёвка", "верёвка"],
-          srv9.state["players"]["Аня"]["inventory"])
-
 
 asyncio.run(scenario())
 
-print("\n=== N. единственный путь изменения сумки")
+print("\n=== J. единственный путь изменения сумки")
 # Структурная проверка: player["inventory"].append/pop мимо apply_items — это обход
 # всех пределов сразу. Поведение здесь молчит до первой полной сумки, поэтому проверяем
 # исходники. Разбор через ast, а не поиском подстроки: комментарии не должны срабатывать.
@@ -547,4 +386,4 @@ if bad:
     for name in bad:
         print("   провал:", name)
     sys.exit(1)
-print("этап 8: автоматический инвентарь в порядке")
+print("этап 8 (в редакции этапа 22): приватная структурная сумка в порядке")

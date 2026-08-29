@@ -115,7 +115,8 @@ check("торговля: БЕЗ блока ХП", "### ХП: Имя" not in trad
 check("торговля: остальные блоки на месте",
       "### ВСЕМ" in trade and "### СОСТОЯНИЕ: Имя" in trade
       and "/buy" in trade and "/sell" in trade)
-check("формат покоя совпадает с прежним дословно", default.count("### ") == 5)
+# Число блоков падало дважды: этап 11 убрал ДЕЙСТВИЯ и ЗНАНИЕ, этап 22 — ПРЕДМЕТЫ.
+check("формат покоя — четыре блока", default.count("### ") == 4, default.count("### "))
 check("формат торговли — три блока", trade.count("### ") == 3, trade.count("### "))
 check("надстройка стоит сразу после формата",
       battle.index(P.FORMAT) + len(P.FORMAT) + 2 == battle.index("Текущая сцена — БОЙ."),
@@ -160,7 +161,11 @@ async def scenario():
           anya.texts())
     check("урон в бою применён", srv.state["players"]["Аня"]["hp"] == 6,
           srv.state["players"]["Аня"]["hp"])
-    check("предметы в бою применены", "рог огра" in srv.state["players"]["Аня"]["inventory"],
+    # Предметы рассказчика с этапа 22 не применяются НИКОГДА, ни в бою, ни в покое:
+    # сумки приватны, и вещи выдаёт только игра. Блок ХП при этом по-прежнему живой —
+    # в этом и смысл проверки: отбор одного блока не задел соседний.
+    check("предмет из прозы НЕ применён даже в бою",
+          srv.state["players"]["Аня"]["inventory"] == [],
           srv.state["players"]["Аня"]["inventory"])
     check("клиенту уходит тип для бейджа",
           anya.of("state")[-1]["state"].get("scene_type") == "бой",
@@ -181,7 +186,7 @@ async def scenario():
     check("урон из лавки НЕ применён: здоровье меняет не рассказчик",
           srv.state["players"]["Аня"]["hp"] == 8, srv.state["players"]["Аня"]["hp"])
     check("предмет из лавки НЕ применён: вещи выдаёт только /give",
-          "бесплатный меч" not in srv.state["players"]["Аня"]["inventory"],
+          srv.state["players"]["Аня"]["inventory"] == [],
           srv.state["players"]["Аня"]["inventory"])
     check("и сообщений об этом игрокам нет",
           not any("бесплатный меч" in m.get("message", "") for m in anya.of("items")),

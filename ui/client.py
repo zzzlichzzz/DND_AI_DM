@@ -47,7 +47,12 @@ DEFAULT_PORT = "8765"
 # у бюджета действий — потраченное (used/reaction_used/move_left), и сервер шлёт тип
 # «confirm» (подтверждение дружественного огня). Старый клиент не сможет ни навести
 # Огненный шар, ни увидеть, что действие израсходовано.
-CLIENT_PROTO = 19
+#
+# 20: сумка стала приватной. В карточках игроков поле inventory теперь ВСЕГДА пусто,
+# а своя сумка приходит отдельным полем state['inventory'] разложенными записями
+# ({name, uses, kind, description, target, range, throwable}). Вкладка «Инвентарь»
+# рисуется из него; поля gear/gear_used больше нет.
+CLIENT_PROTO = 20
 # Столько же, сколько обрезает сервер, иначе клиент и сервер зовут игрока по-разному.
 NAME_LIMIT = 32
 HINT_OFFLINE = "Подключись, затем опиши персонажа: /desc, /traits, /skills"
@@ -58,8 +63,11 @@ INK, DIM, GOLD, PALE_GOLD = "#f4f1ea", "#aeb6c5", "#d5a85b", "#e8d9b5"
 # а не к набору команд вручную.
 # Порядок и подписи полей карточки в панели игроков. Тот же порядок, что в промпте.
 # conditions здесь НЕТ: это список эффектов со сроками, его печатает conditions_text.
+# inventory здесь тоже НЕТ (этап 22): сумка приватна, в чужих карточках она всегда
+# пуста, а своя живёт на вкладке «Инвентарь» — показывать её ещё и в карточке значило бы
+# двоить одно и то же и намекать, что чужую тоже видно.
 SHEET_ORDER = (("description", ""), ("traits", "характер"), ("skills", "умения"),
-               ("inventory", "при себе"), ("mood", "настроение"))
+               ("mood", "настроение"))
 # Размеры панели боя. Карта лежит ПОВЕРХ текста сцены в правом верхнем углу, а
 # текст её обтекает — слева, снизу и слева-снизу (решение пользователя). Раньше
 # область сцены делилась сплиттером на две колонки, и под квадратным полем
@@ -159,23 +167,31 @@ class Tooltip:
             self.tip = None
 
 
-def inventory_line(items):
-    """«факел x2, верёвка» — тот же вид, что уходит рассказчику.
+# Сколько слотов в сумке. Копия dnd/state.py:INVENTORY_LIMIT по инварианту 2
+# (клиенту запрещено импортировать dnd). Нужна только подписи «занято 3 из 20»:
+# пределы держит сервер, и разойтись числам страшно только на глаз игрока.
+INVENTORY_SLOTS = 20
 
-    Копия dnd/prompt.py:inventory_line, и это не лень: клиенту запрещено импортировать
-    пакет dnd, иначе ключ уедет в клиентский exe (инвариант 2). SHEET_ORDER продублирован
-    здесь по той же причине.
+
+def item_uses_text(uses):
+    """«×3» или пусто. Заряды предмета для подписи квадрата и тултипа.
+
+    Отдельная функция, потому что заряды печатаются в трёх местах (квадрат, тултип,
+    строка меню), и «×0» вместо пустоты выглядело бы как испорченный предмет.
     """
-    counts = {}
-    for text in items if isinstance(items, list) else []:
-        if isinstance(text, str) and text.strip():
-            counts[text] = counts.get(text, 0) + 1
-    return ", ".join(name if number == 1 else f"{name} x{number}"
-                     for name, number in counts.items())
+    return f"×{uses}" if isinstance(uses, int) and not isinstance(uses, bool) \
+        and uses > 1 else ""
+
+
+# Что делает пункт «Использовать» для каждого вида предмета. Подписи, а не правила:
+# правила знает сервер и присылает kind готовым (протокол 20). Игрок обязан видеть,
+# что произойдёт, ДО того как ткнёт — «выпить» и «метнуть» это очень разные поступки.
+ITEM_ACTIONS = {"heal": "Выпить", "cure": "Выпить", "light": "Зажечь",
+                "throw": "Метнуть", "tool": "Использовать"}
 
 
 # Спасбросков нужно три в каждую сторону, как в 5e. Числа продублированы из dnd/rules.py
-# по той же причине, что и inventory_line: клиент не имеет права импортировать dnd.
+# по той же причине, что и остальные копии: клиент не имеет права импортировать dnd.
 DEATH_SAVES_NEEDED = 3
 DEATH_FAILS_NEEDED = 3
 
@@ -228,30 +244,6 @@ def rounds_word(count):
     if count % 10 in (2, 3, 4) and count % 100 not in (12, 13, 14):
         return f"{count} раунда"
     return f"{count} раундов"
-
-
-def gear_line(player):
-    """«верёвка, зелье лечения ×2» — копия dnd/state.py:gear_line.
-
-    Копия по инварианту 2 (клиенту запрещено импортировать dnd). Мусор от сервера
-    окно не роняет: не-список даёт пустую строку.
-    """
-    raw = player.get("gear") if isinstance(player, dict) else None
-    if not isinstance(raw, list):
-        return ""
-    parts = []
-    for entry in raw:
-        if isinstance(entry, str):
-            entry = {"name": entry}
-        if not isinstance(entry, dict):
-            continue
-        name = " ".join(str(entry.get("name") or "").split())
-        if not name:
-            continue
-        uses = entry.get("uses")
-        parts.append(name + (f" ×{uses}" if isinstance(uses, int)
-                             and not isinstance(uses, bool) and uses > 0 else ""))
-    return ", ".join(parts)
 
 
 def conditions_text(player):
@@ -973,13 +965,19 @@ class DndClient:
         self.log.tag_configure("mortal", foreground="#e0555f", font=("Segoe UI", 9, "bold"))
         self.show_journal("личный")
 
-        # --- Вкладка «инвентарь»: пока заглушка ---
+        # --- Вкладка «инвентарь»: предметы игрока квадратиками ---
         inv = self.tabs["инвентарь"]
         tk.Label(inv, text="Инвентарь", fg="#f4f1ea", bg="#20252f",
                  font=("Segoe UI", 13, "bold"), anchor="w").pack(fill="x", pady=(4, 8))
-        tk.Label(inv, text="Здесь появится инвентарь персонажа.\nПока раздел в работе.",
-                 fg="#6b7280", bg="#20252f", justify="left", anchor="w",
-                 font=("Segoe UI", 9, "italic")).pack(fill="x")
+        # Строка «сколько занято» над витриной: сумка не бездонна, и игрок должен
+        # видеть заполнение до того, как находка не влезет.
+        self.inventory_label = tk.Label(inv, text="", fg="#aeb6c5", bg="#20252f",
+                                        anchor="w", font=("Segoe UI", 9))
+        self.inventory_label.pack(fill="x", pady=(0, 8))
+        # Контейнер перерисовывается целиком в render_inventory при каждом state:
+        # заряды и доступность меняются каждый ход.
+        self.inventory_body = tk.Frame(inv, bg="#20252f")
+        self.inventory_body.pack(fill="both", expand=True)
 
         # --- Вкладка «скиллы»: spellbook игрока квадратиками по кругам ---
         skills = self.tabs["скиллы"]
@@ -1005,6 +1003,7 @@ class DndClient:
         # Заглушка с самого старта, как и подсказка: пустой ящик без объяснения хуже.
         self.render_knowledge([])
         self.render_skills()
+        self.render_inventory()
 
     def connect(self):
         """Только устанавливает TCP. Рукопожатие уходит в поток, чтобы окно не замерзало."""
@@ -1627,31 +1626,37 @@ class DndClient:
         self.send(f"/battle move {self.name} {gx} {gy}")
 
     def finish_aim(self, gx, gy, units):
-        """Клик по карте с наведённым заклинанием: отправляет /cast и снимает прицел.
+        """Клик по карте с наведённым заклинанием или предметом: шлёт команду и снимает прицел.
 
         Законность (дальность, стена, осталось ли действие, кого накроет) проверяет
         СЕРВЕР — клиент правил не знает. Он лишь переводит клик в понятную команду:
         по существу — имя цели, по клетке — координаты.
+
+        Команда берётся из записи прицела (поле command): заклинание уходит через /cast,
+        метательный предмет через /use. Один режим прицеливания на оба случая намеренно —
+        для игрока это одно и то же движение, и вторая реализация подсветки разошлась бы
+        с первой.
         """
         entry = self.aiming if isinstance(self.aiming, dict) else {}
         name = str(entry.get("name") or "")
         kind = str(entry.get("target") or "нет")
+        command = str(entry.get("command") or "/cast")
         if kind == "существо":
             for unit_name, unit in (units or {}).items():
                 if unit.get("is_player"):
                     continue
                 pos = unit.get("pos") or []
                 if len(pos) >= 2 and [pos[0], pos[1]] == [gx, gy]:
-                    diag.info(f"каст {name} по {unit_name} [{gx},{gy}]")
-                    self.send(f"/cast {name} {unit_name}")
+                    diag.info(f"{command} {name} по {unit_name} [{gx},{gy}]")
+                    self.send(f"{command} {name} {unit_name}")
                     self.cancel_aim()
                     return
             # Пустая клетка при наведении на существо — не команда, а промах мышью.
             # Прицел остаётся включённым: игрок явно хотел выбрать цель.
             self.status.configure(text=f"{name} наводится на существо — щёлкни по врагу")
             return
-        diag.info(f"каст {name} в клетку [{gx},{gy}]")
-        self.send(f"/cast {name} {gx} {gy}")
+        diag.info(f"{command} {name} в клетку [{gx},{gy}]")
+        self.send(f"{command} {name} {gx} {gy}")
         self.cancel_aim()
 
     def _on_canvas_motion(self, event):
@@ -2043,6 +2048,110 @@ class DndClient:
             except tk.TclError:
                 pass
 
+    def render_inventory(self):
+        """Рисует вкладку «Инвентарь»: предметы квадратами 32×32, клик — меню.
+
+        Сумка приходит готовым полем state['inventory'] от сервера (протокол 20):
+        каталог предметов, их описания, дальность броска и правила применения знает
+        только он, клиент dnd не импортирует. И приходит ТОЛЬКО своя — в этом состоит
+        приватность сумки, а не в том, что клиент вежливо не показывает чужую.
+
+        По клику открывается меню (запрос пользователя: «по нажатию вылезает меню и там
+        появляется пара вариантов»): использовать, передать другому игроку и выбросить.
+        Метательный предмет вместо применения включает прицел — тот же режим, что у
+        Огненного шара, потому что для игрока это одно и то же движение.
+        """
+        body = getattr(self, "inventory_body", None)
+        if body is None:
+            return
+        for widget in body.winfo_children():
+            widget.destroy()
+        items = self.state.get("inventory") if isinstance(self.state, dict) else None
+        items = [entry for entry in (items if isinstance(items, list) else [])
+                 if isinstance(entry, dict) and str(entry.get("name") or "").strip()]
+        label = getattr(self, "inventory_label", None)
+        if label is not None:
+            try:
+                label.configure(text=f"Занято слотов: {len(items)} из {INVENTORY_SLOTS}"
+                                if items else "Сумка пуста")
+            except tk.TclError:
+                pass
+        if not items:
+            tk.Label(body, text="Сумка пуста. Предметы выдаёт хост, а находки "
+                                "приносит игра.",
+                     fg="#6b7280", bg="#20252f", justify="left", anchor="w",
+                     wraplength=200, font=("Segoe UI", 9, "italic")).pack(fill="x")
+            return
+        grid = tk.Frame(body, bg="#20252f")
+        grid.pack(fill="x", pady=(4, 0))
+        per_row = 5
+        for index, entry in enumerate(items):
+            name = str(entry.get("name") or "")
+            uses = entry.get("uses")
+            cell = tk.Frame(grid, width=32, height=32, bg="#2d3440",
+                            highlightthickness=1, highlightbackground="#4d7cfe")
+            cell.grid(row=index // per_row, column=index % per_row, padx=3, pady=3)
+            cell.pack_propagate(False)
+            # Инициал названия как временная «текстура» 32×32 до картинок — тем же
+            # приёмом, что у заклинаний: витрины должны выглядеть одинаково.
+            face = tk.Label(cell, text=name[:1].upper(), fg="#f4f1ea", bg="#2d3440",
+                            font=("Segoe UI", 12, "bold"))
+            face.pack(expand=True, fill="both")
+            face.bind("<Button-1>",
+                      lambda event, item=entry: self.open_item_menu(event, item))
+            counted = item_uses_text(uses)
+            charges = ("не расходуется" if uses is None else f"осталось {uses}")
+            line = "\u2500" * 22
+            action = ITEM_ACTIONS.get(str(entry.get("kind") or "tool"), "Использовать")
+            aim = ""
+            if entry.get("throwable"):
+                aim = f"\nБросок: цель на карте, дальность {entry.get('range') or 0}"
+            Tooltip(face, f"{name} {counted}".strip() + f"\n{line}\n"
+                          f"Заряды: {charges}\n{line}\n"
+                          f"{entry.get('description') or 'описания нет'}{aim}\n{line}\n"
+                          f"Клик — меню ({action.lower()}, передать, выбросить)")
+
+    def open_item_menu(self, event, entry):
+        """Меню предмета по клику: использовать, передать, выбросить.
+
+        Правила по-прежнему на сервере: меню только отправляет команды. Пункт «Передать»
+        гаснет, когда передача в этом раунде уже была (сервер присылает признак passed) —
+        в 5e бесплатное взаимодействие с предметом одно за ход, и лучше показать это
+        серым пунктом, чем отказом после клика.
+        """
+        name = str(entry.get("name") or "").strip()
+        if not name:
+            return
+        menu = tk.Menu(self.root, tearoff=0, bg="#20252f", fg="#f4f1ea",
+                       activebackground="#4d7cfe", activeforeground="white",
+                       font=("Segoe UI", 9))
+        action = ITEM_ACTIONS.get(str(entry.get("kind") or "tool"), "Использовать")
+        if entry.get("throwable"):
+            # Метательное наводится: тот же прицел, что у заклинаний, но команда /use.
+            menu.add_command(label=f"{action} (выбрать цель)",
+                             command=lambda: self.begin_aim(dict(entry), command="/use"))
+        else:
+            menu.add_command(label=action, command=lambda: self.send(f"/use {name}"))
+        passed = str(self.state.get("passed") or "") if isinstance(self.state, dict) else ""
+        others = [pname for pname in (self.state.get("players") or {})
+                  if pname != self.name] if isinstance(self.state, dict) else []
+        share = tk.Menu(menu, tearoff=0, bg="#20252f", fg="#f4f1ea",
+                        activebackground="#4d7cfe", activeforeground="white",
+                        font=("Segoe UI", 9))
+        for other in others:
+            share.add_command(label=other,
+                              command=lambda who=other: self.send(f"/pass {who} {name}"))
+        if not others:
+            share.add_command(label="некому — ты один", state="disabled")
+        menu.add_cascade(label="Передать" + (f" (уже передал «{passed}»)" if passed else ""),
+                         menu=share, state="disabled" if passed else "normal")
+        menu.add_separator()
+        menu.add_command(label="Выбросить", command=lambda: self.send(f"/drop {name}"))
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
     def render_skills(self):
         """Рисует вкладку «Скиллы»: квадраты 32×32 по кругам, сигнал — новый state.
 
@@ -2168,12 +2277,16 @@ class DndClient:
                 # при переходе курсора на дочерний виджет, и тултип на рамке мигал бы.
                 Tooltip(face, text)
 
-    def begin_aim(self, entry):
-        """Клик по квадрату способности: применить сразу или включить прицеливание.
+    def begin_aim(self, entry, command="/cast"):
+        """Клик по квадрату способности или предмета: применить сразу или включить прицел.
 
         Куда наводить, решает СЕРВЕР полем target: клиент не импортирует dnd и правил
         не знает. «себя»/«нет» уходят немедленно (цель спрашивать нечего), «существо»
-        и «клетка» включают режим прицела — следующий клик по карте отправит /cast.
+        и «клетка» включают режим прицела — следующий клик по карте отправит команду.
+
+        command — чем применяем: /cast для заклинания, /use для предмета. Один режим
+        прицеливания на оба случая: для игрока это одно движение, и вторая реализация
+        подсветки однажды разошлась бы с первой.
 
         Повторный клик по тому же квадрату прицел снимает: способ выйти из режима,
         не делая случайного выстрела.
@@ -2185,14 +2298,14 @@ class DndClient:
             return
         kind = str(entry.get("target") or "нет")
         if kind not in ("существо", "клетка"):
-            diag.info(f"каст без наведения: {name}")
-            self.send(f"/cast {name}")
+            diag.info(f"{command} без наведения: {name}")
+            self.send(f"{command} {name}")
             return
         current = (self.aiming or {}).get("name") if self.aiming else None
         if current == name:
             self.cancel_aim("прицел снят")
             return
-        self.aiming = dict(entry)
+        self.aiming = dict(entry, command=command)
         what = "цель" if kind == "существо" else "клетку"
         self.status.configure(text=f"{name}: выбери {what} на карте "
                                    f"(ещё раз по способности — отмена)")
@@ -2332,38 +2445,11 @@ class DndClient:
                 tk.Label(card, text=f"золото: {gold}", justify="left", anchor="w",
                          fg="#d5a85b", bg="#20252f",
                          font=("Segoe UI", 8)).pack(fill="x")
-            # Снаряжение с поведением на сервере: каждый предмет — КНОПКА. Клик шлёт
-            # /use, сервер применяет эффект и рассылает новое состояние, израсходованное
-            # исчезает само. За раунд сервер принимает один предмет: после использования
-            # все кнопки гаснут до следующего хода (сервер присылает gear_used).
-            gear_items = []
-            raw_gear = player.get("gear") if isinstance(player, dict) else None
-            for entry in raw_gear if isinstance(raw_gear, list) else []:
-                if isinstance(entry, str):
-                    entry = {"name": entry}
-                if isinstance(entry, dict) and str(entry.get("name") or "").strip():
-                    uses = entry.get("uses")
-                    counted = (f" ×{uses}" if isinstance(uses, int)
-                               and not isinstance(uses, bool) and uses > 0 else "")
-                    gear_items.append((str(entry["name"]).strip(), counted))
-            used_this_round = str(self.state.get("gear_used") or "") \
-                if isinstance(self.state, dict) else ""
-            if gear_items:
-                row = tk.Frame(card, bg="#20252f")
-                row.pack(fill="x")
-                tk.Label(row, text="снаряжение:", fg="#aeb6c5", bg="#20252f",
-                         font=("Segoe UI", 8)).pack(side="left")
-                for gname, counted in gear_items:
-                    tk.Button(row, text=f"{gname}{counted}",
-                              command=lambda n=gname: self.send(f"/use {n}"),
-                              state="disabled" if used_this_round else "normal",
-                              bg="#2d3440" if not used_this_round else "#1c2129",
-                              fg="#7fd6a2" if not used_this_round else "#6b7280",
-                              relief="flat", padx=6, pady=1,
-                              font=("Segoe UI", 8)).pack(side="left", padx=(4, 0))
+            # Сумки в карточке НЕТ (этап 22): она приватна, и своя живёт на вкладке
+            # «Инвентарь» отдельным полем состояния. Кнопок снаряжения здесь тоже больше
+            # нет — предметы применяются из витрины, где видно описание и заряды.
             for field, label in SHEET_ORDER:
-                value = (inventory_line(player.get(field)) if field == "inventory"
-                         else str(player.get(field) or "").strip())
+                value = str(player.get(field) or "").strip()
                 if not value:
                     continue
                 tk.Label(card, text=f"{label}: {value}" if label else value, justify="left",
@@ -2425,6 +2511,7 @@ class DndClient:
             self.render_players(state.get("players"))
             self.render_knowledge(state.get("knowledge"))
             self.render_skills()
+            self.render_inventory()
             self.update_hint()
             self.refresh_character()
         elif kind == "limits":

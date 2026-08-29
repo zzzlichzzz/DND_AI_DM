@@ -4,7 +4,9 @@
 
 1. «/gevigear» вместо «/givegear» ушёл рассказчику как действие, и он «сломал» зелье,
    которого механически не существовало. Теперь неизвестная слеш-команда — ошибка
-   с подсказкой ближайших, а не заявка.
+   с подсказкой ближайших, а не заявка. (Самой команды /givegear с этапа 22 нет: сумка
+   и снаряжение слиты в одно хранилище с одной командой /give. Проверка от этого не
+   потеряла смысла — она про поведение на промах, а не про конкретное слово.)
 2. Уровни сложности: порог успеха d20 для всех проверок кода. Низкая 7+, средняя 10+
    (как было), высокая 14+. Хранится в состоянии, действует на спасброски и помощь.
 """
@@ -143,11 +145,18 @@ async def scenario():
 
     print("\n=== F. слеш-опечатка: ошибка с подсказкой, а не действие")
     anya.sent.clear()
+    # Живой сейв дал именно «/gevigear». Самой команды /givegear больше нет (этап 22 слил
+    # снаряжение и сумку в одно хранилище с одной командой /give), но главное свойство
+    # осталось прежним: слеш — явное намерение отдать команду, и промах обязан вернуться
+    # ошибкой, а не превратиться в художественное действие с чужими последствиями.
     await srv.handle(anya, "Аня", {"command": "/gevigear Аня зелье лечения"})
     check("опечатка распознана как неизвестная команда",
           "Не знаю команду «/gevigear»" in anya.last_error(), anya.last_error())
-    check("подсказана правильная команда", "/givegear" in anya.last_error(), anya.last_error())
     check("заявкой она не стала", srv.actions == {}, srv.actions)
+    anya.sent.clear()
+    await srv.handle(anya, "Аня", {"command": "/giev Аня зелье лечения"})
+    check("близкая опечатка получает подсказку", "/give" in anya.last_error(),
+          anya.last_error())
     await srv.handle(anya, "Аня", {"command": "/hpX 5"})
     check("совсем незнакомая тоже отклонена", "Не знаю команду" in anya.last_error(),
           anya.last_error())
@@ -159,8 +168,8 @@ async def scenario():
           KNOWN_COMMANDS and all(k.startswith("/") for k in KNOWN_COMMANDS))
 
     print("\n=== G. подсказчик ближайших команд")
-    check("gevigear -> givegear", nearest_commands("/gevigear") == ["/givegear"],
-          nearest_commands("/gevigear"))
+    check("giev -> give", "/give" in nearest_commands("/giev"),
+          nearest_commands("/giev"))
     check("латинская опечатка ловится", "/stats" in nearest_commands("/ststs"),
           nearest_commands("/ststs"))
     check("без совпадений — пусто", nearest_commands("/zzzzzzzz") == [],
