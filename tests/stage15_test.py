@@ -110,18 +110,27 @@ box = {"players": {}}
 S.normalize(box)
 check("старый сейв получает пустое место", box["place"] == "")
 
-print("\n=== C. золото в схеме игрока")
+print("\n=== C. кошелёк в схеме игрока")
 fresh = S.new_player()
-check("новый игрок без золота", fresh["gold"] == 0, fresh["gold"])
+check("новый игрок без денег", fresh["gold"] == 0, fresh["gold"])
+# Этап 24 сменил ЕДИНИЦЫ хранения: было целое число золотых, стало медяков. Старый сейв
+# обязан пережить это без потерь, поэтому проверяется не число, а ЦЕННОСТЬ: 25 золотых
+# из старого сейва должны остаться 25 золотыми, а не превратиться в 25 медяков.
 box = {"players": {"Аня": {"gold": 25, "hp": 5, "max_hp": 10}}}
 S.normalize(box)
-check("золото из сейва сохраняется", box["players"]["Аня"]["gold"] == 25)
+check("золото из старого сейва не обесценилось",
+      box["players"]["Аня"]["gold"] == 25 * S.GOLD
+      and S.money_line(box["players"]["Аня"]["gold"]) == "25 зм",
+      box["players"]["Аня"]["gold"])
+check("и повторная загрузка не умножает его снова",
+      S.normalize(box)["players"]["Аня"]["gold"] == 25 * S.GOLD,
+      box["players"]["Аня"]["gold"])
 box = {"players": {"Б": {"gold": "мешок", "hp": 5, "max_hp": 10}}}
 S.normalize(box)
-check("мусорное золото обнуляется честно", box["players"]["Б"]["gold"] == 0)
+check("мусорный кошелёк обнуляется честно", box["players"]["Б"]["gold"] == 0)
 box = {"players": {"В": {"gold": -7, "hp": 5, "max_hp": 10}}}
 S.normalize(box)
-check("отрицательное золото обнуляется", box["players"]["В"]["gold"] == 0)
+check("отрицательный кошелёк обнуляется", box["players"]["В"]["gold"] == 0)
 
 
 async def scenario():
@@ -186,7 +195,7 @@ async def scenario():
 
 asyncio.run(scenario())
 
-print("\n=== F. клиент: золото в карточке и место в бейдже")
+print("\n=== F. клиент: кошелёк в карточке и место в бейдже")
 os.environ["DND_CLIENT_SETTINGS"] = os.path.join(TMP, "cs15.json")
 import tkinter as tk  # noqa: E402
 
@@ -195,10 +204,13 @@ from ui.client import DndClient  # noqa: E402
 root = tk.Tk()
 root.withdraw()
 client = DndClient(root)
+# Кошелёк приезжает ГОТОВОЙ СТРОКОЙ (поле purse, протокол 21): с этапа 24 деньги
+# хранятся в медяках, и число «3000» клиент напечатал бы как 3000 золотых вместо 30.
+# Строку собирает сервер, потому что единицы знает только он.
 client.handle({"type": "state", "state": {
     "round": 4, "scene_type": "торговля", "place": "Эль, рынок", "story": "",
     "premise": "", "knowledge": [], "private": "",
-    "players": {"Аня": dict(player(), gold=30)}}})
+    "players": {"Аня": dict(player(), gold=3000, purse="30 зм")}}})
 texts = []
 def walk(widget):
     for child in widget.winfo_children():
@@ -206,14 +218,15 @@ def walk(widget):
             texts.append(str(child.cget("text")))
         walk(child)
 walk(client.players)
-check("золото показано при наличии", any("золото: 30" in t for t in texts), texts)
+check("кошелёк показан строкой от сервера", any("кошель: 30 зм" in t for t in texts), texts)
 client.round_label.configure(text="")
 texts.clear()
 client.handle({"type": "state", "state": {
     "round": 4, "scene_type": "торговля", "place": "Эль, рынок", "story": "",
-    "premise": "", "players": {"Аня": player()}, "knowledge": [], "private": ""}})
+    "premise": "", "players": {"Аня": dict(player(), purse="пусто")},
+    "knowledge": [], "private": ""}})
 walk(client.players)
-check("ноль золота не рисуется", not any("золото" in t for t in texts), texts)
+check("пустой кошелёк не рисуется", not any("кошель" in t for t in texts), texts)
 check("бейдж содержит тип и раунд",
       "Раунд 4 · торговля" in client.round_label.cget("text"),
       client.round_label.cget("text"))

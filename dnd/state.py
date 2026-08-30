@@ -15,6 +15,7 @@ REQUIRED = {"round": 1, "story": "Приключение начинается.",
             "events": [], "premise": "", "private": {}, "knowledge": [],
             "mechanics": [], "battle_log": [], "difficulty": rules.DEFAULT_DIFFICULTY,
             "scene_type": "покой", "place": "", "thinking_budget": 0,
+            "traders": {}, "host": "",
             "battle": {"active": False, "width": 20, "height": 20,
                        "walls": [], "terrain": {}, "units": {}}}
 # description, traits и skills задаёт игрок, mood тоже: рассказчику запрещено решать,
@@ -38,10 +39,45 @@ REQUIRED = {"round": 1, "story": "Приключение начинается.",
 #
 # ВНИМАНИЕ: dict(PLAYER_DEFAULTS) больше не годится для нового игрока — список inventory
 # оказался бы общим для всех. Заводить игрока только через new_player().
+# ---------------------------------------------------------------------------
+# ДЕНЬГИ (этап 24). Хранятся ЦЕЛЫМИ МЕДЯКАМИ, а не золотыми, — решение пользователя
+# («вариант А») по прямой причине: в 5e цены трёхуровневые, и половина снаряжения PHB
+# дешевле золотого. При хранении в золоте факел (1 cp) и фляга масла (1 sp) округлялись
+# до единицы, то есть стоили в 100 и в 10 раз дороже книги, а рацион (5 sp) и трут (5 sp)
+# в каталог было не положить вовсе.
+#
+# Почему медь, а не дробные золотые: дробная арифметика в деньгах даёт ошибку округления
+# при продаже по коэффициенту, и «0.30000000000000004 золотого» в кошельке — вопрос
+# времени. Целые медяки точны по построению, а игроку показывается привычное «12 зм 5 см»
+# (money_line): формат подачи — дело вывода, а не хранения. Ровно то же решение, что
+# у здоровья и манны: в состоянии число, в интерфейсе слова.
+#
+# Поле называется по-прежнему gold, и это НЕ забывчивость: переименование поля потребовало
+# бы обхода сейвов, а миграция единиц (×100) и так делается один раз в normalize по
+# признаку money_version. Смысл поля описан здесь, и другого места для него нет.
+#
+# Константы стоят ЗДЕСЬ, выше PLAYER_DEFAULTS, потому что версия единиц входит в схему
+# карточки: без неё миграция не смогла бы отличить старый сейв от нового.
+COPPER = 1
+SILVER = 10
+ELECTRUM = 50
+GOLD = 100
+PLATINUM = 1000
+# Потолок кошелька: миллион золотых в медяках. Прежний предел был 999999 ЗОЛОТЫХ, и
+# оставить его значило бы после миграции ×100 обрезать кошелёк богатого персонажа.
+MONEY_MAX = 100_000_000
+# Версия единиц кошелька в сейве. 0 или отсутствие — старый сейв в золотых, его надо
+# умножить на 100. Признак нужен именно версией, а не догадкой по величине суммы:
+# «25» в старом сейве это 25 золотых, а в новом — 25 медяков, и различить их по числу
+# невозможно в принципе. Тот же приём, что у миграции gear→inventory, только там
+# признаком было отсутствие ключа.
+MONEY_VERSION = 1
+
 PLAYER_DEFAULTS = {"description": "", "traits": "", "skills": "", "conditions": [], "mood": "",
                    "class_name": "",
                    "main_stats": [], "stats": {}, "stat_offer": [],
-                   "inventory": [], "gold": 0, "hp": 10, "max_hp": 10,
+                   "inventory": [], "gold": 0, "money_version": MONEY_VERSION,
+                   "hp": 10, "max_hp": 10,
                    "death_successes": 0, "death_failures": 0, "dead": False,
                    "level": 1, "xp": 0, "mana": 0, "mana_max": 0,
                    "mana_alias": "манна", "spell_stat": "", "spells": []}
@@ -87,6 +123,7 @@ def default_state():
             "events": [], "premise": "", "private": {}, "knowledge": [],
             "mechanics": [], "battle_log": [], "difficulty": rules.DEFAULT_DIFFICULTY,
             "scene_type": "покой", "place": "", "thinking_budget": 0,
+            "traders": {}, "host": "",
             "battle": {"active": False, "width": 20, "height": 20,
                        "walls": [], "terrain": {}, "units": {}}}
 
@@ -111,12 +148,74 @@ def clean_place(raw):
     return text[:PLACE_CHARS]
 
 
-def clean_gold(value):
-    """Золото игрока: целое, не отрицательное. Мусор честно превращается в ноль:
+def clean_money(value):
+    """Кошелёк игрока: целое число МЕДЯКОВ, не отрицательное. Мусор честно даёт ноль:
     подсовывать чужую «случайную» сумму из опечатки хуже, чем обнулить."""
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         return 0
-    return min(value, 999999)
+    return min(value, MONEY_MAX)
+
+
+def clean_count(value):
+    """Неотрицательное целое с тем же потолком. Для опыта: он не деньги, но чистится так же."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return 0
+    return min(value, MONEY_MAX)
+
+
+def money_parts(amount):
+    """Раскладывает медяки на (золотые, серебряные, медные). Без электрума и платины.
+
+    Электрум в 5e существует, но книга сама называет его редким и необязательным, а
+    четыре разряда в строке кошелька читаются хуже трёх. Платина не нужна, пока в игре
+    нет цен в тысячи золотых.
+    """
+    amount = clean_money(amount)
+    gold, rest = divmod(amount, GOLD)
+    silver, copper = divmod(rest, SILVER)
+    return gold, silver, copper
+
+
+def money_line(amount):
+    """Кошелёк словами: «12 зм 5 см». Ноль — «пусто», а не «0 зм».
+
+    Нулевые разряды пропускаются: «12 зм 0 см 3 мм» читается хуже, чем «12 зм 3 мм».
+    Полный ноль называется словом, потому что «0» в интерфейсе выглядит как сбой.
+    """
+    gold, silver, copper = money_parts(amount)
+    parts = [f"{gold} зм" for _ in (1,) if gold]
+    if silver:
+        parts.append(f"{silver} см")
+    if copper:
+        parts.append(f"{copper} мм")
+    return " ".join(parts) if parts else "пусто"
+
+
+def parse_money(text):
+    """Разбирает «5зм», «2 зм 5 см», «50» в медяки. None — не сумма.
+
+    Число без единицы считается ЗОЛОТЫМИ: игрок думает в золоте («хочу продать за 50»),
+    и трактовать это как полсеребряного значило бы удивлять его на первой же сделке.
+    Внутренние медяки — деталь хранения, и в интерфейс она протекать не должна.
+    """
+    raw = _yo(str(text or "")).replace(",", " ").strip()
+    if not raw:
+        return None
+    units = {"зм": GOLD, "gp": GOLD, "з": GOLD, "g": GOLD,
+             "см": SILVER, "sp": SILVER, "с": SILVER, "s": SILVER,
+             "мм": COPPER, "cp": COPPER, "м": COPPER, "c": COPPER,
+             "эм": ELECTRUM, "ep": ELECTRUM, "пм": PLATINUM, "pp": PLATINUM}
+    total = 0
+    found = False
+    for number, unit in re.findall(r"(\d+)\s*([а-яa-z]*)", raw):
+        unit = unit.strip()
+        if unit and unit not in units:
+            return None
+        total += int(number) * units.get(unit, GOLD)
+        found = True
+    if not found:
+        return None
+    return clean_money(total)
 
 
 def _place_tokens(text):
@@ -348,41 +447,78 @@ TORCH_ROUNDS = 10
 #   cures       — слова-приметы состояний, которые снимает cure;
 #   undead_only — урон только по нежити (святая вода 5e). Признак нежити стоит в
 #                 БЕСТИАРИИ, а не угадывается по имени: «скелет ключа» не нежить.
-#   price       — цена в золоте по книге. Пока не используется НИЧЕМ: торговцы
-#                 следующим пунктом плана, и заводить второй прайс-лист рядом с этим
-#                 значило бы разъехаться в числах на первой же сделке.
+#   price       — книжная цена В МЕДЯКАХ (см. раздел про деньги выше). Медь, а не золото,
+#                 потому что половина снаряжения PHB дешевле золотого: факел стоит 1 cp,
+#                 фляга масла 1 sp, рацион 5 sp. В золотых они все округлялись до единицы,
+#                 то есть факел был в СТО раз дороже книги. Рядом с каждой ценой стоит
+#                 книжный оригинал, чтобы сверять было чем.
+#
+# Второй прайс-лист рядом с этим заводить нельзя: цена торговца берётся отсюда
+# (trader_price), иначе числа разъехались бы на первой же сделке.
 ITEM_CATALOG = {
     "зелье лечения": {
-        "kind": ITEM_HEAL, "uses": 1, "heal": "2d4+2", "price": 50,
+        "kind": ITEM_HEAL, "uses": 1, "heal": "2d4+2", "price": 50 * GOLD,  # 50 gp, DMG
         "description": "Рубиновая склянка; глоток затягивает раны (2d4+2)."},
     "факел": {
-        "kind": ITEM_LIGHT, "uses": 1, "price": 1,
+        "kind": ITEM_LIGHT, "uses": 1, "price": 1 * COPPER,  # 1 cp, PHB
         "condition": "горящий факел", "rounds": TORCH_ROUNDS,
         "description": "Просмолённая палка; горит и освещает шагов на десять вокруг."},
     "верёвка": {
-        "kind": ITEM_TOOL, "uses": None, "price": 1,
+        "kind": ITEM_TOOL, "uses": None, "price": 1 * GOLD,  # 1 gp, hempen 50 ft
         "description": "Пеньковая верёвка пятнадцати метров, с крюком на конце."},
     "воровские инструменты": {
-        "kind": ITEM_TOOL, "uses": None, "price": 25,
+        "kind": ITEM_TOOL, "uses": None, "price": 25 * GOLD,  # 25 gp, PHB Tools
         "description": "Отмычки, щуп и клинышки: замки и простые ловушки поддаются."},
     "фляга масла": {
-        "kind": ITEM_TOOL, "uses": 1, "price": 1,
+        "kind": ITEM_TOOL, "uses": 1, "price": 1 * SILVER,  # 1 sp, PHB
         "description": "Пинта горючего масла: разлить под ноги, залить петли, "
                        "подпитать факел."},
     "алхимический огонь": {
-        "kind": ITEM_THROW, "uses": 1, "price": 50,
+        "kind": ITEM_THROW, "uses": 1, "price": 50 * GOLD,  # 50 gp, PHB
         "damage": "1d4", "damage_kind": "огненный",
         "target": TARGET_UNIT, "range": ITEM_THROW_REACH,
         "description": "Липкая смесь вспыхивает от воздуха: склянка бьётся и жжёт."},
     "святая вода": {
-        "kind": ITEM_THROW, "uses": 1, "price": 25,
+        "kind": ITEM_THROW, "uses": 1, "price": 25 * GOLD,  # 25 gp, PHB
         "damage": "2d6", "damage_kind": "излучающий", "undead_only": True,
         "target": TARGET_UNIT, "range": ITEM_THROW_REACH,
         "description": "Освящённая вода; живой её даже не заметит, а нежить она жжёт."},
     "противоядие": {
-        "kind": ITEM_CURE, "uses": 1, "price": 50,
+        "kind": ITEM_CURE, "uses": 1, "price": 50 * GOLD,  # 50 gp, PHB
         "cures": ("отравл", "яд", "отрава"),
         "description": "Горькая настойка: гасит любой яд в крови."},
+    # Ниже — книжное снаряжение, добавленное вместе с торговцами (этап 24). Все записи
+    # KIND=tool: код за них не считает ничего, значит и разойтись с прозой они не могут.
+    # Это ровно та часть каталога, которую видит рассказчик (item_visible), и она же —
+    # самая полезная в сцене: шест, лом и зеркальце существуют, чтобы ими что-то делать
+    # в мире, а не чтобы менять числа.
+    "мех для воды": {
+        "kind": ITEM_TOOL, "uses": None, "price": 2 * SILVER,  # 2 sp, PHB waterskin
+        "description": "Кожаный мех на четыре литра; полный весит как младенец."},
+    "трут и кремень": {
+        "kind": ITEM_TOOL, "uses": None, "price": 5 * SILVER,  # 5 sp, PHB tinderbox
+        "description": "Кремень, кресало и трут: развести огонь — дело минуты."},
+    "рацион": {
+        "kind": ITEM_TOOL, "uses": 1, "price": 5 * SILVER,  # 5 sp, PHB rations (1 day)
+        "description": "Сухари, вяленое мясо и орехи: еды на день пути."},
+    "лом": {
+        "kind": ITEM_TOOL, "uses": None, "price": 2 * GOLD,  # 2 gp, PHB crowbar
+        "description": "Кованый лом: рычаг там, где руками не взять."},
+    "шест": {
+        "kind": ITEM_TOOL, "uses": None, "price": 5 * COPPER,  # 5 cp, PHB 10-foot pole
+        "description": "Трёхметровый шест: щупать пол впереди, доставать до недоступного."},
+    "крюк-кошка": {
+        "kind": ITEM_TOOL, "uses": None, "price": 2 * GOLD,  # 2 gp, PHB grappling hook
+        "description": "Стальной трёхлапый крюк с ушком под верёвку."},
+    "зеркальце": {
+        "kind": ITEM_TOOL, "uses": None, "price": 5 * GOLD,  # 5 gp, PHB steel mirror
+        "description": "Полированное стальное зеркальце: заглянуть за угол, подать знак."},
+    "святой символ": {
+        "kind": ITEM_TOOL, "uses": None, "price": 5 * GOLD,  # 5 gp, PHB holy symbol
+        "description": "Литой знак веры на цепочке; жрецу он нужен для обрядов."},
+    "набор травника": {
+        "kind": ITEM_TOOL, "uses": None, "price": 5 * GOLD,  # 5 gp, PHB herbalism kit
+        "description": "Ступка, кисеты и ножницы: разбирать травы и готовить отвары."},
 }
 # Стартовый набор. Выдаётся ОДИН РАЗ — сейвам, у которых поля inventory ещё нет или
 # в нём лежат старые строки (см. normalize); новые игроки стартуют с пустой сумкой.
@@ -3283,6 +3419,11 @@ LOOT_MAX_FALLEN = 40
 # Потолок предметов в одном наборе добычи. Пятеро павших с полными пулами дали бы
 # десяток вещей на четверых игроков, и половина всё равно не влезла бы в сумки.
 LOOT_ITEMS_MAX = 8
+# В какой монете считается формула `gold` у существа. СЕРЕБРО, а не золото: в 5e при
+# гоблине лежит несколько серебряных, и «1d6 золотых» с каждого гоблина сделало бы
+# первый же бой богаче, чем продажа зелья. Множитель отдельной константой, чтобы правка
+# шла в одном месте и не разъезжалась с ценами каталога.
+LOOT_COIN = SILVER
 # Законные источники боевых чисел: так подписывает их enemy_stats. Добыча читает эту
 # подпись у юнита, чтобы узнать пул незнакомого существа по тиру.
 LOOT_SOURCES = ("bestiary",) + tuple(ENEMY_TIERS)
@@ -3306,7 +3447,7 @@ def unit_loot_source(unit):
 
 
 def loot_pool(name, source=""):
-    """Пул добычи существа: (кортеж (название, шанс в процентах), формула золота).
+    """Пул добычи существа: (кортеж (название, шанс в процентах), формула монет).
 
     Порядок источников тот же, что у боевых чисел (enemy_stats): бестиарий по ИМЕНИ
     сильнее таблицы тиров. «Гоблин 2» и «Скелет-стражник» узнаются тем же
@@ -3318,6 +3459,10 @@ def loot_pool(name, source=""):
 
     Пустой пул — ЗАКОННЫЙ ответ: у нежити и зверей взять нечего, и это записано
     отсутствием полей в BESTIARY, а не особым случаем здесь.
+
+    Формула монет считается в МЕДЯКАХ и умножается на LOOT_COIN (см. там же): «1d6»
+    у гоблина это 1-6 серебряных, а не золотых. В 5e у гоблина при себе именно
+    несколько серебряных, и хранение в медяках позволило записать это точно.
     """
     known = bestiary_entry(name)
     if known:
@@ -3331,9 +3476,8 @@ def loot_pool(name, source=""):
     gold = entry.get("gold")
     return clean, (gold if isinstance(gold, str) and "d" in gold else "")
 
-
 def roll_loot(fallen, rng=None, roller=None):
-    """Бросает добычу по пулам павших. Возвращает {"items": [названия], "gold": int}.
+    """Бросает добычу по пулам павших. Возвращает {"items": [названия], "gold": медяки}.
 
     Кубик кидает сервер, а не модель, по той же причине, по которой сервер кидает урон:
     иначе находка была бы литературным приёмом и случалась бы там, где интереснее сюжету.
@@ -3344,6 +3488,10 @@ def roll_loot(fallen, rng=None, roller=None):
     Названия проверяются по каталогу (item_info): пул с опечаткой уронил бы в сумку вещь
     без поведения, и применить её было бы нельзя. Молча, а не отказом — тест по всем
     пулам сразу сторожит сами записи.
+
+    Монеты: формула даёт ЕДИНИЦЫ монеты существа, а не медяки напрямую, — множитель
+    LOOT_COIN переводит их в медяки. Так «1d6» читается как в книге («несколько
+    серебряных»), а не как «шесть медяков», которые в 5e не стоят упоминания.
     """
     source = rng or random
     items = []
@@ -3367,8 +3515,8 @@ def roll_loot(fallen, rng=None, roller=None):
                 items.append(item_info(name)["name"])
         if gold_formula:
             total, _dice = roll_damage(gold_formula, roller)
-            gold += max(0, total)
-    return {"items": items, "gold": clean_gold(gold)}
+            gold += max(0, total) * LOOT_COIN
+    return {"items": items, "gold": clean_money(gold)}
 
 
 def split_loot(items, names):
@@ -3391,14 +3539,17 @@ def split_loot(items, names):
 
 
 def split_gold(amount, names):
-    """Делит монеты поровну, остаток первому. Возвращает {имя: сколько}.
+    """Делит монеты поровну, остаток первому. Возвращает {имя: медяки}.
 
     Остаток первому, а не в воздух: семь монет на двоих — это четыре и три, а не три
     и три с двумя потерянными. Порядок имён задаёт вызывающий, и он же несёт смысл
     «первый» — у нас это порядок фигурок на карте.
+
+    Делятся МЕДЯКИ, то есть делёж всегда точен: в золотых «1 золотой на двоих» пришлось
+    бы либо округлять, либо терять — а в медяках это ровно 50 и 50.
     """
     names = [name for name in (names if isinstance(names, list) else []) if name]
-    amount = clean_gold(amount)
+    amount = clean_money(amount)
     if not names or not amount:
         return {}
     each, extra = divmod(amount, len(names))
@@ -3409,17 +3560,412 @@ def split_gold(amount, names):
 
 
 def grant_gold(player, amount):
-    """ЕДИНСТВЕННЫЙ путь пополнения кошелька. Возвращает, сколько легло.
+    """ЕДИНСТВЕННЫЙ путь ПОПОЛНЕНИЯ кошелька. Возвращает, сколько медяков легло.
 
     Отдельной функцией по той же причине, по которой apply_items — единственный путь
-    в сумку: торговля придёт следующим пунктом плана, и два места, прибавляющих золото,
-    разъехались бы в потолке (clean_gold режет по 999999).
+    в сумку: покупка, продажа и добыча ходят сюда, и три места, прибавляющих деньги,
+    разъехались бы в потолке (clean_money режет по MONEY_MAX).
+
+    Отрицательная сумма НИЧЕГО не отнимает: это путь пополнения, и списание живёт
+    отдельно (spend_gold). Одна функция «прибавить или отнять» позволила бы уйти в минус
+    через знак и обошла бы проверку «хватает ли денег».
     """
     if not isinstance(player, dict):
         return 0
-    was = clean_gold(player.get("gold"))
-    player["gold"] = clean_gold(was + clean_gold(amount))
+    was = clean_money(player.get("gold"))
+    player["gold"] = clean_money(was + clean_money(amount))
     return player["gold"] - was
+
+
+def spend_gold(player, amount):
+    """ЕДИНСТВЕННЫЙ путь списания. Возвращает {"ok", "paid", "left", "short"}.
+
+    Списывает ВСЁ ИЛИ НИЧЕГО: частичная оплата означала бы, что игрок отдал деньги и не
+    получил товар. Не хватило — ok=False и short показывает, сколько недостаёт; фразу
+    отказа собирает сервер, как во всех остальных отказах.
+
+    Отдельно от grant_gold, а не одной функцией со знаком: проверка «хватает ли» есть
+    только здесь, и объединение позволило бы обойти её отрицательным начислением.
+    """
+    if not isinstance(player, dict):
+        return {"ok": False, "paid": 0, "left": 0, "short": clean_money(amount)}
+    have = clean_money(player.get("gold"))
+    need = clean_money(amount)
+    if not need:
+        return {"ok": False, "paid": 0, "left": have, "short": 0}
+    if have < need:
+        return {"ok": False, "paid": 0, "left": have, "short": need - have}
+    player["gold"] = have - need
+    return {"ok": True, "paid": need, "left": player["gold"], "short": 0}
+
+
+# ---------------------------------------------------------------------------
+# ТОРГОВЦЫ (этап 24). Принцип тот же, что во всём проекте: модель — брокер реплик,
+# сервер — бухгалтер. Рассказчик отыгрывает торговца прозой (приветствует, торгуется,
+# отказывает), но купить и продать можно ТОЛЬКО командой: деньги и предметы двигают
+# единственные пути (apply_items, grant_gold, spend_gold).
+#
+# С этапа 22 у модели нет и теоретической возможности вмешаться: сумку она не видит,
+# каталог не видит, цен не знает. Инвариант «модель предлагает, код решает» здесь
+# вырождается так же, как в добыче, — модель не предлагает ВООБЩЕ.
+#
+# КЛЮЧ ТРЁХЧАСТНЫЙ (решение пользователя): имя + город + место. «Под мостом» в Эле
+# и «под мостом» в Троне — РАЗНЫЕ торговцы со своими товарами. Вернувшись в тот же
+# город, отряд находит того же торговца с тем же складом: товар сохраняется не памятью
+# модели, а записью на сервере, и перезапуск ничего не теряет.
+# ---------------------------------------------------------------------------
+
+# Сколько торговцев помним. Потолок нужен потому, что реестр уезжает в промпт: без
+# него длинная кампания сожрала бы бюджет короткими строками «имя, город, место».
+TRADERS_LIMIT = 40
+# Сколько строк реестра въезжает в промпт за раз (только для ТЕКУЩЕГО города).
+# Десять — потолок из наброска DESIGN: ~15 токенов на строку, то есть 150 в худшем случае.
+TRADERS_IN_PROMPT = 10
+# Пределы текста. Имя короче игрока: это NPC, и длинные титулы в ключ не нужны.
+TRADER_NAME_CHARS = 32
+TRADER_PERSONA_CHARS = 80
+# Сколько разных товаров держит один торговец. Двадцать — как слотов в сумке: витрина
+# длиннее не читается ни игроком в клиенте, ни моделью в промпте.
+TRADER_STOCK_MAX = 20
+# Сколько ОДНОГО товара бывает на складе. Больше десяти — это уже склад, а не лавка.
+TRADER_COUNT_MAX = 10
+# Коэффициент выкупа: сколько торговец платит за вещь от её книжной цены. В 5e прямого
+# правила нет, DMG предлагает половину для обычного снаряжения — берём её.
+# Целыми долями (числитель/знаменатель), а не дробью 0.5: деньги считаются в целых
+# медяках, и float в цене однажды дал бы «49.99999».
+SELL_NUMERATOR = 1
+SELL_DENOMINATOR = 2
+# Завоз товара. Числа — решение пользователя: «максимум пара предметов за раз, и не раньше
+# чем через 5 ходов с последнего визита». Смысл в том, чтобы склад БЫЛ ПАМЯТЬЮ, а не
+# случайной выдачей: вернувшись через раунд, отряд видит ту же полупустую полку, и только
+# время восстанавливает запасы.
+RESTOCK_ROUNDS = 5
+RESTOCK_ITEMS_MAX = 2
+RESTOCK_COUNT_MAX = 2
+# Коды отказов сделки. Слова, а не фразы: формулировки живут в сервере, как у предметов
+# и здоровья, а тесты сверяют код.
+TRADE_NO_TRADER = "no_trader"
+TRADE_NO_ITEM = "no_item"
+TRADE_OUT_OF_STOCK = "out_of_stock"
+TRADE_NO_MONEY = "no_money"
+TRADE_BAG_FULL = "bag_full"
+TRADE_NOT_BUYING = "not_buying"
+
+
+def trader_key(name, city, place):
+    """Ключ торговца: имя+город+место, сложенные в одну строку. Пустой — не торговец.
+
+    Ключом служит СТРОКА, а не кортеж, по прямой причине: состояние уезжает в JSON, а
+    кортеж в ключе словаря JSON не сохраняет — он стал бы строкой «('Борис', 'Эль')»
+    при первой же записи, и разбирать её обратно пришлось бы регулярным выражением.
+
+    Сравнение нечувствительно к регистру и Ё/Е тем же _yo, которым сравниваются предметы:
+    модель пишет «Борис» и «борис» в разных раундах, и это ОДИН торговец.
+    """
+    parts = [_yo(" ".join(str(value or "").split())) for value in (name, city, place)]
+    if not parts[0] or not parts[1]:
+        # Без имени и города торговца нет: место без города не адресует никуда («под
+        # мостом» есть в каждом городе), а безымянный торговец не отличим от лавки.
+        return ""
+    return "|".join(parts)
+
+
+def place_city(place):
+    """Город из места сцены: «Эль, рынок» → «Эль». Пустая строка, если места нет.
+
+    Город — ПЕРВАЯ часть до запятой, потому что маркер МЕСТО двухуровневый по формату
+    («Город, точка»), и это единственное, на что здесь можно опереться. Места без
+    запятой («Лес») считаются городом целиком: торговец в лесу — законная лавка
+    отшельника, и терять его из-за отсутствия запятой незачем.
+    """
+    text = clean_place(place)
+    if not text:
+        return ""
+    head = text.split(",")[0]
+    return " ".join(head.split())[:PLACE_CHARS]
+
+
+def place_spot(place):
+    """Точка внутри города: «Эль, рынок» → «рынок». Без запятой — пустая строка.
+
+    Пустая точка законна: «торговец в Эле» без уточнения места — это тоже торговец,
+    и ключ у него свой (имя|эль|).
+    """
+    text = clean_place(place)
+    if not text or "," not in text:
+        return ""
+    tail = text.split(",", 1)[1]
+    return " ".join(tail.split())[:PLACE_CHARS]
+
+
+def clean_stock(value):
+    """Склад торговца: [{"name", "count", "price"}]. Мусор молча отбрасывается.
+
+    Название обязано быть ЗАПИСЬЮ КАТАЛОГА, и это главная проверка здесь: товар вне
+    каталога попал бы в сумку вещью без поведения, ровно как в добыче. Незнакомое
+    название отбрасывается — в отличие от /give, где хост вправе выдать сюжетный
+    предмет: там за вещь отвечает человек, а тут её выдумала бы модель.
+
+    price=None означает «книжная»: цена берётся из каталога в момент сделки. Так правка
+    баланса в каталоге доезжает до всех складов сразу, а не остаётся в старых записях.
+    Своё число разрешено (торговец в глуши дороже), но чистится по потолку.
+    """
+    if not isinstance(value, list):
+        return []
+    clean = []
+    seen = set()
+    for entry in value:
+        if isinstance(entry, str):
+            entry = {"name": entry}
+        if not isinstance(entry, dict):
+            continue
+        info = item_info(entry.get("name"))
+        if info is None:
+            continue
+        key = item_key(info["name"])
+        if key in seen:
+            # Один товар — одна строка витрины с количеством. Две строки «зелье» дали бы
+            # игроку выбор между одинаковыми кнопками и разошлись бы в цене.
+            continue
+        seen.add(key)
+        count = entry.get("count")
+        count = count if isinstance(count, int) and not isinstance(count, bool) else 1
+        price = entry.get("price")
+        price = clean_money(price) if isinstance(price, int) \
+            and not isinstance(price, bool) and price > 0 else None
+        clean.append({"name": info["name"],
+                      "count": max(0, min(count, TRADER_COUNT_MAX)),
+                      "price": price})
+        if len(clean) >= TRADER_STOCK_MAX:
+            break
+    return clean
+
+
+def clean_trader(value):
+    """Одна запись торговца. None — мусор, который держать в состоянии нельзя.
+
+    visited — раунд последней сделки. Нужен пополнению склада («не чаще раза в 5 ходов»,
+    решение пользователя) и ничему больше; ноль значит «сделок ещё не было».
+    """
+    if not isinstance(value, dict):
+        return None
+    name = " ".join(str(value.get("name") or "").split())[:TRADER_NAME_CHARS]
+    city = " ".join(str(value.get("city") or "").split())[:PLACE_CHARS]
+    place = " ".join(str(value.get("place") or "").split())[:PLACE_CHARS]
+    if not trader_key(name, city, place):
+        return None
+    return {"name": name, "city": city, "place": place,
+            "persona": " ".join(str(value.get("persona") or "").split())[:TRADER_PERSONA_CHARS],
+            "stock": clean_stock(value.get("stock")),
+            "visited": _round_number(value.get("visited"))}
+
+
+def clean_traders(value):
+    """Словарь торговцев целиком. Ключи пересобираются из полей записи.
+
+    Ключ НЕ берётся из сейва как есть: правка файла руками могла бы развести ключ
+    и поля («борис|эль|рынок» с именем «Клава»), и тогда поиск по городу нашёл бы
+    одного, а показал другого. Пересборка делает противоречие невозможным.
+    """
+    if not isinstance(value, dict):
+        return {}
+    clean = {}
+    for entry in value.values():
+        record = clean_trader(entry)
+        if record is None:
+            continue
+        key = trader_key(record["name"], record["city"], record["place"])
+        if key in clean:
+            continue
+        clean[key] = record
+        if len(clean) >= TRADERS_LIMIT:
+            break
+    return clean
+
+
+def traders_in(traders, city):
+    """Торговцы этого города, по одному разу. Пустой город — пустой список.
+
+    Город сравнивается через same_place, а не точной строкой: модель передёргивает
+    формулировки («Эль» против «город Эль»), и это уже замерено на маркере МЕСТО.
+    """
+    if not isinstance(traders, dict) or not clean_place(city):
+        return []
+    found = []
+    for record in traders.values():
+        if not isinstance(record, dict):
+            continue
+        if same_place(record.get("city"), city):
+            found.append(record)
+    found.sort(key=lambda item: item.get("name") or "")
+    return found
+
+
+def find_trader(traders, place, name=""):
+    """Торговец по месту сцены и, если названо, по имени. None — не найден.
+
+    Имя опускается, когда в месте ровно один торговец: игрок в лавке говорит «/buy зелье»,
+    а не «/buy Борис зелье», и требовать имя там, где выбора нет, значило бы наказывать
+    за очевидное. Если торговцев в месте несколько, а имя не названо, возвращается None —
+    сервер попросит уточнить, а не выберет за игрока.
+    """
+    city, spot = place_city(place), place_spot(place)
+    here = [record for record in traders_in(traders, city)
+            if not spot or not record.get("place") or same_place(record.get("place"), spot)]
+    if name:
+        target = _yo(" ".join(str(name).split()))
+        exact = [record for record in here if _yo(record["name"]) == target]
+        if exact:
+            return exact[0]
+        # Частичное совпадение: «Борис» найдёт «Борис Кузнец». Единственность обязательна,
+        # как в match_name: двусмысленность отдаётся человеку, а не решается наугад.
+        partial = [record for record in here if target in _yo(record["name"])]
+        return partial[0] if len(partial) == 1 else None
+    return here[0] if len(here) == 1 else None
+
+
+def trader_price(record, name):
+    """Цена покупки в медяках. None — товара у этого торговца нет.
+
+    Своя цена записи сильнее книжной, книжная берётся из каталога. Один источник на все
+    сделки: и покупка, и продажа считают отсюда, иначе выкуп однажды посчитался бы
+    от другой цены, чем продажа.
+
+    Название опознаётся тем же match_item, что и в сумке: игрок пишет «зелье», а на
+    витрине «зелье лечения», и требовать точного названия значило бы держать две разные
+    строгости для двух списков одних и тех же вещей. Двусмысленность («зелье» при двух
+    зельях на складе) даёт None, а не догадку.
+    """
+    line = stock_line(record, name)
+    if line is None:
+        return None
+    if line["price"] is not None:
+        return line["price"]
+    info = item_info(line["name"])
+    return clean_money((info or {}).get("price"))
+
+
+def stock_line(record, name):
+    """Строка витрины по названию или None. Одна точка опознания товара на все сделки.
+
+    Отдельной функцией, потому что зовётся из четырёх мест (цена, покупка, снятие,
+    проверка наличия), и четыре разных разбора однажды разошлись бы в том, что считать
+    двусмысленностью, — ровно как это было с предметами до match_inventory.
+    """
+    if not isinstance(record, dict):
+        return None
+    stock = clean_stock(record.get("stock"))
+    index = match_item(name, [line["name"] for line in stock])
+    return stock[index] if index is not None else None
+
+
+def sell_price(name):
+    """Сколько торговец ПЛАТИТ за вещь. Ноль — вещь вне каталога, её не выкупают.
+
+    Считается от книжной цены каталога, а не от цены склада: продавать дорогому торговцу
+    выгоднее было бы странно — он и покупает дороже, и продаёт дороже. Половина по DMG.
+
+    Целочисленно с округлением ВНИЗ: лишний медяк должен оставаться у торговца, а не
+    появляться из воздуха. Минимум один медяк за вещь, у которой есть цена, — иначе
+    факел (1 мм) выкупался бы за ноль, и игрок не понял бы, почему сделка прошла.
+    """
+    info = item_info(name)
+    if info is None:
+        return 0
+    price = clean_money(info.get("price"))
+    if not price:
+        return 0
+    return max(COPPER, price * SELL_NUMERATOR // SELL_DENOMINATOR)
+
+
+def take_stock(record, name, count=1):
+    """Снимает товар со склада. Возвращает, сколько снято (0 — нечего снимать).
+
+    Строка с нулём НЕ удаляется: пустая полка — это информация («было, кончилось»), и
+    пополнение склада должно знать, чем эта лавка торгует. Удалять её значило бы
+    превращать распроданный товар в никогда не существовавший.
+    """
+    if not isinstance(record, dict):
+        return 0
+    stock = clean_stock(record.get("stock"))
+    line = stock_line({"stock": stock}, name)
+    taken = 0
+    if line is not None:
+        for entry in stock:
+            if item_key(entry["name"]) == item_key(line["name"]):
+                taken = min(max(0, int(count)), entry["count"])
+                entry["count"] -= taken
+                break
+    record["stock"] = stock
+    return taken
+
+
+def add_stock(record, name, count=1, price=None):
+    """Кладёт товар на склад. Возвращает, сколько легло.
+
+    Единственный путь пополнения — и продажей игрока, и завозом (restock_trader). Товар
+    вне каталога не принимается: витрина обязана состоять из вещей с поведением.
+    """
+    if not isinstance(record, dict):
+        return 0
+    info = item_info(name)
+    if info is None:
+        return 0
+    stock = clean_stock(record.get("stock"))
+    key = item_key(info["name"])
+    for line in stock:
+        if item_key(line["name"]) == key:
+            was = line["count"]
+            line["count"] = min(TRADER_COUNT_MAX, was + max(0, int(count)))
+            record["stock"] = stock
+            return line["count"] - was
+    if len(stock) >= TRADER_STOCK_MAX:
+        return 0
+    stock.append({"name": info["name"],
+                  "count": max(0, min(int(count), TRADER_COUNT_MAX)),
+                  "price": clean_money(price) if price else None})
+    record["stock"] = stock
+    return stock[-1]["count"]
+
+
+def restock_trader(record, round_number, rng=None):
+    """Завоз товара, если с последнего визита прошло достаточно раундов.
+
+    Возвращает список пополненного («зелье лечения ×1») или пустой список.
+
+    Правила — решение пользователя целиком: «максимум пара предметов за раз, и не раньше
+    чем через 5 ходов с последнего визита». Без завоза расходники кончались бы навсегда
+    (зелья в лавке конечны, а купить их больше негде), с завозом темп поставок становится
+    игровым ресурсом: вернуться через десять раундов выгоднее, чем через два.
+
+    Пополняются ТОЛЬКО те позиции, которыми лавка уже торговала, — по строкам с нулём,
+    которые take_stock намеренно не удаляет. Новых товаров завоз не придумывает: чем
+    торгует лавка, решает хост или сцена, а не кубик, иначе у кузнеца однажды появилось
+    бы зелье лечения без всякой причины.
+
+    Раунд последнего визита ОБНОВЛЯЕТСЯ здесь же: иначе второй заход в том же раунде
+    завёз бы товар второй раз.
+    """
+    if not isinstance(record, dict):
+        return []
+    last = _round_number(record.get("visited"))
+    now = _round_number(round_number)
+    # Ноль в visited значит «сделок ещё не было»: полки такой лавки трогать не надо —
+    # её склад и есть тот, что задали при создании.
+    if not last or now - last < RESTOCK_ROUNDS:
+        return []
+    source = rng or random
+    empty = [line for line in clean_stock(record.get("stock")) if not line["count"]]
+    if not empty:
+        record["visited"] = now
+        return []
+    brought = []
+    for line in empty[:RESTOCK_ITEMS_MAX]:
+        count = source.randint(1, RESTOCK_COUNT_MAX)
+        if add_stock(record, line["name"], count):
+            brought.append(f"{line['name']} ×{count}" if count > 1 else line["name"])
+    record["visited"] = now
+    return brought
 
 
 # ---------------------------------------------------------------------------
@@ -4439,6 +4985,13 @@ def normalize(state):
         # mana_max нулём, и после него отсутствие ключа неотличимо от истраченного
         # пула. Та же логика, что у снаряжения выше, и по той же причине.
         mana_unknown = "mana_max" not in player
+        # То же и с версией единиц кошелька, и цена ошибки здесь выше: цикл дефолтов
+        # допишет money_version СРАЗУ ТЕКУЩЕЙ версией, и миграция ниже решит, что сейв
+        # уже новый, — кошелёк старого персонажа молча уменьшился бы в сто раз. Поймано
+        # первым же прогоном миграции: 25 золотых превратились в 25 медяков.
+        money_version = player.get("money_version")
+        money_version = money_version if isinstance(money_version, int) \
+            and not isinstance(money_version, bool) else 0
         for field, fallback in PLAYER_DEFAULTS.items():
             if not isinstance(player.get(field), type(fallback)):
                 # conditions пропускаем: старый сейв держит там СТРОКУ, и общая проверка
@@ -4449,13 +5002,21 @@ def normalize(state):
                 player[field] = _copy_default(fallback)
         for field, limit in PLAYER_TEXT_LIMITS.items():
             player[field] = player[field].strip()[:limit]
-        # Золото: единственный путь — clean_gold, как apply_hp для здоровья.
-        player["gold"] = clean_gold(player.get("gold"))
-        # Уровень/опыт: мусор откатывает к первому уровню и нулю.
+        # Кошелёк: единственный путь — clean_money, как apply_hp для здоровья.
+        # МИГРАЦИЯ ЕДИНИЦ (этап 24): до неё кошелёк хранился в целых золотых, теперь
+        # в медяках. Признак — версия, а не величина суммы: «25» в старом сейве это
+        # 25 золотых, в новом 25 медяков, и различить их по числу невозможно в принципе.
+        # Умножаем ДО clean_money, чтобы потолок применился к новым единицам.
+        if money_version < MONEY_VERSION:
+            player["gold"] = clean_money(player.get("gold")) * GOLD
+        player["money_version"] = MONEY_VERSION
+        player["gold"] = clean_money(player.get("gold"))
+        # Уровень/опыт: мусор откатывает к первому уровню и нулю. Опыт НЕ деньги, поэтому
+        # чистится своим clean_count — миграция единиц его не касается.
         level = player.get("level")
         player["level"] = level if isinstance(level, int) and not isinstance(level, bool) \
             and 1 <= level <= MAX_LEVEL else 1
-        player["xp"] = clean_gold(player.get("xp"))
+        player["xp"] = clean_count(player.get("xp"))
         # Манна: текущая не выше пула уровня; профиль класса пересчитывается из текста
         # карточки при каждой загрузке. Сейв, который про манну не знал вовсе (нет
         # ключа mana_max), заливается доверху: это миграция, а не восстановление
@@ -4505,6 +5066,15 @@ def normalize(state):
     # посреди боя не отнимал у противников память о том, что игрок делал в прошлых раундах.
     state["battle_log"] = clean_battle_log(state.get("battle_log"))
     state["knowledge"] = clean_knowledge(state.get("knowledge"))[-KNOWLEDGE_LIMIT:]
+    # Торговцы (этап 24): склад живёт на сервере, а не в памяти модели. Ключи
+    # пересобираются из полей, поэтому правка сейва руками не может развести ключ
+    # и запись.
+    state["traders"] = clean_traders(state.get("traders"))
+    # Хост — имя того, кому можно /enemy и /trader. Ставит его сервер при входе первого
+    # игрока; здесь только чистка типа, потому что мусор в этом поле означал бы, что
+    # хостовые команды недоступны никому (сравнение с именем игрока никогда не совпадёт).
+    host = state.get("host")
+    state["host"] = " ".join(host.split())[:32] if isinstance(host, str) else ""
     # Миграция идёт после проверки типов: к этому моменту events заведомо список.
     _migrate_digest(state)
     state["events"] = clean_events(state["events"])

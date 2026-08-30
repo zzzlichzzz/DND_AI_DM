@@ -264,16 +264,22 @@ for name, info in S.ITEM_CATALOG.items():
     if not S.item_visible(name):
         check(f"скрытый «{name}» в промпт не попал", name not in text)
 cards_full = P.estimate_tokens(P.players_block(state_with_bags["players"]))
+# Ровно та часть полного каталога, которая ВИДНА, и в том же порядке. Раньше здесь стояли
+# две вещи списком («верёвка, воровские инструменты»), и проверка сломалась, когда каталог
+# вырос вместе с торговцами: видимых записей стало больше двух. Список поэтому считается
+# из самого каталога — так проверяется ПРАВИЛО «цена карточки = цена видимой части»,
+# а не совпадение с конкретным набором вещей.
+visible_of_catalog = S.visible_items(items(*S.ITEM_CATALOG))
 cards_visible_only = P.estimate_tokens(P.players_block({
-    name: dict(S.new_player(), inventory=items("верёвка", "воровские инструменты"))
+    name: dict(S.new_player(), inventory=items(*visible_of_catalog))
     for name in ("Аня", "Борис")}))
 cards_empty = P.estimate_tokens(P.players_block(
     {name: dict(S.new_player()) for name in ("Аня", "Борис")}))
 # Цена карточки зависит от числа ВИДИМЫХ вещей, а не от размера сумки: полный каталог
-# из восьми записей стоит ровно столько же, сколько две видимые вещи из него.
+# стоит ровно столько же, сколько его видимая часть, взятая отдельной сумкой.
 check("цена карточки не зависит от размера сумки, только от видимой части",
       cards_full == cards_visible_only,
-      (cards_full, cards_visible_only, cards_empty))
+      (cards_full, cards_visible_only, cards_empty, visible_of_catalog))
 check("а скрытая часть не стоит ничего",
       P.estimate_tokens(P.players_block({
           name: dict(S.new_player(), inventory=items("зелье лечения", "факел",

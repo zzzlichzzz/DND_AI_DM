@@ -51,6 +51,12 @@ try:
                         apply_map_block, MAP_BUILD_ATTEMPTS, player_start_cells,
                         apply_unit_hp, enemy_stats, party_level, resolve_attack,
                         clean_fallen, roll_loot, split_loot, split_gold, grant_gold,
+                        spend_gold, money_line, parse_money, clean_money, clean_stock, clean_traders, clean_trader,
+                        find_trader, traders_in, trader_key, trader_price, stock_line,
+                        take_stock, add_stock, sell_price, restock_trader, place_city, place_spot,
+                        TRADERS_LIMIT, TRADERS_IN_PROMPT, TRADER_COUNT_MAX, GOLD,
+                        TRADE_NO_TRADER, TRADE_NO_ITEM, TRADE_OUT_OF_STOCK,
+                        TRADE_NO_MONEY, TRADE_BAG_FULL, TRADE_NOT_BUYING,
                         can_attack, attack_reach, cell_distance, is_enemy_unit,
                         can_reach_cell, area_cells, units_in_area, match_spell,
                         spell_save_dc, unit_save_bonus, can_cast,
@@ -105,6 +111,12 @@ except ImportError:
                        apply_map_block, MAP_BUILD_ATTEMPTS, player_start_cells,
                        apply_unit_hp, enemy_stats, party_level, resolve_attack,
                        clean_fallen, roll_loot, split_loot, split_gold, grant_gold,
+                       spend_gold, money_line, parse_money, clean_money, clean_stock, clean_traders, clean_trader,
+                       find_trader, traders_in, trader_key, trader_price, stock_line,
+                       take_stock, add_stock, sell_price, restock_trader, place_city, place_spot,
+                       TRADERS_LIMIT, TRADERS_IN_PROMPT, TRADER_COUNT_MAX, GOLD,
+                       TRADE_NO_TRADER, TRADE_NO_ITEM, TRADE_OUT_OF_STOCK,
+                       TRADE_NO_MONEY, TRADE_BAG_FULL, TRADE_NOT_BUYING,
                        can_attack, attack_reach, cell_distance, is_enemy_unit,
                        can_reach_cell, area_cells, units_in_area, match_spell,
                        spell_save_dc, unit_save_bonus, can_cast,
@@ -139,6 +151,9 @@ HELP_TEXT = ("/go начать раунд, не дожидаясь осталь�
              "/aid ИМЯ помочь умирающему товарищу, "
              "/give ИМЯ ПРЕДМЕТ [N] выдать предмет (хост), /pass ИМЯ ПРЕДМЕТ передать свой, "
              "/drop ПРЕДМЕТ выбросить свой, /inv своя сумка, "
+             "/shop витрина торговца здесь, /buy [ИМЯ] ПРЕДМЕТ купить, "
+             "/sell [ИМЯ] ПРЕДМЕТ продать своё, /trader ИМЯ ТОВАР, ТОВАР открыть лавку (хост), "
+             "/traders знакомые торговцы, "
              "/difficulty НИЗКАЯ|СРЕДНЯЯ|ВЫСОКАЯ порог успеха d20 для всех проверок, "
              "/cast ЗАКЛИНАНИЕ применить заклинание, /xp ЧИСЛО [ИМЯ] дать опыт, "
              "/think ЧИСЛО уровень рассуждений модели (0=выкл, 512=средне), "
@@ -149,6 +164,7 @@ HELP_TEXT = ("/go начать раунд, не дожидаясь осталь�
              "/тип (/type) БОЙ|ТОРГОВЛЯ|ПОКОЙ тип сцены вручную (обычно её ставит рассказчик), "
              "/know ТЕКСТ записать в свой журнал, /knowledge что записано, /forget НОМЕР, "
              "/event НАЗВАНИЕ свернуть законченную арку, /events что уже свёрнуто, "
+             "/debug список дебаг-сценариев (хост), "
              "/premise ТЕКСТ задать завязку, /context показать контекст, /help, /quit")
 # Команды, которыми игрок правит собственную карточку. Чужую править нельзя: имя берётся
 # из соединения, а не из аргумента, поэтому подставить чужого персонажа невозможно.
@@ -198,7 +214,13 @@ SHEET_COMMANDS = {"/desc": ("description", "Описание"),
 # (передавал ли уже предмет в этом раунде). Поля gear_used больше нет: правило «один
 # предмет за раунд» заменила экономика действий. Старая сборка показала бы пустую сумку
 # у всех и не смогла бы ни применить предмет, ни передать его.
-PROTO_VERSION = 20
+#
+# 21: деньги и торговцы. Кошелёк хранится в МЕДЯКАХ, поэтому число players[*]["gold"]
+# старый клиент прочитал бы как золотые и завысил бы сумму в сто раз — рядом приезжает
+# готовая строка purse («12 зм 5 см»), и рисовать надо её. Витрина торговца в текущем
+# месте приезжает полем shop ({trader, city, place, persona, purse, goods, sell}) с
+# готовыми ценами и признаком «хватает ли денег»: цены и наличие знает только сервер.
+PROTO_VERSION = 21
 # Пределы, которые клиент должен знать до ввода, одним сообщением с числами. Схему полей
 # сервер НЕ присылает — но без чисел клиент разрешит 400 символов, сервер молча обрежет
 # до 120, и игрок потеряет хвост, не поняв почему.
@@ -256,6 +278,8 @@ CLIENT_FIELDS = ("round", "story", "players", "premise", "scene_type", "battle")
 COMMAND_META = {
     "/go": True, "/roll": True, "/secret": False, "/use": False,
     "/give": True, "/pass": False, "/drop": False, "/inv": True,
+    "/buy": False, "/sell": False, "/shop": True, "/trader": True, "/traders": True,
+    "/debug": True,
     "/desc": True, "/traits": True, "/skills": True, "/mood": True,
     "/class": True, "/cond": True,
     "/statroll": True, "/stats": True, "/main": True,
@@ -495,6 +519,11 @@ class GameServer:
                 # а не удаление ключа: клиент рисует карточку по схеме, и отсутствие поля
                 # ему пришлось бы разбирать особым случаем.
                 enriched["inventory"] = []
+                # Кошелёк СЛОВАМИ («12 зм 5 см»): с этапа 24 он хранится в медяках, и
+                # число «1250» в карточке игрок прочитал бы как 1250 золотых. Формат
+                # собирает сервер по той же причине, по которой он считает КД и reach:
+                # правила единиц знает только он, клиент dnd не импортирует.
+                enriched["purse"] = money_line(player.get("gold"))
                 players_view[pname] = enriched
             else:
                 players_view[pname] = player
@@ -528,7 +557,60 @@ class GameServer:
             "move_left": left if isinstance(left, int) else None,
             "disengaged": name in self.disengaged,
         }
+        # Витрина торговца в ЭТОМ месте (протокол 21). Собирается сервером ровно по той
+        # же причине, что сумка и spellbook: каталог, цены и наличие знает только он.
+        # Пустой словарь означает «торговца здесь нет» — клиент по нему гасит вкладку.
+        view["shop"] = self.shop_view(name)
         return view
+
+    def shop_view(self, name):
+        """Витрина для клиента: {"trader", "place", "persona", "purse", "goods": [...]}.
+
+        Пустой словарь, а не None: клиент рисует вкладку по схеме, и отсутствие ключа
+        ему пришлось бы разбирать особым случаем — тем же решением, что у пустой сумки
+        в публичной карточке.
+
+        В каждой записи товара есть ВСЁ для кнопки и тултипа, включая готовую строку цены
+        и признак «хватает ли денег»: клиент не знает ни единиц хранения, ни кошелька
+        в медяках, и считать доступность сам не должен. Тот же принцип, что у reach:
+        сервер решает, клиент рисует.
+
+        Своя цена продажи (sell) уезжает рядом с ценой покупки, потому что игрок решает
+        «купить или сначала продать лишнее» одним взглядом.
+        """
+        record, _rest = self.trader_here()
+        if record is None:
+            return {}
+        player = (self.state.get("players") or {}).get(name) or {}
+        purse = clean_money(player.get("gold"))
+        goods = []
+        for line in clean_stock(record.get("stock")):
+            price = trader_price(record, line["name"]) or 0
+            info = item_info(line["name"]) or {}
+            goods.append({
+                "name": line["name"],
+                "count": line["count"],
+                "price": price,
+                "price_text": money_line(price),
+                "affordable": bool(line["count"]) and purse >= price,
+                "kind": item_kind(info) if info else ITEM_TOOL,
+                "description": info.get("description") or "",
+            })
+        # Что игрок может продать здесь и за сколько: список собирается из ЕГО сумки,
+        # потому что продавать он может только своё. Вещи без книжной цены сюда не
+        # попадают — их никто не выкупит, и показывать по ним кнопку значило бы обещать
+        # сделку, которая отказом закончится.
+        offers = []
+        for item in clean_inventory(player.get("inventory")):
+            payout = sell_price(item["name"])
+            if not payout:
+                continue
+            offers.append({"name": item["name"], "price": payout,
+                           "price_text": money_line(payout)})
+        return {"trader": record["name"], "city": record.get("city") or "",
+                "place": record.get("place") or "",
+                "persona": record.get("persona") or "",
+                "purse": money_line(purse), "goods": goods, "sell": offers}
 
     def inventory_view(self, name):
         """Разложенная сумка адресата для клиента (протокол 20).
@@ -614,6 +696,24 @@ class GameServer:
                     self.displaced.add(old)
                 self.clients[writer] = name
                 player = self.state["players"].setdefault(name, new_player())
+                # ХОСТ: первый вошедший, если его ещё нет. Поле state["host"] читали две
+                # команды (/enemy и /trader), а записывать его было НЕКОМУ — в сейве ключа
+                # не было вовсе, и обе команды всегда отвечали «может только хост». То
+                # есть /enemy был мёртв с самого появления, а торговцев не мог завести
+                # никто. Найдено при подготовке дебаг-режима.
+                #
+                # Первый вошедший, а не «тот, кто на машине сервера»: адрес соединения
+                # для этого не годится (при игре по Radmin хост тоже приходит извне),
+                # а спрашивать пароль ради настольной игры друзей — лишняя сложность.
+                #
+                # Запись переживает перезапуск: сейв помнит, кто хост, и порядок входа
+                # в следующий раз ничего не меняет. Если хост из сейва больше не в списке
+                # игроков (карточку удалили руками), роль переходит вошедшему — иначе
+                # хостовые команды остались бы недоступны навсегда.
+                current_host = self.state.get("host")
+                if not isinstance(current_host, str) or not current_host.strip() \
+                        or current_host not in self.state["players"]:
+                    self.state["host"] = name
                 # Набор на раскладку кидается при входе, если персонаж ещё не сохранял
                 # характеристики: окно открывается с готовыми числами, без лишнего круга
                 # по сети. Переброс до сохранения — кнопкой окна (/statroll).
@@ -746,6 +846,18 @@ class GameServer:
             await self.pass_item(writer, name, command.partition(" ")[2])
         elif command.partition(" ")[0] == "/drop":
             await self.drop_item(writer, name, command.partition(" ")[2])
+        elif command.partition(" ")[0] == "/buy":
+            await self.buy_item(writer, name, command.partition(" ")[2])
+        elif command.partition(" ")[0] == "/sell":
+            await self.sell_item(writer, name, command.partition(" ")[2])
+        elif command == "/shop":
+            await self.send(writer, {"type": "system", "message": self.shop_report(name)})
+        elif command.partition(" ")[0] == "/trader":
+            await self.trader_cmd(writer, name, command.partition(" ")[2])
+        elif command == "/traders":
+            await self.send(writer, {"type": "system", "message": self.traders_report()})
+        elif command.partition(" ")[0] == "/debug":
+            await self.debug_cmd(writer, name, command.partition(" ")[2])
         elif command == "/inv":
             await self.send(writer, {"type": "system", "message": self.inventory_report(name)})
         elif command.partition(" ")[0] == "/secret":
@@ -1775,6 +1887,10 @@ class GameServer:
             # Добыча без «кто выдал»: её выдала игра, а не человек за столом, и подставлять
             # сюда имя хоста значило бы врать о происхождении вещи.
             return f"{name} обыскал павших: {goods}"
+        if change.get("source") == "buy":
+            return f"{name} купил у {actor}: {goods}"
+        if change.get("source") == "sell":
+            return f"{name} продал {actor}: {goods}"
         if change.get("source") == "pass":
             # Передача — единственный источник, где важны ОБА участника: игрок должен
             # видеть, к кому вещь ушла, иначе «Аня теряет зелье» читается как потеря.
@@ -3216,10 +3332,11 @@ class GameServer:
         if not player:
             return "Тебя нет в списке игроков."
         bag = clean_inventory(player.get("inventory"))
+        purse = money_line(player.get("gold"))
         if not bag:
-            return ("При себе пусто. Предметы выдаёт хост командой /give ИМЯ ПРЕДМЕТ, "
-                    "а находки приносит игра.")
-        lines = [f"При себе ({len(bag)} из {INVENTORY_LIMIT}):"]
+            return (f"При себе пусто, в кошеле {purse}. Предметы выдаёт хост командой "
+                    f"/give ИМЯ ПРЕДМЕТ, а находки приносит игра.")
+        lines = [f"При себе ({len(bag)} из {INVENTORY_LIMIT}), в кошеле {purse}:"]
         for item in bag:
             info = item_info(item["name"]) or {}
             charges = ("не расходуется" if item["uses"] is None
@@ -3227,6 +3344,472 @@ class GameServer:
             about = info.get("description") or "предмет без описания"
             lines.append(f"  {item['name']} — {about} ({charges}). "
                          f"/use {item['name']} или /pass ИМЯ {item['name']}")
+        return "\n".join(lines)
+
+    # ------------------------------------------------------------------
+    # ТОРГОВЛЯ (этап 24). Модель отыгрывает торговца прозой, деньги и предметы двигает
+    # код: /buy и /sell — единственные пути, как /give и /pass для предметов.
+    # ------------------------------------------------------------------
+
+    def trader_here(self, argument=""):
+        """Торговец в текущем месте. Возвращает (запись, остаток аргумента).
+
+        Имя торговца ищется в НАЧАЛЕ аргумента, и только если в месте их несколько:
+        в лавке с одним торговцем игрок пишет «/buy зелье», и требовать имя там, где
+        выбора нет, значило бы наказывать за очевидное. Разбор идёт «самое длинное
+        совпадение имени», как у заклинаний в match_spell, — иначе «Борис Кузнец»
+        распался бы на имя «Борис» и товар «Кузнец».
+        """
+        traders = self.state.get("traders") or {}
+        place = self.state.get("place") or ""
+        words = argument.split()
+        # Пробуем откусить имя: сначала два слова, потом одно. Больше двух слов в имени
+        # торговца не бывает по пределу TRADER_NAME_CHARS и по здравому смыслу.
+        for size in (2, 1):
+            if len(words) <= size:
+                continue
+            found = find_trader(traders, place, " ".join(words[:size]))
+            if found is not None:
+                return found, " ".join(words[size:])
+        return find_trader(traders, place), argument
+
+    def trade_refusal(self, code, **fields):
+        """Фраза отказа сделки по коду. Коды живут в state, формулировки здесь — как
+        у предметов и здоровья."""
+        if code == TRADE_NO_TRADER:
+            here = traders_in(self.state.get("traders") or {},
+                              place_city(self.state.get("place")))
+            if not here:
+                return ("Торговца здесь нет. Лавки появляются в игре: приведите отряд "
+                        "к торговцу в сцене, и он запомнится сам.")
+            names = ", ".join(f"{record['name']}"
+                              + (f" ({record['place']})" if record.get("place") else "")
+                              for record in here)
+            return f"Кто именно? Здесь торгуют: {names}. Назови имя: /buy ИМЯ ПРЕДМЕТ."
+        if code == TRADE_NO_ITEM:
+            return (f"«{fields.get('item')}» у {fields.get('trader')} не найти. "
+                    f"Что на витрине — покажет /shop.")
+        if code == TRADE_OUT_OF_STOCK:
+            return f"«{fields.get('item')}» у {fields.get('trader')} кончился."
+        if code == TRADE_NO_MONEY:
+            return (f"Не хватает {money_line(fields.get('short') or 0)}: "
+                    f"«{fields.get('item')}» стоит {money_line(fields.get('price') or 0)}, "
+                    f"а при тебе {money_line(fields.get('have') or 0)}.")
+        if code == TRADE_BAG_FULL:
+            return (f"Сумка полна: {INVENTORY_LIMIT} предметов. Деньги не тронуты — "
+                    f"сначала /drop лишнее.")
+        if code == TRADE_NOT_BUYING:
+            return (f"«{fields.get('item')}» никто не выкупит: у этой вещи нет книжной "
+                    f"цены. Такое можно только /drop.")
+        return f"Сделка не вышла ({code})."
+
+    def shop_report(self, name):
+        """Витрина словами. Одна на /shop и на подсказки в отказах."""
+        player = self.state["players"].get(name)
+        purse = money_line((player or {}).get("gold"))
+        record, _rest = self.trader_here()
+        if record is None:
+            return self.trade_refusal(TRADE_NO_TRADER)
+        stock = clean_stock(record.get("stock"))
+        where = f", {record['place']}" if record.get("place") else ""
+        head = f"{record['name']} ({record['city']}{where}). При тебе {purse}."
+        if record.get("persona"):
+            head += f" {record['persona']}."
+        if not stock:
+            return head + "\nПолки пусты — сегодня торговать нечем."
+        lines = [head, "На витрине:"]
+        for line in stock:
+            price = trader_price(record, line["name"])
+            info = item_info(line["name"]) or {}
+            left = "кончился" if not line["count"] else f"{line['count']} шт"
+            lines.append(f"  {line['name']} — {money_line(price or 0)}, {left}. "
+                         f"{info.get('description') or ''}".rstrip())
+        lines.append("Купить: /buy ПРЕДМЕТ. Продать своё: /sell ПРЕДМЕТ "
+                     f"(выкуп — половина книжной цены).")
+        return "\n".join(lines)
+
+    async def visit_trader(self, record):
+        """Отмечает визит и завозит товар, если лавка достаточно долго ждала.
+
+        Зовётся из обеих сделок, а не из показа витрины: «визит» — это сделка (решение
+        пользователя), и разглядывание полок ничего не меняет. Иначе игрок открывал бы
+        /shop раз в пять раундов и получал завоз бесплатно.
+
+        Завоз объявляется вслух, потому что это ИЗМЕНЕНИЕ МИРА между посещениями: без
+        строки в журнале «зелье снова появилось» выглядело бы как сбой памяти лавки.
+        """
+        brought = restock_trader(record, self.state.get("round") or 0)
+        if brought:
+            await self.system(f"{record['name']} успел пополнить запасы: "
+                              f"{', '.join(brought)}.")
+        return brought
+
+    # ------------------------------------------------------------------
+    # ДЕБАГ-РЕЖИМ (этап 24). Одна команда /debug со списком сценариев, каждый из которых
+    # ставит игру в состояние, до которого иначе пришлось бы играть десять раундов.
+    #
+    # Почему командами, а не отдельным клиентом (решение пользователя: «в целом меня
+    # устраивают команды, с ними я могу из собранного проекта заходить сразу в магазин»):
+    # сценарий, поднимающий свой сервер и своё окно, — это ВТОРАЯ реализация игры, и
+    # расходиться с первой она начнёт на второй правке. Команда работает внутри той самой
+    # сборки, которой играют, и по определению показывает то же, что игра.
+    #
+    # Сценарии МЕНЯЮТ МИР (место, лавки, кошелёк), поэтому доступны только хосту, как
+    # /enemy и /trader. Список сценариев видят все: знать, что такая возможность есть,
+    # не опасно.
+    # ------------------------------------------------------------------
+
+    # Витрина дебаг-лавки: восемь позиций разного порядка цен (решение пользователя).
+    # От факела за медяк до зелья за 50 зм — так на полке сразу видны все три состояния
+    # квадрата: по карману, не по карману и кончилось. Последняя позиция намеренно
+    # с нулём: пустую полку иначе пришлось бы получать покупкой.
+    DEBUG_SHOP_STOCK = (("факел", 3), ("шест", 2), ("фляга масла", 4), ("мех для воды", 2),
+                        ("лом", 1), ("зеркальце", 1), ("зелье лечения", 2),
+                        ("крюк-кошка", 0))
+    # Сколько денег выдать. 50 зм = 5000 медяков: хватит на всё дешёвое и ровно на одно
+    # зелье, то есть после покупки зелья остальное станет серым — видно оба состояния.
+    DEBUG_PURSE = 50 * GOLD
+    # Что положить в сумку для проверки продажи: одна дорогая вещь и одна дешёвая.
+    DEBUG_BAG = ("воровские инструменты", "верёвка")
+    DEBUG_PLACE = "Эль, рыночная площадь"
+    # Имя торговца НЕ «Борис»: так зовут одного из игроков в примерах, и строка «Борис
+    # купил у Борис» в журнале читается как ошибка. Дебаг должен быть однозначным.
+    DEBUG_TRADER = "Гарен"
+
+    def debug_report(self):
+        """Список дебаг-сценариев, по одному на строку.
+
+        Собирается ИЗ ТАБЛИЦЫ DEBUG_SCENARIOS, а не пишется рядом руками: иначе список
+        и обработчик разъехались бы ровно так же, как разъезжались справка и диспетчер
+        до COMMAND_META (этап 15).
+        """
+        lines = ["Дебаг-сценарии (только хост, мир меняется сразу):"]
+        for keyword, (_handler, about) in sorted(self.DEBUG_SCENARIOS.items()):
+            lines.append(f"  /debug {keyword} — {about}")
+        lines.append("Всё остальное живёт обычными командами: /shop витрина, "
+                     "/buy и /sell сделки, /traders знакомые лавки, /inv сумка.")
+        return "\n".join(lines)
+
+    async def debug_cmd(self, writer, name, argument):
+        """/debug [СЦЕНАРИЙ] — список дебаг-сценариев или запуск одного из них."""
+        keyword = " ".join(argument.split()).lower()
+        if not keyword:
+            await self.send(writer, {"type": "system", "message": self.debug_report()})
+            return
+        entry = self.DEBUG_SCENARIOS.get(keyword)
+        if entry is None:
+            known = ", ".join(sorted(self.DEBUG_SCENARIOS))
+            await self.send(writer, {"type": "error",
+                                     "message": f"Не знаю сценарий «{keyword}». "
+                                                f"Есть: {known}. Список: /debug."})
+            return
+        if name != self.state.get("host"):
+            await self.send(writer, {"type": "error",
+                                     "message": "Дебаг-сценарии меняют мир, поэтому "
+                                                "доступны только хосту. Список — /debug."})
+            return
+        await entry[0](self, writer, name)
+
+    async def debug_shop(self, writer, name):
+        """Ставит отряд к торговцу: место, лавка с товаром, деньги и вещи на продажу.
+
+        Ставится ЧЕРЕЗ ТЕ ЖЕ единственные пути, что в игре (add_stock, grant_gold,
+        apply_items), а не записью в состояние. Иначе дебаг показывал бы состояние,
+        которого игра создать не может, — и проверял бы не игру, а сам себя.
+        """
+        self.state["place"] = clean_place(self.DEBUG_PLACE)
+        traders = self.state.setdefault("traders", {})
+        city, spot = place_city(self.state["place"]), place_spot(self.state["place"])
+        key = trader_key(self.DEBUG_TRADER, city, spot)
+        record = traders.get(key) or clean_trader({"name": self.DEBUG_TRADER, "city": city,
+                                                  "place": spot,
+                                                  "persona": "щурится и считает медяки"})
+        for goods, count in self.DEBUG_SHOP_STOCK:
+            if count:
+                add_stock(record, goods, count)
+            else:
+                # Позиция «кончилось»: положить и снять, а не записать нулём руками.
+                # Полка с нулём — это след торговли (см. take_stock), и получаться она
+                # должна тем же способом, что в игре.
+                add_stock(record, goods, 1)
+                take_stock(record, goods, 1)
+        traders[key] = record
+        # Деньги и вещи получают ВСЕ игроки, а не только хост. Игра многопользовательская,
+        # и главное, что нужно проверять в лавке руками, — это как покупка одного видна
+        # остальным: купил последнее зелье — у соседа полка опустела в тот же миг. С одним
+        # платёжеспособным игроком такую проверку не сделать вовсе.
+        for player in self.state["players"].values():
+            if not isinstance(player, dict):
+                continue
+            grant_gold(player, max(0, self.DEBUG_PURSE - clean_money(player.get("gold"))))
+            player["inventory"], _changes = apply_items(
+                player["inventory"], [{"add": True, "item": goods}
+                                      for goods in self.DEBUG_BAG])
+        # Тип сцены — торговля: надстройка промпта и без модели ставится честно, а игрок
+        # видит бейдж «раунд N · торговля», то есть ровно ту сцену, что в игре.
+        self.state["scene_type"] = "торговля"
+        save_state(self.state)
+        await self.system(f"[дебаг] {name} открыл лавку {self.DEBUG_TRADER}а "
+                          f"в «{self.state['place']}»: "
+                          f"{len(self.DEBUG_SHOP_STOCK)} позиций на полках, "
+                          f"у каждого игрока в кошеле {money_line(self.DEBUG_PURSE)}. "
+                          f"Витрина — на сцене, продажа — из инвентаря.")
+        await self.send_state()
+
+    # Таблица сценариев: слово → (обработчик, описание для /debug). Единственный
+    # источник и для списка, и для запуска — как COMMAND_META для команд.
+    DEBUG_SCENARIOS = {
+        "shop": (debug_shop, "попасть сразу к торговцу: лавка с товаром, деньги и "
+                             "вещи на продажу"),
+    }
+
+    async def buy_item(self, writer, name, argument):
+        """/buy [ИМЯ] ПРЕДМЕТ — купить у торговца в этом месте.
+
+        Порядок операций здесь ЕДИНСТВЕННО правильный и обратному не подлежит: сначала
+        проверяется место в сумке, потом списываются деньги, потом снимается товар.
+        Иначе игрок остался бы без денег и без предмета — та же ошибка, от которой
+        pass_item проверяет полную сумку получателя ДО снятия у дающего.
+        """
+        player = self.state["players"].get(name)
+        if player is None:
+            await self.send(writer, {"type": "error",
+                                     "message": "Тебя нет в списке игроков."})
+            return
+        record, rest = self.trader_here(" ".join(argument.split()))
+        if record is None:
+            await self.send(writer, {"type": "error",
+                                     "message": self.trade_refusal(TRADE_NO_TRADER)})
+            return
+        item = " ".join(rest.split())
+        if not item:
+            await self.send(writer, {"type": "system", "message": self.shop_report(name)})
+            return
+        # Завоз ДО сделки: игрок должен покупать из того склада, который видит после
+        # прихода, а не из вчерашнего. Если лавка ждала пять раундов, зелье появится
+        # именно сейчас — и купить его можно тем же ходом.
+        await self.visit_trader(record)
+        line = stock_line(record, item)
+        if line is None:
+            await self.send(writer, {"type": "error",
+                                     "message": self.trade_refusal(
+                                         TRADE_NO_ITEM, item=item,
+                                         trader=record["name"])})
+            return
+        if not line["count"]:
+            await self.send(writer, {"type": "error",
+                                     "message": self.trade_refusal(
+                                         TRADE_OUT_OF_STOCK, item=line["name"],
+                                         trader=record["name"])})
+            return
+        price = trader_price(record, line["name"]) or 0
+        # Место в сумке проверяется ПОКУПКОЙ ВПУСТУЮ на копии: apply_items — единственный,
+        # кто знает про заряды, пределы и дубликаты, и повторять его правила здесь значило
+        # бы завести вторую реализацию, которая однажды разойдётся с первой.
+        #
+        # Копия, а не «применить и откатить»: откат означал бы, что сумка на миг менялась,
+        # и любая ошибка между изменением и откатом оставила бы игрока с чужим предметом.
+        _probe, changes = apply_items(list(player["inventory"]),
+                                      [{"add": True, "item": line["name"]}])
+        failed = [change for change in changes if not change["ok"]]
+        if failed:
+            code = TRADE_BAG_FULL if failed[0]["reason"] in (ITEM_FULL, ITEM_TOO_MANY,
+                                                            ITEM_DUPLICATE) else TRADE_NO_ITEM
+            await self.send(writer, {"type": "error",
+                                     "message": self.item_refusal("тебя", failed[0])
+                                     if code == TRADE_NO_ITEM
+                                     else self.trade_refusal(TRADE_BAG_FULL)})
+            return
+        paid = spend_gold(player, price)
+        if not paid["ok"]:
+            await self.send(writer, {"type": "error",
+                                     "message": self.trade_refusal(
+                                         TRADE_NO_MONEY, item=line["name"], price=price,
+                                         have=paid["left"], short=paid["short"])})
+            return
+        # Настоящее зачисление — тем же единственным путём, а не записью результата
+        # проверки: структурный сторож (stage12) требует, чтобы сумка менялась только
+        # вызовом apply_items, и обходить его присваиванием копии было бы ровно тем
+        # сортом исключения, из-за которого правило перестаёт быть правилом.
+        player["inventory"], _done = apply_items(
+            player["inventory"], [{"add": True, "item": line["name"]}])
+        take_stock(record, line["name"], 1)
+        record["visited"] = self.state.get("round") or 0
+        save_state(self.state)
+        await self.announce_items([{"name": name, "add": True, "items": [line["name"]],
+                                    "actor": record["name"], "source": "buy"}])
+        await self.system(f"{name} купил «{line['name']}» у {record['name']} за "
+                          f"{money_line(price)}. В кошеле осталось "
+                          f"{money_line(paid['left'])}.")
+        # Рассказчику — факт сделки БЕЗ описания предмета: сумку он не видит (этап 22),
+        # и знать, что именно куплено, ему незачем. Но саму сделку он описать обязан,
+        # иначе торговец в прозе продолжит расхваливать товар, который уже продан.
+        self.remember_mechanics(f"{name} купил у {record['name']} «{line['name']}» "
+                                f"за {money_line(price)} — сделка уже совершена игрой. "
+                                f"Опиши её, но НЕ предлагай передать вещь или деньги.")
+        await self.send_state()
+
+    async def sell_item(self, writer, name, argument):
+        """/sell [ИМЯ] ПРЕДМЕТ — продать свою вещь торговцу за половину книжной цены.
+
+        Торговец денег при себе НЕ хранит (решение пользователя): выкуп не ограничен его
+        кошельком, потому что кошелька у него нет вовсе. Ограничение одно — вещь должна
+        иметь книжную цену, иначе выкупать нечего.
+        """
+        player = self.state["players"].get(name)
+        if player is None:
+            await self.send(writer, {"type": "error",
+                                     "message": "Тебя нет в списке игроков."})
+            return
+        record, rest = self.trader_here(" ".join(argument.split()))
+        if record is None:
+            await self.send(writer, {"type": "error",
+                                     "message": self.trade_refusal(TRADE_NO_TRADER)})
+            return
+        item = " ".join(rest.split())
+        if not item:
+            await self.send(writer, {"type": "error",
+                                     "message": "Формат: /sell ПРЕДМЕТ. Что при себе — "
+                                                "покажет /inv."})
+            return
+        index = match_inventory(player, item)
+        if index is None:
+            await self.send(writer, {"type": "error",
+                                     "message": self.item_refusal("тебя",
+                                                                  {"item": item,
+                                                                   "reason": ITEM_MISSING})})
+            return
+        goods = clean_inventory(player["inventory"])[index]["name"]
+        payout = sell_price(goods)
+        if not payout:
+            await self.send(writer, {"type": "error",
+                                     "message": self.trade_refusal(TRADE_NOT_BUYING,
+                                                                   item=goods)})
+            return
+        # Завоз считается и на продаже: визит — это любая сделка, и приходить продавать
+        # не должно быть способом заморозить склад лавки.
+        await self.visit_trader(record)
+        # Снятие через apply_items, как /drop: заряды тратятся по одному, и продать
+        # «зелье ×3» значит продать одно зелье.
+        player["inventory"], changes = apply_items(player["inventory"],
+                                                   [{"add": False, "item": goods}])
+        failed = [change for change in changes if not change["ok"]]
+        if failed:
+            await self.send(writer, {"type": "error",
+                                     "message": self.item_refusal("тебя", failed[0])})
+            return
+        grant_gold(player, payout)
+        add_stock(record, goods, 1)
+        record["visited"] = self.state.get("round") or 0
+        save_state(self.state)
+        await self.announce_items([{"name": name, "add": False, "items": [goods],
+                                    "actor": record["name"], "source": "sell"}])
+        await self.system(f"{name} продал «{goods}» {record['name']} за "
+                          f"{money_line(payout)}. В кошеле "
+                          f"{money_line(player.get('gold'))}.")
+        self.remember_mechanics(f"{name} продал {record['name']} «{goods}» за "
+                                f"{money_line(payout)} — сделка уже совершена игрой. "
+                                f"Опиши её, но НЕ предлагай передать вещь или деньги.")
+        await self.send_state()
+
+    async def trader_cmd(self, writer, name, argument):
+        """/trader ИМЯ [ТОВАР, ТОВАР...] — завести или пополнить торговца (хост).
+
+        Город и место берутся из ТЕКУЩЕГО места сцены, а не из аргумента: место ставит
+        рассказчик маркером МЕСТО, и просить хоста повторить его руками значило бы
+        заводить второй источник правды о том, где отряд находится.
+
+        Без товаров — просто заводит лавку с пустыми полками; повторный вызов добавляет
+        товар к тому, что уже есть.
+        """
+        if name != self.state.get("host"):
+            await self.send(writer, {"type": "error",
+                                     "message": "Заводить торговцев может только хост."})
+            return
+        parts = [chunk.strip() for chunk in " ".join(argument.split()).split(",")]
+        head = parts[0].split() if parts else []
+        if not head:
+            await self.send(writer, {"type": "error",
+                                     "message": "Формат: /trader ИМЯ ТОВАР, ТОВАР. "
+                                                "Город и место берутся из текущей сцены."})
+            return
+        city = place_city(self.state.get("place"))
+        if not city:
+            await self.send(writer, {"type": "error",
+                                     "message": "Место сцены неизвестно, торговца некуда "
+                                                "привязать. Дождись маркера МЕСТО "
+                                                "от рассказчика."})
+            return
+        trader_name = head[0]
+        # Первый товар может стоять в той же части, что имя: «/trader Борис зелье лечения».
+        goods = [" ".join(head[1:])] if len(head) > 1 else []
+        goods += [chunk for chunk in parts[1:] if chunk]
+        traders = self.state.setdefault("traders", {})
+        key = trader_key(trader_name, city, place_spot(self.state.get("place")))
+        known_before = key in traders
+        record = traders.get(key) or clean_trader({"name": trader_name, "city": city,
+                                                   "place": place_spot(self.state.get("place"))})
+        if record is None:
+            await self.send(writer, {"type": "error",
+                                     "message": f"«{trader_name}» не годится в имя торговца."})
+            return
+        added, skipped = [], []
+        for good in goods:
+            words = good.split()
+            count = 1
+            if len(words) > 1 and words[-1].isdigit():
+                count = max(1, min(int(words[-1]), TRADER_COUNT_MAX))
+                good = " ".join(words[:-1])
+            if add_stock(record, good, count):
+                added.append(f"{good} ×{count}" if count > 1 else good)
+            else:
+                skipped.append(good)
+        traders[key] = record
+        if len(traders) > TRADERS_LIMIT:
+            self.state["traders"] = clean_traders(traders)
+        # Запись в журнал ИГРОКА при первой встрече (решение пользователя: «игрок физически
+        # не может потерять торговца»). Структурная строка, а не проза: журнал ищется
+        # по подстроке, и слово «торговец» в начале даёт готовый фильтр «вбил торговец —
+        # увидел всех своих».
+        #
+        # Известна ВСЕМ (knows=[]), потому что лавка в городе — не тайна: её видит весь
+        # отряд, который в эту лавку пришёл.
+        if not known_before:
+            note = (f"торговец {record['name']}, город {record['city']}"
+                    + (f", место {record['place']}" if record.get("place") else ""))
+            knowledge, dropped = merge_knowledge(
+                self.state["knowledge"],
+                [{"text": note, "knows": [], "round": self.state.get("round") or 0}])
+            self.state["knowledge"] = knowledge
+            if dropped:
+                print(f"вытеснено записей журнала по лимиту: {dropped}")
+        save_state(self.state)
+        where = f"{city}" + (f", {record['place']}" if record.get("place") else "")
+        tail = f" Товар: {', '.join(added)}." if added else ""
+        await self.system(f"{name} открыл лавку: {record['name']} ({where}).{tail}")
+        if skipped:
+            await self.send(writer, {"type": "error",
+                                     "message": f"Не в каталоге и на полку не легло: "
+                                                f"{', '.join(skipped)}. Витрина состоит "
+                                                f"только из вещей с поведением."})
+        await self.send_state()
+
+    def traders_report(self):
+        """Все знакомые торговцы по городам. Для хоста и для игрока: список общий."""
+        traders = self.state.get("traders") or {}
+        if not traders:
+            return "Торговцев пока нет ни одного."
+        cities = {}
+        for record in traders.values():
+            cities.setdefault(record["city"], []).append(record)
+        lines = [f"Знакомые торговцы ({len(traders)}):"]
+        for city in sorted(cities):
+            people = sorted(cities[city], key=lambda item: item["name"])
+            for record in people:
+                where = f", {record['place']}" if record.get("place") else ""
+                stock = clean_stock(record.get("stock"))
+                goods = sum(line["count"] for line in stock)
+                lines.append(f"  {record['name']} — {city}{where}, товара {goods}")
         return "\n".join(lines)
 
     async def add_fact(self, writer, name, text):

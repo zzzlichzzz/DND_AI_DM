@@ -160,9 +160,15 @@ check("на самом пороге шанса вещь падает",
       "факел" in S.roll_loot(one, rng=Fixed(торч))["items"], торч)
 check("на единицу выше порога — нет",
       "факел" not in S.roll_loot(one, rng=Fixed(торч + 1))["items"], торч + 1)
-check("монеты считаются формулой, а не выдумываются",
-      S.roll_loot(one, rng=Fixed(100), roller=lambda n: n)["gold"] == 4,
+# Монеты: формула даёт единицы МОНЕТЫ СУЩЕСТВА, а множитель LOOT_COIN переводит их
+# в медяки хранения. У гоблина «1d4», то есть 4 серебряных на максимуме, — в 5e при нём
+# лежит именно серебро, а не золото.
+check("монеты считаются формулой и переводятся в медяки",
+      S.roll_loot(one, rng=Fixed(100), roller=lambda n: n)["gold"] == 4 * S.LOOT_COIN,
       S.roll_loot(one, rng=Fixed(100), roller=lambda n: n))
+check("и складываются в разумную для 5e сумму, а не в горы золота",
+      S.money_line(S.roll_loot(one, rng=Fixed(100), roller=lambda n: n)["gold"]) == "4 см",
+      S.money_line(S.roll_loot(one, rng=Fixed(100), roller=lambda n: n)["gold"]))
 check("нежить не даёт ни вещей, ни монет",
       S.roll_loot([{"name": "Скелет", "source": "bestiary"}], rng=Fixed(1))
       == {"items": [], "gold": 0})
@@ -176,7 +182,7 @@ check("предметов не больше потолка набора",
       len(many["items"]) == S.LOOT_ITEMS_MAX, len(many["items"]))
 check("павших считается не больше потолка списка",
       S.roll_loot(one * 200, rng=Fixed(100), roller=lambda n: 1)["gold"]
-      == S.LOOT_MAX_FALLEN,
+      == S.LOOT_MAX_FALLEN * S.LOOT_COIN,
       S.roll_loot(one * 200, rng=Fixed(100), roller=lambda n: 1)["gold"])
 check("мусор вместо списка не роняет вызов",
       S.roll_loot("строка", rng=Fixed(1)) == {"items": [], "gold": 0}
@@ -216,15 +222,15 @@ check("мусор в сумме превращается в ноль",
 
 print("\n=== E. grant_gold: единственный путь пополнения кошелька")
 wallet = dict(S.new_player())
-check("золото прибавляется и возвращается прибавка",
+check("деньги прибавляются и возвращается прибавка",
       S.grant_gold(wallet, 7) == 7 and wallet["gold"] == 7, wallet["gold"])
 check("второе начисление складывается",
       S.grant_gold(wallet, 3) == 3 and wallet["gold"] == 10, wallet["gold"])
 check("отрицательное начисление ничего не отнимает: это ПУТЬ ПОПОЛНЕНИЯ",
       S.grant_gold(wallet, -100) == 0 and wallet["gold"] == 10, wallet["gold"])
-rich = dict(S.new_player(), gold=999999)
-check("потолок clean_gold держится и здесь",
-      S.grant_gold(rich, 100) == 0 and rich["gold"] == 999999, rich["gold"])
+rich = dict(S.new_player(), gold=S.MONEY_MAX)
+check("потолок кошелька держится и здесь",
+      S.grant_gold(rich, 100) == 0 and rich["gold"] == S.MONEY_MAX, rich["gold"])
 check("мусор вместо карточки не роняет", S.grant_gold(None, 5) == 0)
 
 print("\n=== F. источник чисел переживает бой и сейв")
@@ -544,9 +550,11 @@ probe = ast.parse('def f(b):\n    b["fallen"] = []\n')
 check("сама проверка работоспособна",
       any(isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Subscript)
           and n.targets[0].slice.value == "fallen" for n in ast.walk(probe)))
-# Золото прибавляет только grant_gold. Торговля придёт следующим пунктом плана, и два
-# места, пополняющих кошелёк, разъехались бы в потолке.
-ALLOWED_GOLD = {"grant_gold", "clean_gold", "normalize", "new_player"}
+# Кошелёк правят только свои функции. Пополнение и списание РАЗДЕЛЕНЫ намеренно
+# (grant_gold и spend_gold): проверка «хватает ли денег» есть только в списании, и одна
+# функция «прибавить или отнять» позволила бы обойти её отрицательной суммой. Обе входят
+# в список, потому что обе — законные единственные пути, а не потому, что их две.
+ALLOWED_GOLD = {"grant_gold", "spend_gold", "clean_money", "normalize", "new_player"}
 gold_writers = []
 for module, source in sources.items():
     tree = ast.parse(source, filename=module)

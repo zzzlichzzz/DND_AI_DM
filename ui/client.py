@@ -52,7 +52,7 @@ DEFAULT_PORT = "8765"
 # а своя сумка приходит отдельным полем state['inventory'] разложенными записями
 # ({name, uses, kind, description, target, range, throwable}). Вкладка «Инвентарь»
 # рисуется из него; поля gear/gear_used больше нет.
-CLIENT_PROTO = 20
+CLIENT_PROTO = 21
 # Столько же, сколько обрезает сервер, иначе клиент и сервер зовут игрока по-разному.
 NAME_LIMIT = 32
 HINT_OFFLINE = "Подключись, затем опиши персонажа: /desc, /traits, /skills"
@@ -188,6 +188,28 @@ def item_uses_text(uses):
 # что произойдёт, ДО того как ткнёт — «выпить» и «метнуть» это очень разные поступки.
 ITEM_ACTIONS = {"heal": "Выпить", "cure": "Выпить", "light": "Зажечь",
                 "throw": "Метнуть", "tool": "Использовать"}
+
+# --- Витрина торговца (протокол 21) ---
+# Лавка — РЕЖИМ СЦЕНЫ, как карта боя, а не панель персонажа: в бою не торгуют, в лавке
+# не воюют, и одновременно они не нужны никогда.
+#
+# Но расположена она ИНАЧЕ, чем карта (решение пользователя): полосой на всю ширину
+# сверху, текст сцены под ней. Причина не только в том, что «полки» так и выглядят.
+# Карта висит в углу, и текст обтекает её через тег с правым отступом, граница которого
+# считается вручную по экранным координатам строк (см. reflow_story и _trim_story_wrap) —
+# самый хрупкий код в клиенте. Полосе на всю ширину обтекание не нужно вовсе: она просто
+# упакована выше текста, и место делит pack. Заодно под квадратом появляется место
+# для цены, а сам квадрат можно сделать крупнее — рассмотреть товар.
+#
+# Сколько рядов полок. Два — как просил пользователь; больше товара просто добавит
+# третий ряд, а не сожмёт квадраты: читаемость важнее строгости числа.
+SHOP_ROWS = 2
+# Размер квадрата товара. Крупнее предметного (32) и крупнее прежней витрины в углу (44):
+# полка на всю ширину это позволяет, а игрок должен видеть товар, а не его инициал.
+SHOP_CELL = 64
+# Отступ между квадратами и запас под подпись цены.
+SHOP_GAP = 8
+SHOP_PRICE_H = 20
 
 
 # Спасбросков нужно три в каждую сторону, как в 5e. Числа продублированы из dnd/rules.py
@@ -832,6 +854,32 @@ class DndClient:
         # клеткой, и его Configure — следствие, а не причина.
         self._map_last_box = (0, 0)
         self.scene_area.bind("<Configure>", self._on_scene_resize)
+        # Витрина торговца: ПОЛОСА НА ВСЮ ШИРИНУ выше текста сцены (решение пользователя),
+        # то есть сцена делится по горизонтали — полки сверху, проза снизу.
+        #
+        # Кадр упакован в scene_area ПЕРЕД текстом и side="top", поэтому pack сам отдаёт
+        # ему высоту сверху, а тексту оставляет остальное. Обтекание здесь не нужно вовсе,
+        # в отличие от карты боя: та висит в углу через place, и текст обходит её ручным
+        # правым отступом — самый хрупкий код в клиенте. Полосе достаточно pack.
+        #
+        # ВАЖЕН ПОРЯДОК: pack раздаёт место по порядку упаковки, а self.story упакован
+        # выше в этом же методе. Поэтому здесь стоит before=self.story — иначе полка
+        # встала бы ПОД текстом и при нехватке высоты обрезалась бы первой.
+        self.shop_wrap = tk.Frame(self.scene_area, bg="#11141a",
+                                  highlightthickness=1, highlightbackground="#2a3040")
+        self.shop_wrap.pack_propagate(False)
+        self.shop_head = tk.Label(self.shop_wrap, text="", fg=GOLD, bg="#11141a",
+                                  anchor="w", justify="left",
+                                  font=("Segoe UI", 10, "bold"), padx=8, pady=4)
+        self.shop_head.pack(fill="x")
+        # Полки прокручиваются по горизонтали: товара может быть больше, чем влезает
+        # в два ряда по ширине окна, а сжимать квадраты нельзя — тогда пропадает то,
+        # ради чего полка и делалась крупной.
+        self.shop_body = tk.Frame(self.shop_wrap, bg="#11141a")
+        self.shop_body.pack(fill="both", expand=True, padx=6, pady=(0, 6))
+        # Признак «витрина сейчас на экране»: по нему решается, надо ли её убирать,
+        # и не пересчитывается ли зря раскладка текста.
+        self._shop_shown = False
         # Личный блок отличается цветом и курсивом: иначе игрок не видит границу между
         # тем, что знают все, и тем, что знает только он.
         self.story.tag_configure("private_header", foreground=GOLD, spacing1=12, spacing3=4,
@@ -1444,6 +1492,148 @@ class DndClient:
         except tk.TclError:
             pass
         self.reflow_story(0, 0)
+
+    def render_shop(self, shop):
+        """Витрина торговца ПОЛОСОЙ над текстом сцены: полки сверху, проза снизу.
+
+        Пустой словарь (торговца здесь нет) снимает полосу целиком — панель, висящая
+        девять сцен из десяти, только отнимала бы высоту у текста.
+
+        Карта боя имеет ПРИОРИТЕТ: если идёт бой, витрина не показывается даже при живом
+        торговце. Драка в лавке — законная ситуация, и в ней игроку нужны клетки, а не
+        прайс-лист; после боя полка вернётся сама.
+        """
+        goods = shop.get("goods") if isinstance(shop, dict) else None
+        goods = [entry for entry in (goods if isinstance(goods, list) else [])
+                 if isinstance(entry, dict) and str(entry.get("name") or "").strip()]
+        battle = self.state.get("battle") if isinstance(self.state, dict) else None
+        in_battle = isinstance(battle, dict) and battle.get("active")
+        if not isinstance(shop, dict) or not shop.get("trader") or in_battle:
+            self.hide_shop()
+            return
+        where = ", ".join(part for part in (shop.get("city"), shop.get("place")) if part)
+        head = f"Лавка: {shop.get('trader')}" + (f" · {where}" if where else "")
+        head += f"   ·   при тебе {shop.get('purse') or 'пусто'}"
+        if shop.get("persona"):
+            head += f"   ·   {shop['persona']}"
+        try:
+            self.shop_head.configure(text=head)
+        except tk.TclError:
+            return
+        for widget in self.shop_body.winfo_children():
+            widget.destroy()
+        if not goods:
+            tk.Label(self.shop_body, text="Полки пусты — сегодня торговать нечем.",
+                     fg="#6b7280", bg="#11141a",
+                     font=("Segoe UI", 10, "italic")).pack(fill="x", pady=8)
+            rows = 1
+        else:
+            # Раскладка по СТОЛБЦАМ: товар заполняет верхнюю полку, потом нижнюю. Это
+            # важнее, чем кажется: при заполнении по строкам («первые два товара в один
+            # столбец») полки читались бы вертикально, а глаз идёт по горизонтали.
+            rows = min(SHOP_ROWS, len(goods)) or 1
+            columns = (len(goods) + rows - 1) // rows
+            grid = tk.Frame(self.shop_body, bg="#11141a")
+            grid.pack(fill="both", expand=True)
+            for index, entry in enumerate(goods):
+                self._shop_cell(grid, entry, index % columns, index // columns)
+        # Высота полосы считается по числу рядов: полка не должна отнимать у текста
+        # больше, чем ей нужно. Ширину не задаём вовсе — pack растянет на всю сцену.
+        head_h = 30
+        self.shop_wrap.configure(height=head_h + rows * (SHOP_CELL + SHOP_PRICE_H + SHOP_GAP) + 12)
+        try:
+            self.shop_wrap.pack(side="top", fill="x", before=self.story, pady=(0, 6))
+        except tk.TclError:
+            return
+        self._shop_shown = True
+
+    def _shop_cell(self, grid, entry, column, row):
+        """Один товар на полке: крупный квадрат, под ним цена и остаток.
+
+        Серый квадрат означает «не по карману или кончилось», и признак приходит от
+        сервера полем affordable: кошелёк хранится в медяках, клиент единиц не знает
+        и считать доступность сам не должен. Тот же приём, что у заклинаний без манны.
+
+        Цена и остаток стоят ПОД квадратом обычными подписями, а не в тултипе: игрок
+        сравнивает цены глазами, и заставлять его наводиться на каждый товар значило бы
+        превращать покупку в перебор.
+        """
+        name = str(entry.get("name") or "")
+        ok = bool(entry.get("affordable"))
+        count = entry.get("count") or 0
+        holder = tk.Frame(grid, bg="#11141a")
+        holder.grid(row=row, column=column, padx=SHOP_GAP // 2, pady=(4, 0), sticky="n")
+        cell = tk.Frame(holder, width=SHOP_CELL, height=SHOP_CELL,
+                        bg="#2d3440" if ok else "#232833",
+                        highlightthickness=1,
+                        highlightbackground="#d5a85b" if ok else "#39404f")
+        cell.pack()
+        cell.pack_propagate(False)
+        face = tk.Label(cell, text=name[:1].upper(),
+                        fg="#f4f1ea" if ok else "#6b7280",
+                        bg="#2d3440" if ok else "#232833",
+                        font=("Segoe UI", 20, "bold"))
+        face.pack(expand=True, fill="both")
+        face.bind("<Button-1>",
+                  lambda event, item=dict(entry): self.open_shop_menu(event, item))
+        # Название под квадратом: пока вместо картинок стоят инициалы, без подписи
+        # витрина превращается в набор букв. Обрезается по ширине квадрата.
+        tk.Label(holder, text=name[:11], fg="#aeb6c5" if ok else "#6b7280", bg="#11141a",
+                 font=("Segoe UI", 7)).pack()
+        tk.Label(holder,
+                 text=str(entry.get("price_text") or "") if count else "кончился",
+                 fg="#d5a85b" if ok else "#6b7280", bg="#11141a",
+                 font=("Segoe UI", 9, "bold")).pack()
+        line = "\u2500" * 22
+        left = "кончился" if not count else f"осталось {count} шт"
+        why = "" if ok else ("\nНе хватает денег" if count else "")
+        Tooltip(face, f"{name}\n{line}\nЦена: {entry.get('price_text')}\n{left}\n{line}\n"
+                      f"{entry.get('description') or 'описания нет'}{why}\n{line}\n"
+                      f"Клик — купить")
+
+    def open_shop_menu(self, event, entry):
+        """Меню товара: купить. Отдельным меню, а не мгновенной покупкой по клику.
+
+        Клик покупает сразу только в играх, где покупку легко отменить. Здесь деньги
+        списываются насовсем, и промах мышью стоил бы игроку зелья, поэтому между
+        кликом и сделкой стоит один осознанный шаг — как у предметов в сумке.
+        """
+        name = str(entry.get("name") or "").strip()
+        if not name:
+            return
+        menu = tk.Menu(self.root, tearoff=0, bg="#20252f", fg="#f4f1ea",
+                       activebackground="#4d7cfe", activeforeground="white",
+                       font=("Segoe UI", 9))
+        if entry.get("affordable"):
+            menu.add_command(label=f"Купить за {entry.get('price_text')}",
+                             command=lambda: self.send(f"/buy {name}"))
+        elif not entry.get("count"):
+            menu.add_command(label="Кончился", state="disabled")
+        else:
+            menu.add_command(label=f"Не хватает денег ({entry.get('price_text')})",
+                             state="disabled")
+        menu.add_separator()
+        menu.add_command(label="Что при себе", command=lambda: self.show_tab("инвентарь"))
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
+    def hide_shop(self):
+        """Убирает полосу витрины. Текст сцены забирает высоту обратно сам.
+
+        Проверка _shop_shown нужна не для скорости: hide_shop зовётся при каждом
+        состоянии, а pack_forget уже убранного кадра ничего не ломает. Она нужна, чтобы
+        не трогать раскладку зря — pack_forget заставляет Tk пересчитать всю колонку,
+        а сцена в этот момент может анимировать карту боя.
+        """
+        if not getattr(self, "_shop_shown", False):
+            return
+        try:
+            self.shop_wrap.pack_forget()
+        except tk.TclError:
+            pass
+        self._shop_shown = False
 
     def reflow_story(self, frame_w, frame_h):
         """Обтекание: строки сцены рядом с картой получают правый отступ.
@@ -2145,6 +2335,27 @@ class DndClient:
             share.add_command(label="некому — ты один", state="disabled")
         menu.add_cascade(label="Передать" + (f" (уже передал «{passed}»)" if passed else ""),
                          menu=share, state="disabled" if passed else "normal")
+        # «Продать» появляется ТОЛЬКО когда торговец рядом (решение пользователя:
+        # «взаимодействие между торговцем и персонажем будет через инвентарь… появляется
+        # дополнительная кнопка продать»). Цена приезжает от сервера списком shop["sell"]:
+        # выкуп считается от книжной цены, и клиент её не знает.
+        #
+        # Пункта нет вовсе, а не серым: серый пункт «Продать» в подземелье выглядел бы
+        # как поломка, тогда как «Передать» серым осмысленно — передача возможна всегда,
+        # просто уже потрачена в этом раунде.
+        shop = self.state.get("shop") if isinstance(self.state, dict) else None
+        offers = (shop or {}).get("sell") if isinstance(shop, dict) else None
+        offer = next((entry for entry in (offers if isinstance(offers, list) else [])
+                      if isinstance(entry, dict) and entry.get("name") == name), None)
+        if isinstance(shop, dict) and shop.get("trader"):
+            if offer is not None:
+                menu.add_command(
+                    label=f"Продать {shop['trader']} за {offer.get('price_text')}",
+                    command=lambda: self.send(f"/sell {name}"))
+            else:
+                # Вещь без книжной цены выкупать некому, и это свойство вещи, а не
+                # ситуации: показываем причину, а не прячем пункт.
+                menu.add_command(label="Продать нельзя: нет цены", state="disabled")
         menu.add_separator()
         menu.add_command(label="Выбросить", command=lambda: self.send(f"/drop {name}"))
         try:
@@ -2438,11 +2649,13 @@ class DndClient:
                 tk.Label(card, text=f"состояние: {effects}", justify="left", anchor="w",
                          wraplength=200, fg="#d98f6a", bg="#20252f",
                          font=("Segoe UI", 8)).pack(fill="x")
-            # Золото показываем только когда оно есть: ноль у всех — это норма до
-            # появления торговцев, а не информация.
-            gold = player.get("gold")
-            if isinstance(gold, int) and not isinstance(gold, bool) and gold > 0:
-                tk.Label(card, text=f"золото: {gold}", justify="left", anchor="w",
+            # Кошелёк: строку собирает СЕРВЕР (поле purse, протокол 21). Считать её здесь
+            # нельзя — деньги хранятся в медяках, а клиент единиц не знает; напечатав
+            # число как есть, он завысил бы сумму в сто раз. Показываем только непустой
+            # кошелёк: «пусто» у всех — это норма, а не информация.
+            purse = str(player.get("purse") or "")
+            if purse and purse != "пусто":
+                tk.Label(card, text=f"кошель: {purse}", justify="left", anchor="w",
                          fg="#d5a85b", bg="#20252f",
                          font=("Segoe UI", 8)).pack(fill="x")
             # Сумки в карточке НЕТ (этап 22): она приватна, и своя живёт на вкладке
@@ -2503,10 +2716,15 @@ class DndClient:
                           f"юнитов={len(units)} "
                           f"(врагов {sum(1 for u in units.values() if not u.get('is_player'))}) "
                           f"reach={len(state.get('reach') or [])}")
+                # Витрина уступает место карте: в бою нужны клетки, а не прайс-лист.
+                self.hide_shop()
                 self.draw_battle_map(battle)
-            elif self.battle_canvas is not None:
-                diag.info("карта выключена, панель спрятана")
-                self.hide_battle_map()
+            else:
+                if self.battle_canvas is not None:
+                    diag.info("карта выключена, панель спрятана")
+                    self.hide_battle_map()
+                # Лавка рисуется на освободившемся месте. Пустой shop снимет её сам.
+                self.render_shop(state.get("shop") or {})
             self.set_story(str(state.get("story", "")), str(state.get("private") or ""))
             self.render_players(state.get("players"))
             self.render_knowledge(state.get("knowledge"))
