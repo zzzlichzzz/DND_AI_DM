@@ -1623,10 +1623,15 @@ def default_battle():
     initiative — групповая инициатива стороны (см. roll_initiative). Пустой словарь
     значит «ещё не кидали»: бой без инициативы играется как до этапа 19г, и это важно
     для старых сейвов, где поля просто нет.
+
+    fallen — павшие в ЭТОМ бою: [{"name", "source"}]. Список ведёт apply_unit_hp, читает
+    добыча в конце схватки (этап 23). Живёт в сейве, а не в памяти сервера, в отличие от
+    battle_had_foes: перезапуск посреди боя не должен отбирать у отряда добычу с тех,
+    кого он уже уложил.
     """
     return {"active": False, "ready": False, "width": 20, "height": 20,
             "walls": [], "terrain": {},
-            "units": {}, "initiative": {}}
+            "units": {}, "initiative": {}, "fallen": []}
 
 
 # Кто действует первым. Строки, а не флаг: в промпт и в объявление уходит слово, и третья
@@ -1780,7 +1785,30 @@ def clean_battle(value):
     return {"active": active, "ready": bool(value.get("ready")),
             "width": width, "height": height,
             "walls": walls, "terrain": terrain, "units": units,
-            "initiative": clean_initiative(value.get("initiative"))}
+            "initiative": clean_initiative(value.get("initiative")),
+            "fallen": clean_fallen(value.get("fallen"))}
+
+
+def clean_fallen(value):
+    """Павшие в этом бою: [{"name", "source"}]. Мусор молча отбрасывается.
+
+    Источник чистится по закрытому списку (LOOT_SOURCES): подложенное в сейв слово
+    иначе доехало бы до loot_pool и выбрало пул мимо и бестиария, и тиров.
+    Имя без источника законно — это враг из бестиария или старый сейв, где поля не было.
+    """
+    if not isinstance(value, list):
+        return []
+    clean = []
+    for entry in value[:LOOT_MAX_FALLEN]:
+        if not isinstance(entry, dict):
+            continue
+        name = " ".join(str(entry.get("name") or "").split())[:32]
+        if not name:
+            continue
+        source = str(entry.get("source") or "").strip()
+        clean.append({"name": name,
+                      "source": source if source in LOOT_SOURCES else ""})
+    return clean
 
 
 def apply_map_block(battle, proposal, keep_players=True, allow_resize=False, level=1):
@@ -1946,9 +1974,11 @@ def apply_map_block(battle, proposal, keep_players=True, allow_resize=False, lev
         # успел ли кто-то по нему попасть.
         traits = enemy.get("traits") if isinstance(enemy.get("traits"), str) else ""
         stats = enemy_stats(name, traits, traits, level)
+        # source остаётся В ЮНИТЕ (этап 23): по нему добыча узнаёт пул незнакомого
+        # существа. Раньше поле выбрасывалось как отчётное, и тир, названный моделью
+        # один раз в блоке КАРТА, терялся навсегда.
         units[name] = {"pos": [spot[0], spot[1]], "speed": BATTLE_DEFAULT_SPEED,
-                       "is_player": False,
-                       **{key: value for key, value in stats.items() if key != "source"}}
+                       "is_player": False, **stats}
         report.setdefault("stats", {})[name] = stats["source"]
         report["enemies"] += 1
     battle["units"] = units
@@ -2908,6 +2938,12 @@ def clean_unit_combat(unit):
     # святая вода спрашивает его каждый бросок (см. unit_undead).
     if "undead" in unit:
         clean["undead"] = bool(unit.get("undead"))
+    # Откуда взяты числа: «bestiary» или тир словом. Тоже свойство существа, и тоже
+    # нужно переживать сейв — по нему добыча узнаёт пул незнакомого врага (loot_pool).
+    # Тир модель называет ОДИН РАЗ, в блоке КАРТА, и восстановить его потом нечем.
+    source = str(unit.get("source") or "").strip()
+    if source in LOOT_SOURCES:
+        clean["source"] = source
 
     def _number(field, low, high):
         value = unit.get(field)
@@ -3042,15 +3078,20 @@ def spell_save_dc(player):
 # save — ОДИН модификатор спасброска на все виды (этап 21, вариант Б). Растёт вместе с
 # угрозой, но медленно: разница между слабым и вожаком должна быть в здоровье и уроне,
 # а не в том, что вожак перестаёт бояться Огненного шара.
+#
+# loot и gold — добыча (этап 23). Пул незнакомого существа берётся по тиру ровно так же,
+# как его hp и КД: тир — это запас на случай, когда карточки нет. Подробнее у LOOT_POOL.
 ENEMY_TIERS = {
     "слабый": {"hp": 4, "hp_per_level": 1, "ac": 11, "attack": 2, "damage": "1d6",
-               "save": 0},
+               "save": 0, "loot": (("факел", 15),), "gold": "1d4"},
     "обычный": {"hp": 8, "hp_per_level": 2, "ac": 13, "attack": 3, "damage": "1d8",
-                "save": 1},
+                "save": 1, "loot": (("факел", 20), ("фляга масла", 10)), "gold": "1d6"},
     "сильный": {"hp": 15, "hp_per_level": 3, "ac": 15, "attack": 5, "damage": "2d6",
-                "save": 2},
+                "save": 2, "loot": (("зелье лечения", 15), ("фляга масла", 15)),
+                "gold": "2d6"},
     "вожак": {"hp": 25, "hp_per_level": 5, "ac": 16, "attack": 6, "damage": "2d8",
-              "save": 3},
+              "save": 3, "loot": (("зелье лечения", 30), ("воровские инструменты", 15)),
+              "gold": "3d6"},
 }
 DEFAULT_TIER = "обычный"
 # Синонимы тиров: модель называет угрозу своими словами, и «главарь» с «вожаком» —
@@ -3089,28 +3130,44 @@ _ROLE_SYNONYMS = {
 # Пополняется свободно — это словарь, а не код.
 BESTIARY = {
     "гоблин": {"hp": 7, "ac": 15, "attack": 4, "damage": "1d6+2", "role": ROLE_MELEE,
-               "save": 2},
+               "save": 2, "loot": (("факел", 25), ("фляга масла", 10)), "gold": "1d4"},
     "скелет": {"hp": 13, "ac": 13, "attack": 4, "damage": "1d6+2", "role": ROLE_MELEE,
                "save": 2, "undead": True},
     "зомби": {"hp": 22, "ac": 8, "attack": 3, "damage": "1d6+1", "role": ROLE_MELEE,
               "save": -2, "undead": True},
     "орк": {"hp": 15, "ac": 13, "attack": 5, "damage": "1d12+3", "role": ROLE_MELEE,
-            "save": 1},
+            "save": 1, "loot": (("фляга масла", 20), ("зелье лечения", 10)),
+            "gold": "1d6"},
     "волк": {"hp": 11, "ac": 13, "attack": 4, "damage": "2d4+2", "role": ROLE_MELEE,
              "save": 2},
     "крыса": {"hp": 1, "ac": 10, "attack": 0, "damage": "1d4", "role": ROLE_MELEE,
               "save": 0},
     "бандит": {"hp": 11, "ac": 12, "attack": 3, "damage": "1d6+1", "role": ROLE_MELEE,
-               "save": 1},
+               "save": 1, "loot": (("воровские инструменты", 25), ("зелье лечения", 15)),
+               "gold": "2d6"},
     "огр": {"hp": 59, "ac": 11, "attack": 6, "damage": "2d8+4", "role": ROLE_MELEE,
-            "save": -1},
+            "save": -1, "loot": (("зелье лечения", 20),), "gold": "2d6"},
     "тролль": {"hp": 84, "ac": 15, "attack": 7, "damage": "2d6+4", "role": ROLE_MELEE,
-               "save": 1},
+               "save": 1, "loot": (("зелье лечения", 30),), "gold": "3d6"},
     "гоблин-лучник": {"hp": 7, "ac": 15, "attack": 4, "damage": "1d6+2",
-                      "role": ROLE_RANGED, "save": 2},
+                      "role": ROLE_RANGED, "save": 2,
+                      "loot": (("факел", 20),), "gold": "1d4"},
     "утопленник": {"hp": 22, "ac": 8, "attack": 3, "damage": "1d6+1",
                    "role": ROLE_MELEE, "save": -2, "undead": True},
 }
+# Пулы добычи (этап 23) стоят ЗДЕСЬ, у записи существа, а не у сцены: гоблин роняет то,
+# что носил гоблин, независимо от того, где его встретили. Формат — (название каталога,
+# шанс в процентах); монеты формулой кубиков, потому что «пара монет» это разброс,
+# а не константа.
+#
+# Отсутствие полей loot и gold — НЕ пропуск, а решение: у нежити и зверей взять нечего.
+# Пустой пул обязан быть нормальным исходом, иначе за десять боёв отряд обрастает мусором
+# (см. DESIGN, «Добыча с павших противников»).
+#
+# Названия только из ITEM_CATALOG: вещь вне каталога легла бы в сумку без поведения,
+# и применить её было бы нельзя. Это проверяется тестом по всем пулам сразу, а не
+# доверием к глазам — оружия в каталоге пока нет вовсе, и «ржавый кинжал» из наброска
+# ждёт этапа с уроном предметами.
 
 
 def unit_undead(unit, name=""):
@@ -3208,6 +3265,161 @@ def enemy_stats(name, tier=None, role=None, level=1):
                  "save": row.get("save", 0),
                  "ranged": enemy_role(role) == ROLE_RANGED, "source": key}
     return clean_unit_combat({**stats, "max_hp": stats["hp"]}) | {"source": stats["source"]}
+
+
+# ---------------------------------------------------------------------------
+# Добыча с павших (этап 23). Единственный способ получить вещь без хоста: этап 22 отобрал
+# предметы у рассказчика целиком, а торговцев ещё нет. Решает добычу КОД — и это не
+# перестраховка, а тот же инвариант, что в уроне: модель получает готовый факт и
+# описывает его.
+#
+# Ни одного нового пути в сумку: набор уходит через apply_items, как /give и /pass.
+# ---------------------------------------------------------------------------
+
+# Сколько павших помнит один бой. Потолок нужен потому, что список живёт в сейве: схватка
+# с двадцатью скелетами не должна раздувать файл, а добыча с двадцать первого ничего
+# не решает.
+LOOT_MAX_FALLEN = 40
+# Потолок предметов в одном наборе добычи. Пятеро павших с полными пулами дали бы
+# десяток вещей на четверых игроков, и половина всё равно не влезла бы в сумки.
+LOOT_ITEMS_MAX = 8
+# Законные источники боевых чисел: так подписывает их enemy_stats. Добыча читает эту
+# подпись у юнита, чтобы узнать пул незнакомого существа по тиру.
+LOOT_SOURCES = ("bestiary",) + tuple(ENEMY_TIERS)
+
+
+def unit_loot_source(unit):
+    """Откуда у этого юнита числа: «bestiary» или слово тира. Пустая строка — неизвестно.
+
+    Нужно добыче: пул незнакомого существа берётся ПО ТИРУ, а тир известен только в момент
+    постройки поля (модель назвала его словом в блоке КАРТА). Поэтому источник переезжает
+    в юнит сразу, как признак нежити, и переживает перезагрузку сейва.
+
+    Без этого поля вожак ронял бы добычу рядового: имени его в бестиарии нет, и код
+    молча падал бы в тир по умолчанию — то есть выдавал бы неверный ответ вместо
+    честного «не знаю».
+    """
+    if not isinstance(unit, dict):
+        return ""
+    source = str(unit.get("source") or "").strip()
+    return source if source in LOOT_SOURCES else ""
+
+
+def loot_pool(name, source=""):
+    """Пул добычи существа: (кортеж (название, шанс в процентах), формула золота).
+
+    Порядок источников тот же, что у боевых чисел (enemy_stats): бестиарий по ИМЕНИ
+    сильнее таблицы тиров. «Гоблин 2» и «Скелет-стражник» узнаются тем же
+    bestiary_entry, который дал им hp.
+
+    Незнакомое существо получает пул по тиру — ровно как hp и КД. Неизвестный тир
+    (старый сейв, где поля source ещё нет) падает в DEFAULT_TIER: пустой пул был бы
+    тише, но и беднее, а тир по умолчанию — то же приближение, которым уже живут числа.
+
+    Пустой пул — ЗАКОННЫЙ ответ: у нежити и зверей взять нечего, и это записано
+    отсутствием полей в BESTIARY, а не особым случаем здесь.
+    """
+    known = bestiary_entry(name)
+    if known:
+        entry = known
+    else:
+        entry = ENEMY_TIERS[enemy_tier(source) if source in ENEMY_TIERS else DEFAULT_TIER]
+    pool = entry.get("loot") or ()
+    clean = tuple((str(item), int(chance)) for item, chance in pool
+                  if isinstance(item, str) and isinstance(chance, int)
+                  and not isinstance(chance, bool) and 0 < chance <= 100)
+    gold = entry.get("gold")
+    return clean, (gold if isinstance(gold, str) and "d" in gold else "")
+
+
+def roll_loot(fallen, rng=None, roller=None):
+    """Бросает добычу по пулам павших. Возвращает {"items": [названия], "gold": int}.
+
+    Кубик кидает сервер, а не модель, по той же причине, по которой сервер кидает урон:
+    иначе находка была бы литературным приёмом и случалась бы там, где интереснее сюжету.
+
+    Повторы в списке НЕ склеиваются здесь: два факела с двух гоблинов — это два заряда,
+    и складывать их умеет apply_items. Своей арифметики зарядов у добычи быть не должно.
+
+    Названия проверяются по каталогу (item_info): пул с опечаткой уронил бы в сумку вещь
+    без поведения, и применить её было бы нельзя. Молча, а не отказом — тест по всем
+    пулам сразу сторожит сами записи.
+    """
+    source = rng or random
+    items = []
+    gold = 0
+    for record in (fallen if isinstance(fallen, list) else [])[:LOOT_MAX_FALLEN]:
+        if not isinstance(record, dict):
+            continue
+        name = " ".join(str(record.get("name") or "").split())
+        if not name:
+            # Запись без имени — мусор из сейва, а не безымянное существо. Тир по
+            # умолчанию тут был бы хуже пропуска: правка файла руками начала бы
+            # приносить добычу из ниоткуда.
+            continue
+        pool, gold_formula = loot_pool(name, record.get("source") or "")
+        for name, chance in pool:
+            if len(items) >= LOOT_ITEMS_MAX:
+                break
+            if item_info(name) is None:
+                continue
+            if source.randint(1, 100) <= chance:
+                items.append(item_info(name)["name"])
+        if gold_formula:
+            total, _dice = roll_damage(gold_formula, roller)
+            gold += max(0, total)
+    return {"items": items, "gold": clean_gold(gold)}
+
+
+def split_loot(items, names):
+    """Делит набор ПО ОДНОМУ ПРЕДМЕТУ по кругу. Возвращает {имя: [названия]}.
+
+    По кругу, а не всё первому: добыча общая, и «кто первый в словаре» — не правило.
+    Мешка отряда в схеме нет, и заводить его ради добычи значило бы второе хранилище
+    предметов через полгода после того, как их свели в одно (этап 22).
+
+    Пустой список имён отдаёт пустое распределение: решать, что делать с добычей, когда
+    все лежат, — дело вызывающего, а не деления.
+    """
+    share = {}
+    names = [name for name in (names if isinstance(names, list) else []) if name]
+    if not names:
+        return share
+    for index, item in enumerate(items if isinstance(items, list) else []):
+        share.setdefault(names[index % len(names)], []).append(item)
+    return share
+
+
+def split_gold(amount, names):
+    """Делит монеты поровну, остаток первому. Возвращает {имя: сколько}.
+
+    Остаток первому, а не в воздух: семь монет на двоих — это четыре и три, а не три
+    и три с двумя потерянными. Порядок имён задаёт вызывающий, и он же несёт смысл
+    «первый» — у нас это порядок фигурок на карте.
+    """
+    names = [name for name in (names if isinstance(names, list) else []) if name]
+    amount = clean_gold(amount)
+    if not names or not amount:
+        return {}
+    each, extra = divmod(amount, len(names))
+    share = {name: each for name in names}
+    if extra:
+        share[names[0]] += extra
+    return {name: value for name, value in share.items() if value}
+
+
+def grant_gold(player, amount):
+    """ЕДИНСТВЕННЫЙ путь пополнения кошелька. Возвращает, сколько легло.
+
+    Отдельной функцией по той же причине, по которой apply_items — единственный путь
+    в сумку: торговля придёт следующим пунктом плана, и два места, прибавляющих золото,
+    разъехались бы в потолке (clean_gold режет по 999999).
+    """
+    if not isinstance(player, dict):
+        return 0
+    was = clean_gold(player.get("gold"))
+    player["gold"] = clean_gold(was + clean_gold(amount))
+    return player["gold"] - was
 
 
 # ---------------------------------------------------------------------------
@@ -3408,6 +3620,12 @@ def apply_unit_hp(battle, name, delta):
     Снятие с поля живёт здесь, а не в сервере, ровно по той же причине, по которой
     apply_hp держит машину состояний: иначе «убит» и «исчез с карты» разъехались бы,
     и мёртвый враг остался бы стоять препятствием.
+
+    Здесь же павший ЗАПИСЫВАЕТСЯ в battle["fallen"] (этап 23): добыча считается в конце
+    боя, а к тому моменту юнита в units уже нет — его снял этот самый вызов. Список
+    ведётся ЗДЕСЬ, а не на четырёх местах, откуда врагу наносят урон (удар, площадь,
+    склянка, реакция), потому что пятое такое место однажды появилось бы без записи,
+    и добыча с убитого им врага молча пропала бы.
     """
     units = (battle or {}).get("units") if isinstance(battle, dict) else None
     unit = units.get(name) if isinstance(units, dict) else None
@@ -3428,6 +3646,11 @@ def apply_unit_hp(battle, name, delta):
     result = {"ok": True, "name": name, "delta": delta, "was": was, "hp": now,
               "max_hp": top, "dead": now <= 0}
     if now <= 0:
+        # Имя и ИСТОЧНИК чисел: по источнику loot_pool узнаёт пул незнакомого существа.
+        # Записывается до pop, потому что после него спрашивать уже некого.
+        fallen = battle.setdefault("fallen", [])
+        if isinstance(fallen, list) and len(fallen) < LOOT_MAX_FALLEN:
+            fallen.append({"name": name, "source": unit_loot_source(unit)})
         units.pop(name, None)
     return result
 

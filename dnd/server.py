@@ -50,6 +50,7 @@ try:
                         use_inventory, unit_undead, roll_damage,
                         apply_map_block, MAP_BUILD_ATTEMPTS, player_start_cells,
                         apply_unit_hp, enemy_stats, party_level, resolve_attack,
+                        clean_fallen, roll_loot, split_loot, split_gold, grant_gold,
                         can_attack, attack_reach, cell_distance, is_enemy_unit,
                         can_reach_cell, area_cells, units_in_area, match_spell,
                         spell_save_dc, unit_save_bonus, can_cast,
@@ -103,6 +104,7 @@ except ImportError:
                        use_inventory, unit_undead, roll_damage,
                        apply_map_block, MAP_BUILD_ATTEMPTS, player_start_cells,
                        apply_unit_hp, enemy_stats, party_level, resolve_attack,
+                       clean_fallen, roll_loot, split_loot, split_gold, grant_gold,
                        can_attack, attack_reach, cell_distance, is_enemy_unit,
                        can_reach_cell, area_cells, units_in_area, match_spell,
                        spell_save_dc, unit_save_bonus, can_cast,
@@ -1769,6 +1771,10 @@ class GameServer:
             return f"{actor} выдал {name}: {goods}"
         if change.get("source") == "drop":
             return f"{name} избавился от предмета: {goods}"
+        if change.get("source") == "loot":
+            # Добыча без «кто выдал»: её выдала игра, а не человек за столом, и подставлять
+            # сюда имя хоста значило бы врать о происхождении вещи.
+            return f"{name} обыскал павших: {goods}"
         if change.get("source") == "pass":
             # Передача — единственный источник, где важны ОБА участника: игрок должен
             # видеть, к кому вещь ушла, иначе «Аня теряет зелье» читается как потеря.
@@ -2198,6 +2204,8 @@ class GameServer:
             # сам по себе. См. battle_finished — без этого сброса ручной старт закрывался
             # бы первым же раундом, если прошлая схватка успела оставить признак.
             self.battle_had_foes = False
+            # Павшие прошлой схватки в новую не переносятся: добыча за них уже выдана.
+            srv_battle["fallen"] = []
             srv_battle["units"] = {n: u for n, u in (srv_battle.get("units") or {}).items()
                                    if u.get("is_player")}
             # Лог прошлой схватки в новую не переносится: он память ОБ ЭТОМ бое, и
@@ -2230,6 +2238,11 @@ class GameServer:
             # счётчики и тип сцены снимаются в close_battle. Хост вправе закончить бой
             # при живых противниках — это его стол, и код ему не судья; в отличие от
             # модели, которой мирный тип при живых врагах не принимается.
+            #
+            # Добыча тут НЕ выдаётся, и это правило, а не пропуск: /battle end при живых
+            # врагах — это отряд ушёл, а обыскивать тела под носом у живых противников
+            # нельзя. Победа же по факту (все враги пали) идёт другим путём, через
+            # close_if_won, и там добыча выдаётся до close_battle.
             calmed = self.close_battle()
             save_state(self.state)
             await self.system(f"{name} завершил бой на карте."
@@ -2352,10 +2365,11 @@ class GameServer:
                                      "message": f"Клетка вне карты {width}×{height}."})
             return
         stats = enemy_stats(enemy_name, level=self.battle_level(battle))
+        # source остаётся в юните: добыча читает его, чтобы узнать пул врага, которого
+        # нет в бестиарии (этап 23). Хост ставит врагов руками, и его противники не
+        # должны быть беднее расставленных моделью.
         battle["units"][enemy_name] = {"pos": [tx, ty], "is_player": False,
-                                       "speed": speed,
-                                       **{key: value for key, value in stats.items()
-                                          if key != "source"}}
+                                       "speed": speed, **stats}
         save_state(self.state)
         await self.system(f"{name} ставит {enemy_name} на [{tx}, {ty}] "
                           f"({stats['hp']} хп, КД {stats['ac']}).")
@@ -3484,7 +3498,11 @@ class GameServer:
         """
         if not self.battle_finished():
             return False
-        fallen = self.close_battle()
+        # Добыча считается ДО close_battle: он стирает список павших вместе с остальным
+        # состоянием одного боя. И до объявления победы — рассказчик должен получить оба
+        # факта разом, иначе он опишет победу в одном раунде, а находку в следующем.
+        loot = await self.award_loot()
+        calmed = self.close_battle()
         save_state(self.state)
         diag.info(f"бой окончен по факту в раунде {round_number}: "
                   f"живых противников на поле нет")
@@ -3493,9 +3511,105 @@ class GameServer:
         self.remember_mechanics("Противников на поле больше нет — бой закончен. "
                                 "Опиши, чем кончилась схватка и что видят герои "
                                 "теперь, и не вводи новых врагов.")
+        # Добыча — ОТДЕЛЬНАЯ строка, а не хвост победной. clean_mechanics режет каждую
+        # запись по MECHANICS_CHARS, и склеенная строка теряла бы конец: у четверых
+        # игроков перечень находок в один предел не влезает, а обрезка съела бы именно
+        # его. Обе строки едут в ОДНОМ промпте, так что рассказчик видит их разом.
+        if loot:
+            self.remember_mechanics(loot)
         await self.system("Противников на поле не осталось: бой окончен."
-                          + (f" Тип сцены: {fallen}." if fallen else ""))
+                          + (f" Тип сцены: {calmed}." if calmed else ""))
         return True
+
+    async def award_loot(self):
+        """Добыча с павших этого боя. Возвращает готовый факт для рассказчика или "".
+
+        Порядок «модель предлагает — код решает» здесь вырожден: модель не предлагает
+        вовсе, она ОПИСЫВАЕТ посчитанное. Ровно как с уроном, и по той же причине —
+        иначе находка случалась бы там, где интереснее сюжету.
+
+        Предметы идут ЕДИНСТВЕННЫМ путём (apply_items), монеты — единственным путём
+        (grant_gold). Делятся по одному предмету на игрока В СОЗНАНИИ: лежачий не шарит
+        по карманам, и мешка отряда в схеме нет (этап 22 свёл предметы в одно хранилище,
+        и заводить второе ради добычи значило бы отменять то решение).
+
+        Отказ по сумке не выбрасывает вещь сразу: она предлагается остальным. Полная
+        сумка одного рядом с пустой сумкой другого — не причина терять находку, а
+        причина отдать её тому, кому есть куда положить. Что не взял НИКТО, остаётся
+        на телах и называется в факте: молча переполнять предел нельзя, а молча терять
+        вещь — тем более.
+        """
+        battle = self.state.get("battle") or {}
+        fallen = clean_fallen(battle.get("fallen"))
+        if not fallen:
+            return ""
+        haul = roll_loot(fallen)
+        # Получатели — те, кто стоял на карте и в сознании. Порядок фигурок, а не порядок
+        # словаря игроков: «первый» в делении золота должен значить что-то игровое.
+        takers = [unit_name for unit_name, unit in (battle.get("units") or {}).items()
+                  if isinstance(unit, dict) and unit.get("is_player")
+                  and can_act(self.state["players"].get(unit_name) or {})]
+        if not takers:
+            # Все лежат: добыча не пропадает, но и не появляется в сумках сама. Это
+            # честнее, чем вложить меч в руку человеку без сознания.
+            if haul["items"] or haul["gold"]:
+                return ("На телах есть чем поживиться, но все герои без сознания — "
+                        "добыча осталась лежать.")
+            return ""
+        got = {}
+        left = []
+
+        def hand(taker, item):
+            """Пробует отдать вещь одному игроку. Возвращает название, если легла."""
+            player = self.state["players"].get(taker)
+            if not isinstance(player, dict):
+                return ""
+            player["inventory"], changes = apply_items(
+                player["inventory"], [{"add": True, "item": item}])
+            done = [change for change in changes if change["ok"]]
+            return done[0]["item"] if done else ""
+
+        for taker, items in split_loot(haul["items"], takers).items():
+            for item in items:
+                # Свой ход первым, остальные — по кругу от него: правило деления
+                # остаётся «по одному каждому», а отказ не превращается в потерю.
+                order = [taker] + [other for other in takers if other != taker]
+                for candidate in order:
+                    placed = hand(candidate, item)
+                    if placed:
+                        got.setdefault(candidate, []).append(placed)
+                        break
+                else:
+                    left.append(item)
+        coins = split_gold(haul["gold"], takers)
+        for taker, amount in coins.items():
+            grant_gold(self.state["players"].get(taker) or {}, amount)
+        if not got and not coins and not left:
+            return ""
+        save_state(self.state)
+        await self.announce_items([{"name": taker, "add": True, "items": items,
+                                    "actor": "", "source": "loot"}
+                                   for taker, items in got.items()])
+        if coins:
+            await self.system("Монеты с павших: "
+                              + ", ".join(f"{taker} +{amount}"
+                                          for taker, amount in coins.items()) + ".")
+        await self.send_state()
+        # Факт рассказчику: перечислением, чтобы он описал ИМЕННО это. Запрет стоит
+        # первым, до имён: clean_mechanics режет хвост, и терять он должен название
+        # предмета, а не правило (тот же порядок, что в факте о площади).
+        parts = []
+        if got:
+            parts.append("; ".join(f"{taker}: {', '.join(items)}"
+                                   for taker, items in got.items()))
+        if coins:
+            parts.append(f"монет {sum(coins.values())}")
+        if left:
+            parts.append(f"осталось лежать на телах: {', '.join(left)}")
+        if not parts:
+            return ""
+        return ("На телах нашли ровно это, НЕ добавляй других находок: "
+                + ". ".join(parts) + ".")
 
     def close_battle(self):
         """Снимает бой: карта уходит с экрана, инициатива стирается, сцена мирная.
@@ -3516,6 +3630,10 @@ class GameServer:
         # Инициатива живёт ровно один бой: следующая схватка кидает свою. Иначе прошлый
         # бросок молча решал бы порядок в новом бою.
         battle["initiative"] = {}
+        # Павшие — память ОБ ЭТОМ бое, как и журнал: добыча за них уже выдана (award_loot
+        # зовётся до close_battle), и уносить список в следующую схватку значило бы
+        # выдать её второй раз.
+        battle["fallen"] = []
         self.battle_had_foes = False
         self.map_attempts = 0
         self.enemy_intents.clear()
@@ -3889,6 +4007,9 @@ class GameServer:
                         # относится к ОДНОЙ схватке, иначе следующий бой закрылся бы сам
                         # ещё до того, как модель успела расставить врагов.
                         self.battle_had_foes = False
+                        # Павшие прошлой схватки в новую не переносятся — по той же
+                        # причине, по которой стирается её журнал: добыча за них выдана.
+                        battle["fallen"] = []
                         battle["walls"] = []
                         battle["terrain"] = {}
                         # Враги прошлого боя уходят с поля: их убили или от них ушли.
