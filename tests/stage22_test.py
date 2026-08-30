@@ -356,7 +356,8 @@ async def scenario():
           mine["inventory"])
     check("в записи есть всё для отрисовки и ничего лишнего",
           all(set(entry) == {"name", "uses", "kind", "description", "target", "range",
-                             "throwable"} for entry in mine["inventory"]),
+                             "throwable", "slot", "equipped", "damage_text", "ac_text"}
+              for entry in mine["inventory"]),
           mine["inventory"][0])
     check("сумка вырезана из ВСЕХ публичных карточек, включая свою",
           all(card["inventory"] == [] for card in mine["players"].values()),

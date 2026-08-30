@@ -31,8 +31,18 @@ try:
                         HP_NOT_DYING, HP_NO_CHANGE,
                         HP_TOO_BIG, ITEM_AMBIGUOUS, ITEM_CHARS, ITEM_DUPLICATE, ITEM_FULL,
                         ITEM_MISSING, ITEM_TOO_MANY, ITEM_NEEDS_TARGET,
+                       ITEM_NEEDS_EQUIP, ITEM_NOT_USABLE,
+                        ITEM_NEEDS_EQUIP, ITEM_NOT_USABLE,
                         ITEM_THROW, ITEM_HEAL, ITEM_CURE, ITEM_LIGHT, ITEM_TOOL,
-                        ITEM_CATALOG, ITEM_USES_MAX, match_item,
+                        ITEM_WEAPON, ITEM_ARMOR, ITEM_SHIELD, ITEM_AMMO,
+                        ITEM_CATALOG, ITEM_USES_MAX, item_uses_max, match_item,
+                        AMMO_USES_MAX, HEAVY_ARMOR_SPEED_PENALTY,
+                        EQUIP_SLOTS, SLOT_WEAPON, SLOT_ARMOR, SLOT_SHIELD,
+                        EQUIP_MISSING, EQUIP_NOT_WEARABLE, EQUIP_ALREADY,
+                        EQUIP_TWO_HANDED, EQUIP_NOT_WORN,
+                        equip_item, unequip_item, item_slot, worn_line, worn_items,
+                        worn_name, worn_info, weapon_ammo, player_speed,
+                        sync_unit_speeds, unit_damage_formula,
                         PLAYER_TEXT_LIMITS, EVENT_TITLE_CHARS,
                         INVENTORY_LIMIT, KNOWLEDGE_LIMIT, STATS_BAD_CODE,
                         STATS_BAD_SET, STATS_BAD_VALUE, STATS_LOCKED, STATS_NO_OFFER,
@@ -90,7 +100,15 @@ except ImportError:
                        HP_TOO_BIG, ITEM_AMBIGUOUS, ITEM_CHARS, ITEM_DUPLICATE, ITEM_FULL,
                        ITEM_MISSING, ITEM_TOO_MANY, ITEM_NEEDS_TARGET,
                        ITEM_THROW, ITEM_HEAL, ITEM_CURE, ITEM_LIGHT, ITEM_TOOL,
-                       ITEM_CATALOG, ITEM_USES_MAX, match_item,
+                       ITEM_WEAPON, ITEM_ARMOR, ITEM_SHIELD, ITEM_AMMO,
+                       ITEM_CATALOG, ITEM_USES_MAX, item_uses_max, match_item,
+                       AMMO_USES_MAX, HEAVY_ARMOR_SPEED_PENALTY,
+                       EQUIP_SLOTS, SLOT_WEAPON, SLOT_ARMOR, SLOT_SHIELD,
+                       EQUIP_MISSING, EQUIP_NOT_WEARABLE, EQUIP_ALREADY,
+                       EQUIP_TWO_HANDED, EQUIP_NOT_WORN,
+                       equip_item, unequip_item, item_slot, worn_line, worn_items,
+                       worn_name, worn_info, weapon_ammo, player_speed,
+                       sync_unit_speeds, unit_damage_formula,
                        PLAYER_TEXT_LIMITS, EVENT_TITLE_CHARS,
                        INVENTORY_LIMIT, KNOWLEDGE_LIMIT, STATS_BAD_CODE,
                        STATS_BAD_SET, STATS_BAD_VALUE, STATS_LOCKED, STATS_NO_OFFER,
@@ -151,6 +169,8 @@ HELP_TEXT = ("/go начать раунд, не дожидаясь осталь�
              "/aid ИМЯ помочь умирающему товарищу, "
              "/give ИМЯ ПРЕДМЕТ [N] выдать предмет (хост), /pass ИМЯ ПРЕДМЕТ передать свой, "
              "/drop ПРЕДМЕТ выбросить свой, /inv своя сумка, "
+             "/equip ПРЕДМЕТ надеть оружие или доспех, /unequip ПРЕДМЕТ|СЛОТ снять, "
+             "/gear что надето, "
              "/shop витрина торговца здесь, /buy [ИМЯ] ПРЕДМЕТ купить, "
              "/sell [ИМЯ] ПРЕДМЕТ продать своё, /trader ИМЯ ТОВАР, ТОВАР открыть лавку (хост), "
              "/traders знакомые торговцы, "
@@ -220,7 +240,13 @@ SHEET_COMMANDS = {"/desc": ("description", "Описание"),
 # готовая строка purse («12 зм 5 см»), и рисовать надо её. Витрина торговца в текущем
 # месте приезжает полем shop ({trader, city, place, persona, purse, goods, sell}) с
 # готовыми ценами и признаком «хватает ли денег»: цены и наличие знает только сервер.
-PROTO_VERSION = 21
+#
+# 22: оружие и доспехи предметами. В карточке игрока приехало поле worn (надетое строкой),
+# а ac теперь считается от доспеха, а не от одной Ловкости. В записях сумки появились
+# slot, equipped и готовые подписи damage_text/ac_text. Старая сборка показала бы КД
+# от доспеха, но не дала бы его надеть и снять: пунктов меню у неё нет, а подпись
+# «выпить» для меча читалась бы как поломка.
+PROTO_VERSION = 22
 # Пределы, которые клиент должен знать до ввода, одним сообщением с числами. Схему полей
 # сервер НЕ присылает — но без чисел клиент разрешит 400 символов, сервер молча обрежет
 # до 120, и игрок потеряет хвост, не поняв почему.
@@ -278,6 +304,9 @@ CLIENT_FIELDS = ("round", "story", "players", "premise", "scene_type", "battle")
 COMMAND_META = {
     "/go": True, "/roll": True, "/secret": False, "/use": False,
     "/give": True, "/pass": False, "/drop": False, "/inv": True,
+    # Надеть и снять — поступок персонажа: доспех без сознания не застёгивают. /gear
+    # только смотрит и потому разрешён лежачему, как /inv.
+    "/equip": False, "/unequip": False, "/gear": True,
     "/buy": False, "/sell": False, "/shop": True, "/trader": True, "/traders": True,
     "/debug": True,
     "/desc": True, "/traits": True, "/skills": True, "/mood": True,
@@ -524,6 +553,12 @@ class GameServer:
                 # собирает сервер по той же причине, по которой он считает КД и reach:
                 # правила единиц знает только он, клиент dnd не импортирует.
                 enriched["purse"] = money_line(player.get("gold"))
+                # Надетое СТРОКОЙ («длинный меч, кольчуга, щит»): клиент печатает его
+                # в карточке рядом с КД, потому что КД теперь объясняется доспехом, а не
+                # одной Ловкостью, и число без причины выглядело бы взявшимся из воздуха.
+                # Собирает сервер по тем же слотам, по которым считает КД, — иначе
+                # карточка показывала бы одно, а бросок считался бы от другого.
+                enriched["worn"] = worn_line(player)
                 players_view[pname] = enriched
             else:
                 players_view[pname] = player
@@ -613,25 +648,32 @@ class GameServer:
                 "purse": money_line(purse), "goods": goods, "sell": offers}
 
     def inventory_view(self, name):
-        """Разложенная сумка адресата для клиента (протокол 20).
+        """Разложенная сумка адресата для клиента (протокол 22).
 
         Клиент не импортирует dnd (инвариант 2), поэтому каталог предметов, их описания,
         дальность броска и правила применения знает ТОЛЬКО сервер и присылает готовый
         список — как reach, spellbook и action_budget.
 
         Каждая запись самодостаточна для отрисовки квадрата и тултипа:
-        {name, uses, kind, description, target, range, throwable}. kind клиенту нужен
-        не для правил, а для подписи: «выпить», «зажечь», «метнуть» — игрок должен
-        видеть, что делает пункт меню, до того как ткнёт. Правила при этом остаются
-        на сервере: клиент не решает, законна ли цель, он только рисует и спрашивает.
+        {name, uses, kind, description, target, range, throwable, slot, equipped,
+        damage_text, ac_text}. kind клиенту нужен не для правил, а для подписи: «выпить»,
+        «зажечь», «метнуть», «надеть» — игрок должен видеть, что делает пункт меню, до
+        того как ткнёт. Правила при этом остаются на сервере: клиент не решает, законна
+        ли цель, он только рисует и спрашивает.
+
+        Боевые числа приезжают ГОТОВЫМИ СТРОКАМИ (damage_text «1d8 рубящий», ac_text
+        «КД 16, Ловкость не считается»), а не полями: собрать из dex_max и strength
+        читаемую подпись значило бы держать половину правил доспеха в клиенте.
         """
         player = (self.state.get("players") or {}).get(name)
         if not isinstance(player, dict):
             return []
+        worn = {slot: worn_name(player, slot) for slot in EQUIP_SLOTS}
         view = []
         for item in clean_inventory(player.get("inventory")):
             info = item_info(item["name"])
             kind = item_kind(info) if info else ITEM_TOOL
+            slot = item_slot(info) if info else ""
             view.append({
                 "name": item["name"],
                 "uses": item["uses"],
@@ -640,8 +682,62 @@ class GameServer:
                 "target": item_target(info) if info else TARGET_SELF,
                 "range": item_range(info) if info else 0,
                 "throwable": kind == ITEM_THROW,
+                "slot": slot,
+                "equipped": bool(slot and worn.get(slot) == item["name"]),
+                "damage_text": self.weapon_damage_text(info),
+                "ac_text": self.armor_ac_text(info),
             })
         return view
+
+    @staticmethod
+    def weapon_damage_text(info):
+        """«1d8 рубящий (двумя руками 1d10)» или пустая строка. Подпись оружия.
+
+        Строку собирает сервер, потому что правило универсального хвата (двуручная
+        формула действует, пока в другой руке нет щита) — правило, а не форматирование,
+        и клиент, пересказавший его своими словами, однажды пересказал бы неверно.
+        """
+        if not isinstance(info, dict) or item_kind(info) != ITEM_WEAPON:
+            return ""
+        text = " ".join(part for part in (str(info.get("damage") or ""),
+                                          str(info.get("damage_kind") or "")) if part)
+        if info.get("versatile"):
+            text += f" (двумя руками {info['versatile']})"
+        if info.get("ranged"):
+            text += f", бьёт на {rules.RANGED_REACH} клеток"
+        if info.get("ammo"):
+            text += f", нужны {info['ammo']}"
+        if info.get("two_handed"):
+            text += ", двуручное"
+        if info.get("finesse"):
+            text += ", фехтовальное"
+        return text
+
+    @staticmethod
+    def armor_ac_text(info):
+        """«КД 16, Ловкость не считается, нужна Сила 13» или пустая строка."""
+        if not isinstance(info, dict):
+            return ""
+        kind = item_kind(info)
+        if kind == ITEM_SHIELD:
+            bonus = info.get("ac_bonus")
+            good = isinstance(bonus, int) and not isinstance(bonus, bool)
+            return f"+{bonus if good else 2} к КД, занимает руку"
+        if kind != ITEM_ARMOR:
+            return ""
+        parts = [f"КД {info.get('ac')}"]
+        limit = info.get("dex_max")
+        if limit is None:
+            parts.append("плюс вся Ловкость")
+        elif limit:
+            parts.append(f"плюс Ловкость не больше +{limit}")
+        else:
+            parts.append("Ловкость не считается")
+        need = info.get("strength")
+        if isinstance(need, int) and not isinstance(need, bool):
+            parts.append(f"нужна Сила {need}, иначе "
+                         f"−{HEAVY_ARMOR_SPEED_PENALTY} клетки скорости")
+        return ", ".join(parts)
 
     async def send_state(self, writer=None):
         """Состояние собирается под каждого получателя, поэтому broadcast здесь не годится."""
@@ -860,6 +956,12 @@ class GameServer:
             await self.debug_cmd(writer, name, command.partition(" ")[2])
         elif command == "/inv":
             await self.send(writer, {"type": "system", "message": self.inventory_report(name)})
+        elif command.partition(" ")[0] == "/equip":
+            await self.equip_cmd(writer, name, command.partition(" ")[2])
+        elif command.partition(" ")[0] == "/unequip":
+            await self.unequip_cmd(writer, name, command.partition(" ")[2])
+        elif command == "/gear":
+            await self.send(writer, {"type": "system", "message": self.gear_report(name)})
         elif command.partition(" ")[0] == "/secret":
             text = command.partition(" ")[2].strip()
             if not text:
@@ -2084,6 +2186,19 @@ class GameServer:
                                          "message": f"«{result['item']}» надо в кого-то "
                                                     f"бросить: /use {result['item']} ЦЕЛЬ."})
                 return
+            if result["reason"] == ITEM_NEEDS_EQUIP:
+                # Снаряжение НАДЕВАЮТ. Отказ с точной командой, а не молчаливое
+                # «использовал меч» без следствий: команда другая, и игрок должен её
+                # увидеть, а не догадываться, почему ничего не изменилось.
+                await self.send(writer, {"type": "error",
+                                         "message": f"«{result['item']}» надевают, а не "
+                                                    f"применяют: /equip {result['item']}."})
+                return
+            if result["reason"] == ITEM_NOT_USABLE:
+                await self.send(writer, {"type": "error",
+                                         "message": f"«{result['item']}» сам по себе не "
+                                                    f"применяется — его тратит выстрел."})
+                return
             if result["reason"] == ITEM_AMBIGUOUS:
                 await self.send(writer, {"type": "error",
                                          "message": f"«{argument}» подходит сразу к нескольким "
@@ -2640,6 +2755,17 @@ class GameServer:
                                      "message": f"«{argument}» нет на поле. Есть: {foes}."})
             return
         ranged = player_ranged(player)
+        # Боеприпас проверяется ДО броска и до траты действия: «выстрелил из лука без
+        # стрел» — ровно тот лудонарративный диссонанс, против которого работает весь
+        # этот этап. Отказ идёт раньше spend_action, потому что действие не потрачено:
+        # игрок ничего не сделал, и наказывать его раундом за отсутствие стрел незачем —
+        # пусть ударит тем же действием в ближнем бою.
+        ammo = weapon_ammo(player) if ranged else {"needs": "", "have": 0}
+        if ammo["needs"] and not ammo["have"]:
+            await self.send(writer, {"type": "error",
+                                     "message": f"Стрелять нечем: нужны {ammo['needs']}. "
+                                                f"Купи их у торговца или бей в ближнем бою."})
+            return
         ok, reason = can_attack(battle, me.get("pos"), foe.get("pos"), player, ranged)
         if not ok:
             await self.send(writer, {"type": "error",
@@ -2648,6 +2774,13 @@ class GameServer:
                                                                       attack_reach(player, ranged))})
             return
         self.spend_action(name, f"удар по {target}")
+        # Боеприпас тратится на ВЫСТРЕЛ, а не на попадание: промах уносит стрелу так же,
+        # как попадание. Расход идёт единственным путём (spend_item), тем же, которым
+        # тратятся заряды зелья, — своей арифметики у боеприпаса быть не должно.
+        if ammo["needs"]:
+            index = match_inventory(player, ammo["needs"])
+            if index is not None:
+                spend_item(player, index)
         await self.deal_attack(player, name, target, foe, ranged)
         save_state(self.state)
         await self.send_state()
@@ -3342,9 +3475,121 @@ class GameServer:
             charges = ("не расходуется" if item["uses"] is None
                        else f"осталось {item['uses']}")
             about = info.get("description") or "предмет без описания"
-            lines.append(f"  {item['name']} — {about} ({charges}). "
-                         f"/use {item['name']} или /pass ИМЯ {item['name']}")
+            slot = item_slot(info) if info else ""
+            # Надетое помечается прямо в списке: иначе игрок не отличит меч в руке от
+            # меча в мешке, а от этого зависят и урон, и КД. Подсказка команды тоже
+            # разная — надетое снимают, ненадетое надевают.
+            if slot and worn_name(player, slot) == item["name"]:
+                lines.append(f"  {item['name']} [надето] — {about} ({charges}). "
+                             f"/unequip {item['name']}")
+            elif slot:
+                lines.append(f"  {item['name']} — {about} ({charges}). "
+                             f"/equip {item['name']}")
+            else:
+                lines.append(f"  {item['name']} — {about} ({charges}). "
+                             f"/use {item['name']} или /pass ИМЯ {item['name']}")
         return "\n".join(lines)
+
+    # ------------------------------------------------------------------
+    # СНАРЯЖЕНИЕ (этап 25). Слот заполняется ТОЛЬКО через equip_item/unequip_item —
+    # так же, как сумка меняется только через apply_items. Причина та же: КД, урон,
+    # дальность и скорость читают слот, и второй путь записи развёл бы их молча.
+    # ------------------------------------------------------------------
+
+    EQUIP_REFUSALS = {
+        EQUIP_MISSING: "такого предмета у тебя нет.",
+        EQUIP_NOT_WEARABLE: "это не надевается — только оружие, доспех и щит.",
+        EQUIP_ALREADY: "это уже надето.",
+        EQUIP_TWO_HANDED: "щит не взять: в руках двуручное оружие.",
+        EQUIP_NOT_WORN: "нечего снимать. Слоты: оружие, доспех, щит.",
+    }
+
+    def gear_report(self, name):
+        """Что надето и что это даёт. Числа считает сервер и печатает готовыми."""
+        player = self.state["players"].get(name)
+        if not player:
+            return "Тебя нет в списке игроков."
+        lines = []
+        for slot in EQUIP_SLOTS:
+            item = worn_name(player, slot)
+            lines.append(f"  {slot}: {item}" if item else f"  {slot}: пусто")
+        ammo = weapon_ammo(player)
+        tail = ""
+        if ammo["needs"]:
+            tail = (f" Боеприпас: {ammo['needs']}, осталось {ammo['have']}."
+                    if ammo["have"] else
+                    f" Боеприпаса нет: нужны {ammo['needs']}, стрелять нечем.")
+        return ("Надето:\n" + "\n".join(lines)
+                + f"\nКД {armor_class(player)}, урон {unit_damage_formula(player)}, "
+                + f"скорость {player_speed(player)}." + tail
+                + "\n/equip ПРЕДМЕТ надеть, /unequip ПРЕДМЕТ|СЛОТ снять.")
+
+    async def equip_cmd(self, writer, name, argument):
+        """/equip ПРЕДМЕТ — надеть оружие, доспех или щит.
+
+        Действия НЕ тратит, и это книжно: в 5e взять оружие в руки — бесплатное
+        действие, а надеть доспех — минуты вне боя. Мерить это раундами значило бы
+        завести таймер, за которым игрок не следит, а злоупотребить нечем: КД от смены
+        доспеха посреди боя не вырастет само, доспех сперва надо купить или найти.
+        """
+        player = self.state["players"].get(name)
+        if player is None:
+            await self.send(writer, {"type": "error",
+                                     "message": "Тебя нет в списке игроков."})
+            return
+        argument = " ".join(argument.split())
+        if not argument:
+            wearable = [item["name"] for item in clean_inventory(player.get("inventory"))
+                        if item_slot(item["name"])]
+            await self.send(writer, {"type": "error",
+                                     "message": "Формат: /equip ПРЕДМЕТ. Надеть можно: "
+                                                + (", ".join(wearable) or "нечего")})
+            return
+        result = equip_item(player, argument)
+        if not result["ok"]:
+            await self.send(writer, {"type": "error",
+                                     "message": "Не вышло: " + self.EQUIP_REFUSALS.get(
+                                         result["reason"], "не получилось.")})
+            return
+        # Скорость юнита на карте обязана догнать доспех в тот же миг: подсветка хода
+        # рисуется по unit["speed"], и игрок увидел бы шесть клеток, а получил четыре.
+        sync_unit_speeds(self.state)
+        save_state(self.state)
+        tail = ""
+        if result["replaced"]:
+            tail += f" Снято: {result['replaced']}."
+        if result["dropped"]:
+            tail += f" Щит убран: {result['dropped']} с двуручным не держат."
+        # Объявление ОБЩЕЕ, а не личное: надетое видно со стороны, и отряд вправе знать,
+        # кто во что оделся, — той же логикой, по которой это видит рассказчик.
+        await self.system(f"{name} берёт: {result['item']} ({result['slot']}).{tail} "
+                          f"КД {armor_class(player)}, урон {unit_damage_formula(player)}.")
+        await self.send_state()
+
+    async def unequip_cmd(self, writer, name, argument):
+        """/unequip ПРЕДМЕТ|СЛОТ — снять надетое. Вещь остаётся в сумке."""
+        player = self.state["players"].get(name)
+        if player is None:
+            await self.send(writer, {"type": "error",
+                                     "message": "Тебя нет в списке игроков."})
+            return
+        argument = " ".join(argument.split())
+        if not argument:
+            await self.send(writer, {"type": "error",
+                                     "message": "Формат: /unequip ПРЕДМЕТ или /unequip "
+                                                + "|".join(EQUIP_SLOTS)})
+            return
+        result = unequip_item(player, argument)
+        if not result["ok"]:
+            await self.send(writer, {"type": "error",
+                                     "message": "Не вышло: " + self.EQUIP_REFUSALS.get(
+                                         result["reason"], "не получилось.")})
+            return
+        sync_unit_speeds(self.state)
+        save_state(self.state)
+        await self.system(f"{name} убирает {result['item']} ({result['slot']}). "
+                          f"КД {armor_class(player)}, урон {unit_damage_formula(player)}.")
+        await self.send_state()
 
     # ------------------------------------------------------------------
     # ТОРГОВЛЯ (этап 24). Модель отыгрывает торговца прозой, деньги и предметы двигает

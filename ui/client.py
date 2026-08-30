@@ -52,7 +52,7 @@ DEFAULT_PORT = "8765"
 # а своя сумка приходит отдельным полем state['inventory'] разложенными записями
 # ({name, uses, kind, description, target, range, throwable}). Вкладка «Инвентарь»
 # рисуется из него; поля gear/gear_used больше нет.
-CLIENT_PROTO = 21
+CLIENT_PROTO = 22
 # Столько же, сколько обрезает сервер, иначе клиент и сервер зовут игрока по-разному.
 NAME_LIMIT = 32
 HINT_OFFLINE = "Подключись, затем опиши персонажа: /desc, /traits, /skills"
@@ -186,8 +186,16 @@ def item_uses_text(uses):
 # Что делает пункт «Использовать» для каждого вида предмета. Подписи, а не правила:
 # правила знает сервер и присылает kind готовым (протокол 20). Игрок обязан видеть,
 # что произойдёт, ДО того как ткнёт — «выпить» и «метнуть» это очень разные поступки.
+#
+# Снаряжение (протокол 22) сюда тоже входит, и подпись у него ОДНА на три вида:
+# «Надеть». Оружие, доспех и щит различаются слотом, а поступок у них один, и три
+# разных слова («взять», «облачиться», «повесить») были бы украшением, за которым
+# игроку пришлось бы догадываться, что это то же действие. Боеприпас не применяется
+# вовсе — его тратит выстрел, — поэтому у него честное «Нельзя применить».
 ITEM_ACTIONS = {"heal": "Выпить", "cure": "Выпить", "light": "Зажечь",
-                "throw": "Метнуть", "tool": "Использовать"}
+                "throw": "Метнуть", "tool": "Использовать",
+                "weapon": "Надеть", "armor": "Надеть", "shield": "Надеть",
+                "ammo": "Нельзя применить"}
 
 # --- Витрина торговца (протокол 21) ---
 # Лавка — РЕЖИМ СЦЕНЫ, как карта боя, а не панель персонажа: в бою не торгуют, в лавке
@@ -2278,8 +2286,13 @@ class DndClient:
         for index, entry in enumerate(items):
             name = str(entry.get("name") or "")
             uses = entry.get("uses")
+            # Надетое обведено другим цветом (протокол 22): меч в руке и меч в мешке
+            # дают разный урон, и различать их по тултипу было бы жестоко. Рамка, а не
+            # значок: значок пришлось бы вписать в квадрат 32×32 поверх буквы.
+            worn = bool(entry.get("equipped"))
             cell = tk.Frame(grid, width=32, height=32, bg="#2d3440",
-                            highlightthickness=1, highlightbackground="#4d7cfe")
+                            highlightthickness=2 if worn else 1,
+                            highlightbackground="#7bd88f" if worn else "#4d7cfe")
             cell.grid(row=index // per_row, column=index % per_row, padx=3, pady=3)
             cell.pack_propagate(False)
             # Инициал названия как временная «текстура» 32×32 до картинок — тем же
@@ -2296,8 +2309,15 @@ class DndClient:
             aim = ""
             if entry.get("throwable"):
                 aim = f"\nБросок: цель на карте, дальность {entry.get('range') or 0}"
+            # Боевые подписи приезжают ГОТОВЫМИ строками: правила доспеха и хвата знает
+            # сервер, и пересказывать их здесь значило бы держать половину правил в двух
+            # местах (инвариант 2 — клиент не импортирует dnd).
+            about = str(entry.get("damage_text") or entry.get("ac_text") or "")
+            gear = f"\n{about}" if about else ""
+            if entry.get("slot"):
+                gear += f"\nСлот: {entry['slot']}" + (" (надето)" if worn else "")
             Tooltip(face, f"{name} {counted}".strip() + f"\n{line}\n"
-                          f"Заряды: {charges}\n{line}\n"
+                          f"Заряды: {charges}{gear}\n{line}\n"
                           f"{entry.get('description') or 'описания нет'}{aim}\n{line}\n"
                           f"Клик — меню ({action.lower()}, передать, выбросить)")
 
@@ -2316,10 +2336,25 @@ class DndClient:
                        activebackground="#4d7cfe", activeforeground="white",
                        font=("Segoe UI", 9))
         action = ITEM_ACTIONS.get(str(entry.get("kind") or "tool"), "Использовать")
-        if entry.get("throwable"):
+        slot = str(entry.get("slot") or "")
+        if slot:
+            # Снаряжение (протокол 22): первым пунктом стоит «Надеть» или «Снять», потому
+            # что это главное, что с ним делают. Пункт ОДИН, а не два серых: надетое
+            # снимают, ненадетое надевают, и второе состояние показывать нечем.
+            if entry.get("equipped"):
+                menu.add_command(label=f"Снять ({slot})",
+                                 command=lambda: self.send(f"/unequip {name}"))
+            else:
+                menu.add_command(label=f"{action} ({slot})",
+                                 command=lambda: self.send(f"/equip {name}"))
+        elif entry.get("throwable"):
             # Метательное наводится: тот же прицел, что у заклинаний, но команда /use.
             menu.add_command(label=f"{action} (выбрать цель)",
                              command=lambda: self.begin_aim(dict(entry), command="/use"))
+        elif str(entry.get("kind") or "") == "ammo":
+            # Боеприпас не применяют: его тратит выстрел. Пункт серый, а не отсутствует,
+            # — иначе меню стрел выглядело бы усечённым по ошибке.
+            menu.add_command(label=action, state="disabled")
         else:
             menu.add_command(label=action, command=lambda: self.send(f"/use {name}"))
         passed = str(self.state.get("passed") or "") if isinstance(self.state, dict) else ""
@@ -2657,6 +2692,15 @@ class DndClient:
             if purse and purse != "пусто":
                 tk.Label(card, text=f"кошель: {purse}", justify="left", anchor="w",
                          fg="#d5a85b", bg="#20252f",
+                         font=("Segoe UI", 8)).pack(fill="x")
+            # Надетое (протокол 22): строку собирает сервер по тем же слотам, по которым
+            # считает КД. Стоит РЯДОМ с КД намеренно — число в шапке иначе выглядит
+            # взявшимся из воздуха, а теперь у него видна причина. Показываем и чужое:
+            # снаряжение видно со стороны, в отличие от сумки.
+            worn = str(player.get("worn") or "")
+            if worn:
+                tk.Label(card, text=f"надето: {worn}", justify="left", anchor="w",
+                         wraplength=200, fg="#8fb4d9", bg="#20252f",
                          font=("Segoe UI", 8)).pack(fill="x")
             # Сумки в карточке НЕТ (этап 22): она приватна, и своя живёт на вкладке
             # «Инвентарь» отдельным полем состояния. Кнопок снаряжения здесь тоже больше
