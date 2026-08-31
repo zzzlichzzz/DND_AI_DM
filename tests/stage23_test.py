@@ -146,9 +146,12 @@ check("пустое имя не роняет вызов", S.loot_pool("", "")[0]
 
 print("\n=== C. roll_loot: кубик решает, потолки держатся")
 one = [{"name": "Гоблин", "source": "bestiary"}]
-check("шанс 1 выпадает всегда: пул отдаёт всё",
-      S.roll_loot(one, rng=Fixed(1))["items"]
-      == [item for item, _c in S.BESTIARY["гоблин"]["loot"]],
+# Ожидание пополнено этапом 25 (шаг 2): с тела падает И носимое (loot), И НАДЕТОЕ (kit).
+# Оба источника у гоблина непустые, поэтому «шанс 1» отдаёт объединение, а не только пул.
+GOBLIN_ALL = [item for item, _c in S.BESTIARY["гоблин"]["loot"]] \
+    + list(S.creature_kit("Гоблин"))
+check("шанс 1 выпадает всегда: пул и надетое отдаются целиком",
+      S.roll_loot(one, rng=Fixed(1))["items"] == GOBLIN_ALL,
       S.roll_loot(one, rng=Fixed(1)))
 check("шанс 100 не выпадает никогда: пустая добыча законна",
       S.roll_loot(one, rng=Fixed(100))["items"] == [],
@@ -163,15 +166,29 @@ check("на единицу выше порога — нет",
 # Монеты: формула даёт единицы МОНЕТЫ СУЩЕСТВА, а множитель LOOT_COIN переводит их
 # в медяки хранения. У гоблина «1d4», то есть 4 серебряных на максимуме, — в 5e при нём
 # лежит именно серебро, а не золото.
+#
+# Кубик LOOT_GOLD_CHANCE, а не 100: с этапа 25 монеты падают НЕ ВСЕГДА, и «шанс 100»
+# теперь означает пустые карманы. Значение выбрано ровно на пороге кошелька, чтобы
+# вещи (шансы 25 и 10) при этом не выпали и не мешали читать сумму.
+монетный = S.LOOT_GOLD_CHANCE
 check("монеты считаются формулой и переводятся в медяки",
-      S.roll_loot(one, rng=Fixed(100), roller=lambda n: n)["gold"] == 4 * S.LOOT_COIN,
-      S.roll_loot(one, rng=Fixed(100), roller=lambda n: n))
+      S.roll_loot(one, rng=Fixed(монетный), roller=lambda n: n)["gold"] == 4 * S.LOOT_COIN,
+      S.roll_loot(one, rng=Fixed(монетный), roller=lambda n: n))
 check("и складываются в разумную для 5e сумму, а не в горы золота",
-      S.money_line(S.roll_loot(one, rng=Fixed(100), roller=lambda n: n)["gold"]) == "4 см",
-      S.money_line(S.roll_loot(one, rng=Fixed(100), roller=lambda n: n)["gold"]))
-check("нежить не даёт ни вещей, ни монет",
-      S.roll_loot([{"name": "Скелет", "source": "bestiary"}], rng=Fixed(1))
-      == {"items": [], "gold": 0})
+      S.money_line(S.roll_loot(one, rng=Fixed(монетный),
+                               roller=lambda n: n)["gold"]) == "4 см",
+      S.money_line(S.roll_loot(one, rng=Fixed(монетный), roller=lambda n: n)["gold"]))
+# Пул носимого у нежити пуст, кошелька у мертвеца нет — а вот меч в костяных пальцах
+# есть (этап 25, шаг 2). Раньше здесь проверялось «ни вещей, ни монет»: тогда оружия
+# в каталоге не было вовсе, и падать с скелета было нечему.
+skeleton = S.roll_loot([{"name": "Скелет", "source": "bestiary"}], rng=Fixed(1))
+check("с нежити падает надетое оружие, но не монеты",
+      skeleton["items"] == list(S.creature_kit("Скелет")) and skeleton["gold"] == 0,
+      skeleton)
+check("а у зверя нет ни карманов, ни снаряжения",
+      S.roll_loot([{"name": "Волк", "source": "bestiary"}], rng=Fixed(1))
+      == {"items": [], "gold": 0},
+      S.roll_loot([{"name": "Волк", "source": "bestiary"}], rng=Fixed(1)))
 # Повторы НЕ склеиваются здесь: два факела с двух гоблинов — два заряда, и складывать
 # их умеет apply_items. Своей арифметики зарядов у добычи быть не должно.
 pair = S.roll_loot(one * 2, rng=Fixed(1))
@@ -181,9 +198,9 @@ many = S.roll_loot(one * 20, rng=Fixed(1))
 check("предметов не больше потолка набора",
       len(many["items"]) == S.LOOT_ITEMS_MAX, len(many["items"]))
 check("павших считается не больше потолка списка",
-      S.roll_loot(one * 200, rng=Fixed(100), roller=lambda n: 1)["gold"]
+      S.roll_loot(one * 200, rng=Fixed(монетный), roller=lambda n: 1)["gold"]
       == S.LOOT_MAX_FALLEN * S.LOOT_COIN,
-      S.roll_loot(one * 200, rng=Fixed(100), roller=lambda n: 1)["gold"])
+      S.roll_loot(one * 200, rng=Fixed(монетный), roller=lambda n: 1)["gold"])
 check("мусор вместо списка не роняет вызов",
       S.roll_loot("строка", rng=Fixed(1)) == {"items": [], "gold": 0}
       and S.roll_loot([None, 42, {}], rng=Fixed(1))["items"] == [])
@@ -275,8 +292,12 @@ S.apply_unit_hp(field, "Гоблин", -3)
 check("раненый в список павших не попадает", field.get("fallen") in (None, []),
       field.get("fallen"))
 S.apply_unit_hp(field, "Гоблин", -99)
-check("убитый записан с именем и источником",
-      field["fallen"] == [{"name": "Гоблин", "source": "bestiary"}], field.get("fallen"))
+# Запись пополнена этапом 25 (шаг 2): роль и природа нужны, чтобы восстановить НАДЕТОЕ
+# в конце боя — юнита к тому моменту уже нет. Без роли лучник ронял бы меч.
+check("убитый записан с именем, источником, ролью и природой",
+      field["fallen"] == [{"name": "Гоблин", "source": "bestiary",
+                           "ranged": False, "nature": S.NATURE_THINKING}],
+      field.get("fallen"))
 check("и снят с поля тем же вызовом", "Гоблин" not in field["units"], list(field["units"]))
 # Список ведёт apply_unit_hp, значит любой источник урона попадает в него сам: удар,
 # площадь, склянка и реакция ходят одним путём (это сторожит структурная проверка ниже).
@@ -298,17 +319,21 @@ check("список павших не растёт выше потолка: он
 check("но с поля враг снимается всё равно",
       "Гоблин" not in overflow["units"], list(overflow["units"]))
 check("clean_fallen выбрасывает мусор и чужие слова",
-      S.clean_fallen([{"name": "Гоблин", "source": "bestiary"},
+      S.clean_fallen([{"name": "Гоблин", "source": "bestiary", "nature": "разумный"},
                       {"name": "X", "source": "мусор"}, "строка", {"name": ""}, 42])
-      == [{"name": "Гоблин", "source": "bestiary"}, {"name": "X", "source": ""}],
-      S.clean_fallen([{"name": "Гоблин", "source": "bestiary"},
+      == [{"name": "Гоблин", "source": "bestiary", "ranged": False,
+           "nature": S.NATURE_THINKING},
+          {"name": "X", "source": "", "ranged": False, "nature": S.NATURE_BEAST}],
+      S.clean_fallen([{"name": "Гоблин", "source": "bestiary", "nature": "разумный"},
                       {"name": "X", "source": "мусор"}, "строка", {"name": ""}, 42]))
 check("старый сейв без поля получает пустой список",
       S.clean_battle({"active": True})["fallen"] == []
       and S.default_battle()["fallen"] == [])
 check("поле павших переживает normalize",
       S.normalize({"battle": dict(S.default_battle(), fallen=[{"name": "Гоблин"}])}
-                  )["battle"]["fallen"] == [{"name": "Гоблин", "source": ""}])
+                  )["battle"]["fallen"]
+      == [{"name": "Гоблин", "source": "", "ranged": False,
+           "nature": S.NATURE_BEAST}])
 
 
 def server(*names):
@@ -352,8 +377,12 @@ async def scenario():
     anya = srv.state["players"]["Аня"]
     check("бой закрылся по факту", closed and not srv.state["battle"]["active"],
           srv.state["battle"]["active"])
-    check("вещи из пула гоблина легли в сумку",
-          names_of(anya) == ["факел", "фляга масла"], names_of(anya))
+    # С этапа 25 (шаг 2) в набор входит и надетое гоблином: меч, щит, кожаный доспех.
+    # Пять предметов на одного игрока — ровно та причина, по которой LOOT_KIT_CHANCE
+    # низкий; здесь кубик подменён, чтобы проверялось ПРАВИЛО, а не удача.
+    check("вещи из пула гоблина и его снаряжение легли в сумку",
+          names_of(anya) == ["факел", "фляга масла"] + list(S.creature_kit("Гоблин")),
+          names_of(anya))
     check("монеты с павшего зачислены", anya["gold"] > 0, anya["gold"])
     facts = list(srv.state["mechanics"])
     check("победа и добыча — ДВЕ строки: обрезка не должна съедать перечень",
@@ -378,7 +407,23 @@ async def scenario():
     check("второй вызов не выдаёт добычу заново", names_of(anya) == before,
           names_of(anya))
 
-    print("\n=== I. пустой пул и нежить: бой кончается без находок")
+    print("\n=== I. пустой пул и зверь: бой кончается без находок")
+    srv, w = server("Аня")
+    field = arena(srv, Волк=[4, 6])
+    S.apply_unit_hp(field, "Волк", -99)
+    saved, S.random = S.random, Fixed(1)
+    try:
+        await srv.close_if_won(1)
+    finally:
+        S.random = saved
+    check("со зверя не падает ничего", names_of(srv.state["players"]["Аня"]) == [],
+          names_of(srv.state["players"]["Аня"]))
+    check("и золота тоже", srv.state["players"]["Аня"]["gold"] == 0)
+    check("лишней строки рассказчику не уехало: молчание дешевле пустого факта",
+          len(srv.state["mechanics"]) == 1, srv.state["mechanics"])
+    check("но бой всё равно закончился", not srv.state["battle"]["active"])
+    # Нежить: оружие падает, монет нет. Проверяется вместе с концом боя, потому что
+    # именно здесь видно, что кошелёк остался пустым при непустой добыче.
     srv, w = server("Аня")
     field = arena(srv, Скелет=[4, 6])
     S.apply_unit_hp(field, "Скелет", -99)
@@ -387,16 +432,14 @@ async def scenario():
         await srv.close_if_won(1)
     finally:
         S.random = saved
-    check("с нежити не падает ничего", names_of(srv.state["players"]["Аня"]) == [],
-          names_of(srv.state["players"]["Аня"]))
-    check("и золота тоже", srv.state["players"]["Аня"]["gold"] == 0)
-    check("лишней строки рассказчику не уехало: молчание дешевле пустого факта",
-          len(srv.state["mechanics"]) == 1, srv.state["mechanics"])
-    check("но бой всё равно закончился", not srv.state["battle"]["active"])
+    check("с мертвеца достался меч, но не деньги",
+          names_of(srv.state["players"]["Аня"]) == list(S.creature_kit("Скелет"))
+          and srv.state["players"]["Аня"]["gold"] == 0,
+          (names_of(srv.state["players"]["Аня"]), srv.state["players"]["Аня"]["gold"]))
     # Кубик не выпал: пул есть, находок нет. Это НОРМАЛЬНЫЙ исход, а не сбой.
     srv, w = server("Аня")
-    field = arena(srv, Волк=[4, 6])
-    S.apply_unit_hp(field, "Волк", -99)
+    field = arena(srv, Гоблин=[4, 6])
+    S.apply_unit_hp(field, "Гоблин", -99)
     saved, S.random = S.random, Fixed(100)
     try:
         await srv.close_if_won(1)
@@ -416,9 +459,15 @@ async def scenario():
     finally:
         S.random = saved
     anya, boris = srv.state["players"]["Аня"], srv.state["players"]["Борис"]
-    check("два предмета разошлись по одному на каждого",
-          len(names_of(anya)) == 1 and len(names_of(boris)) == 1,
+    # У бандита две носимые вещи и две надетые (этап 25, шаг 2) — четыре на двоих.
+    BANDIT_ALL = [item for item, _c in S.BESTIARY["бандит"]["loot"]] \
+        + list(S.creature_kit("Бандит"))
+    check("предметы разошлись по кругу, а не свалились одному",
+          len(names_of(anya)) == len(names_of(boris)) == len(BANDIT_ALL) // 2,
           (names_of(anya), names_of(boris)))
+    check("и вместе они дают ровно всю добычу",
+          sorted(names_of(anya) + names_of(boris)) == sorted(BANDIT_ALL),
+          sorted(names_of(anya) + names_of(boris)))
     check("монеты поделены между обоими",
           anya["gold"] > 0 and boris["gold"] > 0, (anya["gold"], boris["gold"]))
     # Полная сумка одного — не причина терять находку: она предлагается остальным.
@@ -436,9 +485,7 @@ async def scenario():
     check("предел полной сумки не превышен",
           len(anya["inventory"]) == S.INVENTORY_LIMIT, len(anya["inventory"]))
     check("вещь не потеряна, а ушла тому, кому есть куда положить",
-          sorted(names_of(boris))
-          == sorted(item for item, _c in S.BESTIARY["бандит"]["loot"]),
-          names_of(boris))
+          sorted(names_of(boris)) == sorted(BANDIT_ALL), names_of(boris))
     # Совсем некуда: обе сумки полны. Тогда вещь остаётся на телах И называется в факте.
     srv, w = server("Аня")
     srv.state["players"]["Аня"]["inventory"] = S.clean_inventory(
@@ -469,8 +516,8 @@ async def scenario():
         S.random = saved
     anya, boris = srv.state["players"]["Аня"], srv.state["players"]["Борис"]
     check("вся добыча ушла тому, кто в сознании",
-          len(names_of(anya)) == 2 and names_of(boris) == [],
-          (names_of(anya), names_of(boris)))
+          len(names_of(anya)) == 2 + len(S.creature_kit("Гоблин"))
+          and names_of(boris) == [], (names_of(anya), names_of(boris)))
     check("и монеты тоже", anya["gold"] > 0 and boris["gold"] == 0,
           (anya["gold"], boris["gold"]))
     # Все лежат: добыча не пропадает, но и не появляется в сумках сама.
