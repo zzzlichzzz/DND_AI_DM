@@ -226,7 +226,10 @@ client.handle({"type": "state", "state": {
     "premise": "", "players": {"Аня": dict(player(), purse="пусто")},
     "knowledge": [], "private": ""}})
 walk(client.players)
-check("пустой кошелёк не рисуется", not any("кошель" in t for t in texts), texts)
+# Пустой кошелёк тоже печатается (этап 26). Прежнее «не рисуем пустой» экономило строку,
+# а стоило понимания: пока денег нет, в интерфейсе про них НИЧЕГО, и живая партия,
+# получив 60 монет, их не нашла. «Пусто» — это тоже сведение.
+check("пустой кошелёк показан словом", any("кошель: пусто" in t for t in texts), texts)
 check("бейдж содержит тип и раунд",
       "Раунд 4 · торговля" in client.round_label.cget("text"),
       client.round_label.cget("text"))
