@@ -801,6 +801,12 @@ def traders_block(traders, place, limit=None):
 
     Фильтр по городу: другой город — блока нет вообще. Торговцы соседнего города
     в сцене не участвуют, а токены стоили бы каждый раунд.
+
+    РЕМЕСЛО печатается (этап 25, шаг 3), и это не то же, что товар. Товар — состояние,
+    которым распоряжается код; ремесло — ЛИЦО лавки, оно не меняется и стоит одно слово.
+    Без него модель не может отличить кузнеца от травницы и посылает отряд за доспехом
+    к зеленщику — а «чем торгует» игрок узнаёт только командой, то есть проза и витрина
+    расходятся ровно там, где рассказчик ведёт сцену.
     """
     limit = state_module.TRADERS_IN_PROMPT if limit is None else limit
     city = state_module.place_city(place)
@@ -812,8 +818,9 @@ def traders_block(traders, place, limit=None):
     lines = []
     for record in here:
         where = f" ({record['place']})" if record.get("place") else ""
+        trade = f", {record['trade']}" if record.get("trade") else ""
         persona = f" — {record['persona']}" if record.get("persona") else ""
-        lines.append(f"{record['name']}{where}{persona}")
+        lines.append(f"{record['name']}{trade}{where}{persona}")
     # Шапка нарочно короткая: блок уезжает КАЖДЫЙ раунд, пока отряд в городе, и каждое
     # лишнее слово в ней умножается на длину сцены. Первая редакция объясняла здесь же,
     # что цены знает игра и сделки идут командами, — 79 токенов на двух торговцев вместо

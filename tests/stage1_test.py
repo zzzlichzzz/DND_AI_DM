@@ -30,7 +30,11 @@ check("новые поля есть", {"traits", "skills", "mood"} <= set(p), so
 check("все текстовые поля имеют предел",
       set(S.PLAYER_TEXT_LIMITS) == {f for f, v in S.PLAYER_DEFAULTS.items()
                                     if isinstance(v, str)}
-      - {"mana_alias", "spell_stat"},
+      # mana_alias и spell_stat заполняет профиль класса, size (этап 25, шаг 3) —
+      # clean_size. Все три хранят ЗАКРЫТОЕ слово, а не текст игрока: длина ограничена
+      # самим набором значений, и предел в PLAYER_TEXT_LIMITS был бы мёртвой строкой,
+      # обещающей обрезку там, где обрезать нечего.
+      - {"mana_alias", "spell_stat", "size"},
       S.PLAYER_TEXT_LIMITS)
 
 old = {"round": 3, "story": "было", "players": {"Аня": {"description": "плут", "hp": 7, "max_hp": 10,

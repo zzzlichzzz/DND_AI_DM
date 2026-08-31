@@ -323,12 +323,14 @@ check("а с рукопашного — меч, а не лук",
 slime = [{"name": "Слизь", "source": "слабый", "ranged": False,
           "nature": S.NATURE_BEAST}]
 check("зверь не роняет ни монет, ни снаряжения",
-      S.roll_loot(slime, rng=Fixed(1), roller=lambda n: n) == {"items": [], "gold": 0},
+      # damaged (шаг 3) — что из найденного снято С ТЕЛА. У зверя пуст и он: снимать нечего.
+      S.roll_loot(slime, rng=Fixed(1), roller=lambda n: n)
+      == {"items": [], "gold": 0, "damaged": []},
       S.roll_loot(slime, rng=Fixed(1), roller=lambda n: n))
 check("и гигантский паук по тиру «обычный» тоже пуст",
       S.roll_loot([{"name": "Гигантский паук", "source": "обычный", "ranged": False,
                     "nature": S.NATURE_BEAST}], rng=Fixed(1),
-                  roller=lambda n: n) == {"items": [], "gold": 0})
+                  roller=lambda n: n) == {"items": [], "gold": 0, "damaged": []})
 # У разумного карманы могут оказаться пустыми: «никогда» и «редко» должны различаться.
 check("на пороге кошелька монеты есть",
       S.roll_loot(one, rng=Fixed(S.LOOT_GOLD_CHANCE), roller=lambda n: n)["gold"] > 0,
@@ -354,7 +356,7 @@ check("старая запись павшего не отбирает у кни�
       S.roll_loot(old_save, rng=Fixed(1), roller=lambda n: n))
 check("а незнакомое существо из старого сейва остаётся зверем: честнее, чем выдумка",
       S.roll_loot([{"name": "Некто", "source": "вожак"}], rng=Fixed(1),
-                  roller=lambda n: n) == {"items": [], "gold": 0})
+                  roller=lambda n: n) == {"items": [], "gold": 0, "damaged": []})
 check("потолок набора держится и со снаряжением",
       len(S.roll_loot(one * 20, rng=Fixed(1))["items"]) == S.LOOT_ITEMS_MAX,
       len(S.roll_loot(one * 20, rng=Fixed(1))["items"]))

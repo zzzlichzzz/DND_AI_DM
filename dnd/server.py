@@ -31,15 +31,15 @@ try:
                         HP_NOT_DYING, HP_NO_CHANGE,
                         HP_TOO_BIG, ITEM_AMBIGUOUS, ITEM_CHARS, ITEM_DUPLICATE, ITEM_FULL,
                         ITEM_MISSING, ITEM_TOO_MANY, ITEM_NEEDS_TARGET,
-                       ITEM_NEEDS_EQUIP, ITEM_NOT_USABLE,
                         ITEM_NEEDS_EQUIP, ITEM_NOT_USABLE,
                         ITEM_THROW, ITEM_HEAL, ITEM_CURE, ITEM_LIGHT, ITEM_TOOL,
-                        ITEM_WEAPON, ITEM_ARMOR, ITEM_SHIELD, ITEM_AMMO,
+                        ITEM_WEAPON, ITEM_ARMOR, ITEM_SHIELD, ITEM_AMMO, ITEM_VALUABLE,
                         ITEM_CATALOG, ITEM_USES_MAX, item_uses_max, match_item,
                         AMMO_USES_MAX, HEAVY_ARMOR_SPEED_PENALTY,
                         EQUIP_SLOTS, SLOT_WEAPON, SLOT_ARMOR, SLOT_SHIELD,
                         EQUIP_MISSING, EQUIP_NOT_WEARABLE, EQUIP_ALREADY,
-                        EQUIP_TWO_HANDED, EQUIP_NOT_WORN,
+                        EQUIP_TWO_HANDED, EQUIP_NOT_WORN, EQUIP_WRONG_SIZE,
+                        SIZES, DEFAULT_SIZE, clean_size, player_size, item_size, set_size,
                         equip_item, unequip_item, item_slot, worn_line, worn_items,
                         worn_name, worn_info, weapon_ammo, player_speed,
                         sync_unit_speeds, unit_damage_formula,
@@ -64,6 +64,7 @@ try:
                         spend_gold, money_line, parse_money, clean_money, clean_stock, clean_traders, clean_trader,
                         find_trader, traders_in, trader_key, trader_price, stock_line,
                         take_stock, add_stock, sell_price, restock_trader, place_city, place_spot,
+                        stock_trade, trader_trade, trade_named, TRADES, DEFAULT_TRADE,
                         TRADERS_LIMIT, TRADERS_IN_PROMPT, TRADER_COUNT_MAX, GOLD,
                         TRADE_NO_TRADER, TRADE_NO_ITEM, TRADE_OUT_OF_STOCK,
                         TRADE_NO_MONEY, TRADE_BAG_FULL, TRADE_NOT_BUYING,
@@ -99,13 +100,15 @@ except ImportError:
                        HP_NOT_DYING, HP_NO_CHANGE,
                        HP_TOO_BIG, ITEM_AMBIGUOUS, ITEM_CHARS, ITEM_DUPLICATE, ITEM_FULL,
                        ITEM_MISSING, ITEM_TOO_MANY, ITEM_NEEDS_TARGET,
+                       ITEM_NEEDS_EQUIP, ITEM_NOT_USABLE,
                        ITEM_THROW, ITEM_HEAL, ITEM_CURE, ITEM_LIGHT, ITEM_TOOL,
-                       ITEM_WEAPON, ITEM_ARMOR, ITEM_SHIELD, ITEM_AMMO,
+                       ITEM_WEAPON, ITEM_ARMOR, ITEM_SHIELD, ITEM_AMMO, ITEM_VALUABLE,
                        ITEM_CATALOG, ITEM_USES_MAX, item_uses_max, match_item,
                        AMMO_USES_MAX, HEAVY_ARMOR_SPEED_PENALTY,
                        EQUIP_SLOTS, SLOT_WEAPON, SLOT_ARMOR, SLOT_SHIELD,
                        EQUIP_MISSING, EQUIP_NOT_WEARABLE, EQUIP_ALREADY,
-                       EQUIP_TWO_HANDED, EQUIP_NOT_WORN,
+                       EQUIP_TWO_HANDED, EQUIP_NOT_WORN, EQUIP_WRONG_SIZE,
+                       SIZES, DEFAULT_SIZE, clean_size, player_size, item_size, set_size,
                        equip_item, unequip_item, item_slot, worn_line, worn_items,
                        worn_name, worn_info, weapon_ammo, player_speed,
                        sync_unit_speeds, unit_damage_formula,
@@ -132,6 +135,7 @@ except ImportError:
                        spend_gold, money_line, parse_money, clean_money, clean_stock, clean_traders, clean_trader,
                        find_trader, traders_in, trader_key, trader_price, stock_line,
                        take_stock, add_stock, sell_price, restock_trader, place_city, place_spot,
+                       stock_trade, trader_trade, trade_named, TRADES, DEFAULT_TRADE,
                        TRADERS_LIMIT, TRADERS_IN_PROMPT, TRADER_COUNT_MAX, GOLD,
                        TRADE_NO_TRADER, TRADE_NO_ITEM, TRADE_OUT_OF_STOCK,
                        TRADE_NO_MONEY, TRADE_BAG_FULL, TRADE_NOT_BUYING,
@@ -170,9 +174,9 @@ HELP_TEXT = ("/go начать раунд, не дожидаясь осталь�
              "/give ИМЯ ПРЕДМЕТ [N] выдать предмет (хост), /pass ИМЯ ПРЕДМЕТ передать свой, "
              "/drop ПРЕДМЕТ выбросить свой, /inv своя сумка, "
              "/equip ПРЕДМЕТ надеть оружие или доспех, /unequip ПРЕДМЕТ|СЛОТ снять, "
-             "/gear что надето, "
+             "/gear что надето, /size СЛОВО мерка тела для доспехов, "
              "/shop витрина торговца здесь, /buy [ИМЯ] ПРЕДМЕТ купить, "
-             "/sell [ИМЯ] ПРЕДМЕТ продать своё, /trader ИМЯ ТОВАР, ТОВАР открыть лавку (хост), "
+             "/sell [ИМЯ] ПРЕДМЕТ продать своё, /trader ИМЯ РЕМЕСЛО открыть лавку (хост), "
              "/traders знакомые торговцы, "
              "/difficulty НИЗКАЯ|СРЕДНЯЯ|ВЫСОКАЯ порог успеха d20 для всех проверок, "
              "/cast ЗАКЛИНАНИЕ применить заклинание, /xp ЧИСЛО [ИМЯ] дать опыт, "
@@ -246,7 +250,14 @@ SHEET_COMMANDS = {"/desc": ("description", "Описание"),
 # slot, equipped и готовые подписи damage_text/ac_text. Старая сборка показала бы КД
 # от доспеха, но не дала бы его надеть и снять: пунктов меню у неё нет, а подпись
 # «выпить» для меча читалась бы как поломка.
-PROTO_VERSION = 22
+#
+# 23: мерка, трофеи и ремесло лавки (этап 25, шаг 3). В записях сумки появились damaged
+# («снято с тела») и size_text (готовая фраза «впору только большой — тебе не по мерке»),
+# в карточке — size, в витрине — trade (ремесло) и damaged у предложений продажи.
+# Номер поднят потому, что старая сборка показала бы трофейный доспех неотличимым от
+# купленного: цена выкупа у него четверть книжной, а причины на экране не видно — игрок
+# читал бы это как ошибку счёта. И отказ «не по мерке» выглядел бы у неё сбоем надевания.
+PROTO_VERSION = 23
 # Пределы, которые клиент должен знать до ввода, одним сообщением с числами. Схему полей
 # сервер НЕ присылает — но без чисел клиент разрешит 400 символов, сервер молча обрежет
 # до 120, и игрок потеряет хвост, не поняв почему.
@@ -307,6 +318,9 @@ COMMAND_META = {
     # Надеть и снять — поступок персонажа: доспех без сознания не застёгивают. /gear
     # только смотрит и потому разрешён лежачему, как /inv.
     "/equip": False, "/unequip": False, "/gear": True,
+    # /size правит КАРТОЧКУ, а не тело в сцене: мерка — метаданные о персонаже, как
+    # описание и характер, и лежачему она разрешена по тому же правилу.
+    "/size": True,
     "/buy": False, "/sell": False, "/shop": True, "/trader": True, "/traders": True,
     "/debug": True,
     "/desc": True, "/traits": True, "/skills": True, "/mood": True,
@@ -612,6 +626,10 @@ class GameServer:
 
         Своя цена продажи (sell) уезжает рядом с ценой покупки, потому что игрок решает
         «купить или сначала продать лишнее» одним взглядом.
+
+        Ремесло лавки (этап 25, шаг 3) едет в витрину, чтобы игрок читал полку как
+        осмысленную: «кузнец» объясняет, почему здесь мечи и нет зелий, а заодно говорит,
+        стоит ли идти сюда за доспехом.
         """
         record, _rest = self.trader_here()
         if record is None:
@@ -635,16 +653,21 @@ class GameServer:
         # потому что продавать он может только своё. Вещи без книжной цены сюда не
         # попадают — их никто не выкупит, и показывать по ним кнопку значило бы обещать
         # сделку, которая отказом закончится.
+        #
+        # Цена считается С УЧЁТОМ ПОРЧИ (этап 25, шаг 3): трофейный доспех стоит вчетверо
+        # меньше книжного, и витрина, обещавшая половину, соврала бы игроку до сделки.
         offers = []
         for item in clean_inventory(player.get("inventory")):
-            payout = sell_price(item["name"])
+            payout = sell_price(item["name"], item["damaged"])
             if not payout:
                 continue
             offers.append({"name": item["name"], "price": payout,
-                           "price_text": money_line(payout)})
+                           "price_text": money_line(payout),
+                           "damaged": item["damaged"]})
         return {"trader": record["name"], "city": record.get("city") or "",
                 "place": record.get("place") or "",
                 "persona": record.get("persona") or "",
+                "trade": record.get("trade") or DEFAULT_TRADE,
                 "purse": money_line(purse), "goods": goods, "sell": offers}
 
     def inventory_view(self, name):
@@ -656,24 +679,32 @@ class GameServer:
 
         Каждая запись самодостаточна для отрисовки квадрата и тултипа:
         {name, uses, kind, description, target, range, throwable, slot, equipped,
-        damage_text, ac_text}. kind клиенту нужен не для правил, а для подписи: «выпить»,
-        «зажечь», «метнуть», «надеть» — игрок должен видеть, что делает пункт меню, до
-        того как ткнёт. Правила при этом остаются на сервере: клиент не решает, законна
-        ли цель, он только рисует и спрашивает.
+        damage_text, ac_text, damaged, size_text}. kind клиенту нужен не для правил,
+        а для подписи: «выпить», «зажечь», «метнуть», «надеть» — игрок должен видеть,
+        что делает пункт меню, до того как ткнёт. Правила при этом остаются на сервере:
+        клиент не решает, законна ли цель, он только рисует и спрашивает.
 
         Боевые числа приезжают ГОТОВЫМИ СТРОКАМИ (damage_text «1d8 рубящий», ac_text
         «КД 16, Ловкость не считается»), а не полями: собрать из dex_max и strength
         читаемую подпись значило бы держать половину правил доспеха в клиенте.
+
+        damaged и size_text — по той же причине (этап 25, шаг 3). Признак порчи клиент
+        печатает пометкой, а НЕ считает по нему цену: выкуп знает sell_price на сервере.
+        Мерка приезжает готовой фразой («впору только великану») вместе с признаком, чтобы
+        клиент не сравнивал размер вещи с размером игрока сам — это правило, и повторённое
+        в клиенте оно однажды разошлось бы с equip_item.
         """
         player = (self.state.get("players") or {}).get(name)
         if not isinstance(player, dict):
             return []
         worn = {slot: worn_name(player, slot) for slot in EQUIP_SLOTS}
+        mine = player_size(player)
         view = []
         for item in clean_inventory(player.get("inventory")):
             info = item_info(item["name"])
             kind = item_kind(info) if info else ITEM_TOOL
             slot = item_slot(info) if info else ""
+            mark = item_size(info) if info else ""
             view.append({
                 "name": item["name"],
                 "uses": item["uses"],
@@ -686,6 +717,12 @@ class GameServer:
                 "equipped": bool(slot and worn.get(slot) == item["name"]),
                 "damage_text": self.weapon_damage_text(info),
                 "ac_text": self.armor_ac_text(info),
+                "damaged": item["damaged"],
+                # Пустая строка у вещи без мерки И у вещи, которая игроку впору: подпись
+                # нужна ровно там, где она объясняет отказ, а «впору тебе» на каждом
+                # доспехе была бы шумом.
+                "size_text": (f"впору только {mark} — тебе ({mine}) не по мерке"
+                              if mark and mark != mine else ""),
             })
         return view
 
@@ -962,6 +999,8 @@ class GameServer:
             await self.unequip_cmd(writer, name, command.partition(" ")[2])
         elif command == "/gear":
             await self.send(writer, {"type": "system", "message": self.gear_report(name)})
+        elif command.partition(" ")[0] == "/size":
+            await self.size_cmd(writer, name, command.partition(" ")[2])
         elif command.partition(" ")[0] == "/secret":
             text = command.partition(" ")[2].strip()
             if not text:
@@ -2195,6 +2234,17 @@ class GameServer:
                                                     f"применяют: /equip {result['item']}."})
                 return
             if result["reason"] == ITEM_NOT_USABLE:
+                # Один код отказа, две причины. Различает их ВИД из ответа: у стрел
+                # применения нет потому, что их тратит выстрел, у шкуры — потому что
+                # она вообще ни на что не годна, кроме продажи. Сказать про клык «его
+                # тратит выстрел» было бы неправдой, а общая фраза не подсказала бы
+                # игроку, что делать дальше.
+                if result.get("kind") == ITEM_VALUABLE:
+                    await self.send(writer, {"type": "error",
+                                             "message": f"«{result['item']}» ни на что не "
+                                                        f"годится, кроме продажи: /sell "
+                                                        f"{result['item']} у торговца."})
+                    return
                 await self.send(writer, {"type": "error",
                                          "message": f"«{result['item']}» сам по себе не "
                                                     f"применяется — его тратит выстрел."})
@@ -3481,17 +3531,29 @@ class GameServer:
                        else f"осталось {item['uses']}")
             about = info.get("description") or "предмет без описания"
             slot = item_slot(info) if info else ""
+            # Порча и мерка называются В СПИСКЕ (этап 25, шаг 3): по этим двум признакам
+            # игрок решает, что нести на продажу, и узнавать их из отказа команды было бы
+            # поздно. Пометка короткая — подробности печатает клиент в тултипе.
+            marks = " [повреждено]" if item["damaged"] else ""
+            mark = item_size(info) if info else ""
+            if mark and mark != player_size(player):
+                marks += f" [не по мерке: {mark}]"
             # Надетое помечается прямо в списке: иначе игрок не отличит меч в руке от
             # меча в мешке, а от этого зависят и урон, и КД. Подсказка команды тоже
             # разная — надетое снимают, ненадетое надевают.
             if slot and worn_name(player, slot) == item["name"]:
-                lines.append(f"  {item['name']} [надето] — {about} ({charges}). "
+                lines.append(f"  {item['name']}{marks} [надето] — {about} ({charges}). "
                              f"/unequip {item['name']}")
             elif slot:
-                lines.append(f"  {item['name']} — {about} ({charges}). "
+                lines.append(f"  {item['name']}{marks} — {about} ({charges}). "
                              f"/equip {item['name']}")
+            elif item_kind(info) == ITEM_VALUABLE:
+                # У ценности нет применения вовсе, и подсказывать /use значило бы вести
+                # игрока к отказу. Единственное, что с ней делают, — продают.
+                lines.append(f"  {item['name']}{marks} — {about}. "
+                             f"/sell {item['name']} у торговца")
             else:
-                lines.append(f"  {item['name']} — {about} ({charges}). "
+                lines.append(f"  {item['name']}{marks} — {about} ({charges}). "
                              f"/use {item['name']} или /pass ИМЯ {item['name']}")
         return "\n".join(lines)
 
@@ -3507,6 +3569,11 @@ class GameServer:
         EQUIP_ALREADY: "это уже надето.",
         EQUIP_TWO_HANDED: "щит не взять: в руках двуручное оружие.",
         EQUIP_NOT_WORN: "нечего снимать. Слоты: оружие, доспех, щит.",
+        # Мерка (этап 25, шаг 3). Фраза говорит, что вещь ОСТАЁТСЯ у игрока: доспех не
+        # по размеру продают или отдают товарищу, и отказ не должен читаться как «выброси».
+        # Книжное правило 5e названо прямо, чтобы отказ не выглядел прихотью кода.
+        EQUIP_WRONG_SIZE: "не по мерке: доспех шьют под размер тела. Продай его или "
+                          "отдай тому, кому он впору.",
     }
 
     def gear_report(self, name):
@@ -3527,6 +3594,9 @@ class GameServer:
         return ("Надето:\n" + "\n".join(lines)
                 + f"\nКД {armor_class(player)}, урон {unit_damage_formula(player)}, "
                 + f"скорость {player_speed(player)}." + tail
+                + f"\nМерка: {player_size(player)}"
+                + ("" if player.get("size") else " (по умолчанию)")
+                + " — /size СЛОВО меняет."
                 + "\n/equip ПРЕДМЕТ надеть, /unequip ПРЕДМЕТ|СЛОТ снять.")
 
     async def equip_cmd(self, writer, name, argument):
@@ -3596,6 +3666,51 @@ class GameServer:
                           f"КД {armor_class(player)}, урон {unit_damage_formula(player)}.")
         await self.send_state()
 
+    async def size_cmd(self, writer, name, argument):
+        """/size СЛОВО — мерка тела для доспехов (этап 25, шаг 3).
+
+        Своя команда, а не поле в /desc, потому что размер РЕШАЕТ механику: по нему
+        отказывает надевание, и слово, спрятанное в свободном описании, пришлось бы
+        угадывать поиском по тексту — ровно та эвристика, из-за которой у модели отобрали
+        блок ДЕЙСТВИЯ.
+
+        Слово свободное: игрок пишет «гном» или «великан», а хранится «маленький» или
+        «большой» (clean_size). Незнакомое слово даёт СРЕДНИЙ размер, а не отказ, — это
+        человеческая мерка, то есть поведение игры до появления поля.
+
+        Правит только СВОЮ карточку: имя берётся из соединения. Мерка — часть персонажа,
+        и менять её другому игроку незачем даже хосту.
+        """
+        player = self.state["players"].get(name)
+        if player is None:
+            await self.send(writer, {"type": "error",
+                                     "message": "Тебя нет в списке игроков."})
+            return
+        argument = " ".join(argument.split())
+        if not argument:
+            await self.send(writer, {"type": "system",
+                                     "message": f"Твоя мерка: {player_size(player)}"
+                                                + ("" if player.get("size")
+                                                   else " (по умолчанию, поле не задано)")
+                                                + f". Формат: /size {'|'.join(SIZES)} "
+                                                  f"или словом расы («гном», «великан»). "
+                                                  f"По мерке шьют доспехи: чужой не надеть."})
+            return
+        # Через set_size, а не записью в поле: мерка чинит слоты (доспех не по мерке
+        # слетает с тела), и правка equipped обязана идти единственным путём — иначе
+        # КД считался бы от вещи, которую игрок уже не носит.
+        result = set_size(player, argument)
+        sync_unit_speeds(self.state)
+        save_state(self.state)
+        tail = ""
+        if result["dropped"]:
+            tail = (f" Слетело как не по мерке: {', '.join(result['dropped'])} — "
+                    f"вещь осталась в сумке.")
+        await self.send(writer, {"type": "system",
+                                 "message": f"Мерка: {result['size']}. "
+                                            f"КД {armor_class(player)}, надето: "
+                                            f"{worn_line(player) or 'ничего'}.{tail}"})
+        await self.send_state()
     # ------------------------------------------------------------------
     # ТОРГОВЛЯ (этап 24). Модель отыгрывает торговца прозой, деньги и предметы двигает
     # код: /buy и /sell — единственные пути, как /give и /pass для предметов.
@@ -3929,8 +4044,12 @@ class GameServer:
                                                                   {"item": item,
                                                                    "reason": ITEM_MISSING})})
             return
-        goods = clean_inventory(player["inventory"])[index]["name"]
-        payout = sell_price(goods)
+        entry = clean_inventory(player["inventory"])[index]
+        goods = entry["name"]
+        # Порча снижает выкуп (этап 25, шаг 3): трофей стоит четверть книжной цены, а не
+        # половину. Признак берётся у ЭКЗЕМПЛЯРА из сумки, а не у названия: купленный меч
+        # и снятый с тела меч зовутся одинаково.
+        payout = sell_price(goods, entry["damaged"])
         if not payout:
             await self.send(writer, {"type": "error",
                                      "message": self.trade_refusal(TRADE_NOT_BUYING,
@@ -3949,12 +4068,18 @@ class GameServer:
                                      "message": self.item_refusal("тебя", failed[0])})
             return
         grant_gold(player, payout)
+        # На полку товар ложится ЦЕЛЫМ: у витрины признака порчи нет, и заводить его там
+        # значило бы держать вторую копию правила цены. Смысл при этом не теряется —
+        # торговец вещь починил и перепродаёт как обычную, за книжную цену.
         add_stock(record, goods, 1)
         record["visited"] = self.state.get("round") or 0
         save_state(self.state)
         await self.announce_items([{"name": name, "add": False, "items": [goods],
                                     "actor": record["name"], "source": "sell"}])
-        await self.system(f"{name} продал «{goods}» {record['name']} за "
+        # Порча называется В ОБЪЯВЛЕНИИ: игрок, получивший вчетверо меньше книжной цены,
+        # обязан узнать причину — иначе выкуп читается как ошибка счёта.
+        spoiled = " (снято с тела, потому дешевле)" if entry["damaged"] else ""
+        await self.system(f"{name} продал «{goods}»{spoiled} {record['name']} за "
                           f"{money_line(payout)}. В кошеле "
                           f"{money_line(player.get('gold'))}.")
         self.remember_mechanics(f"{name} продал {record['name']} «{goods}» за "
@@ -3963,14 +4088,27 @@ class GameServer:
         await self.send_state()
 
     async def trader_cmd(self, writer, name, argument):
-        """/trader ИМЯ [ТОВАР, ТОВАР...] — завести или пополнить торговца (хост).
+        """/trader ИМЯ [РЕМЕСЛО | ТОВАР, ТОВАР...] — завести или пополнить лавку (хост).
 
         Город и место берутся из ТЕКУЩЕГО места сцены, а не из аргумента: место ставит
         рассказчик маркером МЕСТО, и просить хоста повторить его руками значило бы
         заводить второй источник правды о том, где отряд находится.
 
-        Без товаров — просто заводит лавку с пустыми полками; повторный вызов добавляет
-        товар к тому, что уже есть.
+        РЕМЕСЛО одним словом («/trader Гарен кузнец») — главный способ (этап 25, шаг 3):
+        код сам раскладывает полку из TRADE_STOCK. Причина в замере: модель заводит в прозе
+        «лавку старого интенданта» в городе, где лавок нет (MEASUREMENTS, «Торговцы: перекос
+        и выдуманные лавки»), и хост должен успеть завести её командой, пока сцена идёт.
+        Перечислять пятнадцать позиций руками он не станет — заведёт лавку с пустыми полками,
+        что игроку хуже выдуманной.
+
+        Ремеслом считается ТОЛЬКО первое слово после имени и только если оно в таблице
+        синонимов (trade_named): иначе «/trader Борис зелье лечения» опознал бы «зелье»
+        как травницу и выложил бы её полку вместо названного товара. Остальные слова —
+        товар, как было раньше; оба способа работают в одной команде.
+
+        Без товаров и без ремесла — лавка лавочника: полка «всякой всячины» лучше пустой.
+        Повторный вызов НЕ удваивает полку (stock_trade не трогает уже лежащее), а товар
+        добавляет к тому, что есть.
         """
         if name != self.state.get("host"):
             await self.send(writer, {"type": "error",
@@ -3980,8 +4118,10 @@ class GameServer:
         head = parts[0].split() if parts else []
         if not head:
             await self.send(writer, {"type": "error",
-                                     "message": "Формат: /trader ИМЯ ТОВАР, ТОВАР. "
-                                                "Город и место берутся из текущей сцены."})
+                                     "message": "Формат: /trader ИМЯ РЕМЕСЛО или "
+                                                "/trader ИМЯ ТОВАР, ТОВАР. Ремесло: "
+                                                + ", ".join(TRADES)
+                                                + ". Город и место берутся из сцены."})
             return
         city = place_city(self.state.get("place"))
         if not city:
@@ -3991,18 +4131,40 @@ class GameServer:
                                                 "от рассказчика."})
             return
         trader_name = head[0]
+        # Ремесло — только ПЕРВОЕ слово после имени и только если оно опознано таблицей
+        # (trade_named, а не trader_trade): у второго неизвестное слово превращается
+        # в лавочника, и «/trader Борис зелье лечения» выложил бы полку вместо товара.
+        trade = trade_named(head[1]) if len(head) > 1 else ""
         # Первый товар может стоять в той же части, что имя: «/trader Борис зелье лечения».
-        goods = [" ".join(head[1:])] if len(head) > 1 else []
+        # Слово ремесла из этой части вычёркивается — иначе оно поехало бы ещё и в товар.
+        rest = head[2:] if trade else head[1:]
+        goods = [" ".join(rest)] if rest else []
         goods += [chunk for chunk in parts[1:] if chunk]
         traders = self.state.setdefault("traders", {})
         key = trader_key(trader_name, city, place_spot(self.state.get("place")))
         known_before = key in traders
         record = traders.get(key) or clean_trader({"name": trader_name, "city": city,
-                                                   "place": place_spot(self.state.get("place"))})
+                                                   "place": place_spot(self.state.get("place")),
+                                                   "trade": trade})
         if record is None:
             await self.send(writer, {"type": "error",
                                      "message": f"«{trader_name}» не годится в имя торговца."})
             return
+        # Ремесло названо — переписываем: хост вправе поправить «/trader Гарен бронник»,
+        # если сначала завёл его кузнецом. Не названо — остаётся прежнее, а не откатывается
+        # к лавочнику: молча стереть ремесло значило бы менять состав будущего завоза.
+        if trade:
+            record["trade"] = trade
+        # Полка ремесла раскладывается ОДИН РАЗ, при создании лавки. Ходит через stock_trade
+        # (то есть через add_stock), а не пишет склад сама: второй путь пополнения разошёлся
+        # бы с первым в потолках. Уже лежащее stock_trade не трогает, поэтому повторный
+        # «/trader Гарен кузнец» полку не удваивает.
+        #
+        # Не раскладывается, когда хост ПЕРЕЧИСЛИЛ товар сам и ремесла не назвал: он уже
+        # сказал, чем торгует лавка, и досыпать ему восемь позиций «всякой всячины» значило
+        # бы переспорить прямое указание. Пустая же команда («/trader Борис») полку получает:
+        # там хост не сказал ничего, а лавка без товара бесполезна игроку.
+        laid = stock_trade(record) if not known_before and (trade or not goods) else []
         added, skipped = [], []
         for good in goods:
             words = good.split()
@@ -4036,7 +4198,14 @@ class GameServer:
         save_state(self.state)
         where = f"{city}" + (f", {record['place']}" if record.get("place") else "")
         tail = f" Товар: {', '.join(added)}." if added else ""
-        await self.system(f"{name} открыл лавку: {record['name']} ({where}).{tail}")
+        # Ремесло называется в объявлении: игрок должен понимать, ЧЕМ эта лавка торгует,
+        # до того как откроет витрину, — иначе список полок он читает как случайный.
+        await self.system(f"{name} открыл лавку: {record['name']}, "
+                          f"{record['trade']} ({where}).{tail}")
+        if laid:
+            await self.send(writer, {"type": "system",
+                                     "message": f"Полка {record['trade']}: "
+                                                f"{', '.join(laid)}."})
         if skipped:
             await self.send(writer, {"type": "error",
                                      "message": f"Не в каталоге и на полку не легло: "
@@ -4391,14 +4560,20 @@ class GameServer:
             return ""
         got = {}
         left = []
+        # Снятое с тела помечается порченым (этап 25, шаг 3): такая вещь стоит вчетверо
+        # меньше книжной цены. Список названий из roll_loot расходуется по одному —
+        # если тот же факел пришёл и из кармана, и с пояса, порченым ляжет ровно один.
+        # Счётчиком, а не признаком у каждой вещи: делению добычи (split_loot) про порчу
+        # знать незачем, оно делит названия.
+        spoiled = list(haul.get("damaged") or [])
 
-        def hand(taker, item):
+        def hand(taker, item, damaged):
             """Пробует отдать вещь одному игроку. Возвращает название, если легла."""
             player = self.state["players"].get(taker)
             if not isinstance(player, dict):
                 return ""
             player["inventory"], changes = apply_items(
-                player["inventory"], [{"add": True, "item": item}])
+                player["inventory"], [{"add": True, "item": item, "damaged": damaged}])
             done = [change for change in changes if change["ok"]]
             return done[0]["item"] if done else ""
 
@@ -4407,10 +4582,15 @@ class GameServer:
                 # Свой ход первым, остальные — по кругу от него: правило деления
                 # остаётся «по одному каждому», а отказ не превращается в потерю.
                 order = [taker] + [other for other in takers if other != taker]
+                damaged = item in spoiled
                 for candidate in order:
-                    placed = hand(candidate, item)
+                    placed = hand(candidate, item, damaged)
                     if placed:
                         got.setdefault(candidate, []).append(placed)
+                        # Порча списывается только когда вещь ЛЕГЛА: иначе трофей, не
+                        # влезший ни в одну сумку, съел бы пометку у следующего такого же.
+                        if damaged:
+                            spoiled.remove(item)
                         break
                 else:
                     left.append(item)

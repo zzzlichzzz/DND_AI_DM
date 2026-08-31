@@ -90,18 +90,23 @@ check("блоков в FORMAT ровно четыре", blocks == 4, blocks)
 print(f"   FORMAT стоит ~{P.estimate_tokens(P.FORMAT)} токенов")
 
 print("\n=== C. clean_inventory: записи вместо строк")
+# damaged (этап 25, шаг 3) — признак «снято с тела»: он есть у КАЖДОЙ записи сумки, потому
+# что это свойство экземпляра, а не особый случай трофея. Поэтому эталоны здесь его
+# называют явно: сравнение целой записи и должно ловить появление новых ключей.
 check("строка на входе становится записью каталога",
-      S.clean_inventory(["верёвка"]) == [{"name": "верёвка", "uses": None}],
+      S.clean_inventory(["верёвка"])
+      == [{"name": "верёвка", "uses": None, "damaged": False}],
       S.clean_inventory(["верёвка"]))
 check("расходник получает заряды из каталога",
       S.clean_inventory(["зелье лечения"])[0]["uses"] == 1,
       S.clean_inventory(["зелье лечения"]))
 check("повтор расходника складывает заряды, а не занимает слот",
       S.clean_inventory(["зелье лечения", "зелье лечения"])
-      == [{"name": "зелье лечения", "uses": 2}],
+      == [{"name": "зелье лечения", "uses": 2, "damaged": False}],
       S.clean_inventory(["зелье лечения", "зелье лечения"]))
 check("повтор безлимитной вещи остаётся одной вещью",
-      S.clean_inventory(["верёвка", "верёвка"]) == [{"name": "верёвка", "uses": None}],
+      S.clean_inventory(["верёвка", "верёвка"])
+      == [{"name": "верёвка", "uses": None, "damaged": False}],
       S.clean_inventory(["верёвка", "верёвка"]))
 check("безлимитность поглощает счётный повтор",
       S.clean_inventory([{"name": "верёвка", "uses": 3}, "верёвка"])[0]["uses"] is None)
@@ -120,7 +125,7 @@ check("заряды выше потолка урезаны",
       == S.ITEM_USES_MAX)
 check("мусор в зарядах превращается в «без зарядов», а не выбрасывает предмет",
       S.clean_inventory([{"name": "факел", "uses": "много"}])
-      == [{"name": "факел", "uses": None}])
+      == [{"name": "факел", "uses": None, "damaged": False}])
 first = S.clean_inventory(["факел"])
 check("clean_inventory возвращает НОВЫЙ список", S.clean_inventory(first) is not first)
 check("inventory_line печатает заряды",

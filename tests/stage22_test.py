@@ -125,7 +125,8 @@ check("стартовый набор весь из каталога",
 # предмет, и терять его из-за отсутствия записи хуже, чем принять «показать и передать».
 check("вещь вне каталога деградирует в инструмент, а не отвергается",
       S.item_kind(S.item_info("родовой меч")) == S.ITEM_TOOL
-      and S.item_template("родовой меч") == {"name": "родовой меч", "uses": None})
+      and S.item_template("родовой меч")
+      == {"name": "родовой меч", "uses": None, "damaged": False})
 
 print("\n=== B. два хранилища слились в одно, и старый сейв это переживает")
 check("поля gear в схеме карточки больше нет",
@@ -148,7 +149,10 @@ check("заряды снаряжения перенесены, а не обну�
 check("поле gear из сейва исчезло", "gear" not in both["players"]["Аня"],
       list(both["players"]["Аня"]))
 check("лишний ключ kind из записи снаряжения отброшен",
-      all(set(item) == {"name", "uses"} for item in bag), bag)
+      # Ключи записи сумки пополнились damaged (этап 25, шаг 3): «снято с тела» — свойство
+      # экземпляра, и оно законно живёт здесь. Проверка по-прежнему ЗАКРЫТАЯ: лишний kind
+      # из старого сейва должен отвалиться, а новый ключ добавляться осознанно.
+      all(set(item) == {"name", "uses", "damaged"} for item in bag), bag)
 # Только gear (сейв, где сумкой не пользовались): набор НЕ дарится, ключ есть.
 only_gear = S.normalize({"players": {"Аня": {"gear": [{"name": "верёвка", "uses": None}]}}})
 check("сейв с одним gear получает его содержимое, а не стартовый набор",
@@ -159,11 +163,13 @@ merged = S.normalize({"players": {"Аня": {
     "inventory": ["зелье лечения"],
     "gear": [{"name": "зелье лечения", "uses": 2}]}}})
 check("одна вещь из двух хранилищ склеилась в один слот",
-      merged["players"]["Аня"]["inventory"] == [{"name": "зелье лечения", "uses": 3}],
+      merged["players"]["Аня"]["inventory"]
+      == [{"name": "зелье лечения", "uses": 3, "damaged": False}],
       merged["players"]["Аня"]["inventory"])
 again = S.normalize(json.loads(json.dumps(merged)))
 check("повторная загрузка ничего не дарит и не удваивает",
-      again["players"]["Аня"]["inventory"] == [{"name": "зелье лечения", "uses": 3}],
+      again["players"]["Аня"]["inventory"]
+      == [{"name": "зелье лечения", "uses": 3, "damaged": False}],
       again["players"]["Аня"]["inventory"])
 spent = S.normalize({"players": {"Аня": {"inventory": []}}})
 check("пустая сумка — это «всё потрачено», а не «сейв старый»",
@@ -355,8 +361,12 @@ async def scenario():
           [entry["name"] for entry in mine["inventory"]] == ["факел", "зелье лечения"],
           mine["inventory"])
     check("в записи есть всё для отрисовки и ничего лишнего",
+          # damaged и size_text добавлены протоколом 23: пометка «[повреждено]» и фраза
+          # про мерку. Оба — ГОТОВЫЕ данные от сервера: клиент не считает по ним ни цену,
+          # ни право надеть, он их печатает.
           all(set(entry) == {"name", "uses", "kind", "description", "target", "range",
-                             "throwable", "slot", "equipped", "damage_text", "ac_text"}
+                             "throwable", "slot", "equipped", "damage_text", "ac_text",
+                             "damaged", "size_text"}
               for entry in mine["inventory"]),
           mine["inventory"][0])
     check("сумка вырезана из ВСЕХ публичных карточек, включая свою",

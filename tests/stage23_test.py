@@ -186,8 +186,9 @@ check("с нежити падает надетое оружие, но не мо�
       skeleton["items"] == list(S.creature_kit("Скелет")) and skeleton["gold"] == 0,
       skeleton)
 check("а у зверя нет ни карманов, ни снаряжения",
+      # damaged (этап 25, шаг 3) — что из найденного снято С ТЕЛА: у зверя пусто и оно.
       S.roll_loot([{"name": "Волк", "source": "bestiary"}], rng=Fixed(1))
-      == {"items": [], "gold": 0},
+      == {"items": [], "gold": 0, "damaged": []},
       S.roll_loot([{"name": "Волк", "source": "bestiary"}], rng=Fixed(1)))
 # Повторы НЕ склеиваются здесь: два факела с двух гоблинов — два заряда, и складывать
 # их умеет apply_items. Своей арифметики зарядов у добычи быть не должно.
@@ -202,7 +203,7 @@ check("павших считается не больше потолка спис
       == S.LOOT_MAX_FALLEN * S.LOOT_COIN,
       S.roll_loot(one * 200, rng=Fixed(монетный), roller=lambda n: 1)["gold"])
 check("мусор вместо списка не роняет вызов",
-      S.roll_loot("строка", rng=Fixed(1)) == {"items": [], "gold": 0}
+      S.roll_loot("строка", rng=Fixed(1)) == {"items": [], "gold": 0, "damaged": []}
       and S.roll_loot([None, 42, {}], rng=Fixed(1))["items"] == [])
 # Пул с опечаткой не должен уронить в сумку вещь без поведения. Проверяется подменой
 # каталога: сами записи сторожит блок A, а здесь — устойчивость самого броска.

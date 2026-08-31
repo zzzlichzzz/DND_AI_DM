@@ -119,8 +119,16 @@ ARMORS = [name for name, info in S.ITEM_CATALOG.items()
 AMMO = [name for name, info in S.ITEM_CATALOG.items()
         if S.item_kind(info) == S.ITEM_AMMO]
 check("оружия в каталоге больше десятка", len(WEAPONS) >= 14, len(WEAPONS))
-check("доспехов шесть: два лёгких, два средних, два тяжёлых",
-      len(ARMORS) == 6, sorted(ARMORS))
+check("доспехов шесть по мерке человека: два лёгких, два средних, два тяжёлых",
+      # Доспех великана (шаг 3) в этот счёт НЕ входит: он не часть книжной лестницы
+      # «лёгкий-средний-тяжёлый», а трофей с крупного врага, и мерка не даёт надеть его
+      # человеку. Отбираем по отсутствию size, а не вычитанием имени: следующий такой
+      # доспех тоже не должен ломать проверку.
+      len([name for name in ARMORS if not S.item_size(name)]) == 6,
+      sorted(ARMORS))
+check("доспех не по мерке в каталоге есть, и он один",
+      [name for name in ARMORS if S.item_size(name)] == ["доспех великана"],
+      [name for name in ARMORS if S.item_size(name)])
 check("боеприпасов три вида", len(AMMO) == 3, sorted(AMMO))
 # Формула урона обязана БРОСАТЬСЯ, а не просто быть строкой: опечатка «1д8» дала бы
 # тихий ноль урона, и оружие оказалось бы безвредным.
@@ -695,8 +703,12 @@ for module in ("state.py", "server.py"):
 # Слот заполняется ТОЛЬКО через equip_item/unequip_item и чинится clean_equipped.
 # Иначе очередная команда однажды впишет вещь напрямую, и КД, урон и скорость разойдутся
 # с тем, что лежит в сумке, — та же болезнь, от которой лечили inventory и gold.
+#
+# set_size добавлен шагом 3 и по той же причине, что normalize: смена мерки СНИМАЕТ
+# доспех не по размеру, и это чистка слотов, а не второй путь надевания — она ничего
+# не надевает и ходит через тот же clean_equipped.
 ALLOWED_EQUIP = {"equip_item", "unequip_item", "clean_equipped", "normalize",
-                 "new_player"}
+                 "new_player", "set_size"}
 offenders = []
 for module, source in sources.items():
     tree = ast.parse(source, filename=module)
@@ -763,7 +775,7 @@ for node in client_tree.body:
         except (ValueError, TypeError, SyntaxError):
             continue
 check("клиент и сервер на одном протоколе",
-      client_consts.get("CLIENT_PROTO") == PROTO_VERSION == 22,
+      client_consts.get("CLIENT_PROTO") == PROTO_VERSION == 23,
       (client_consts.get("CLIENT_PROTO"), PROTO_VERSION))
 actions = client_consts.get("ITEM_ACTIONS") or {}
 check("у каждого вида, включая снаряжение, есть подпись пункта меню",

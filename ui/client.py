@@ -52,7 +52,12 @@ DEFAULT_PORT = "8765"
 # а своя сумка приходит отдельным полем state['inventory'] разложенными записями
 # ({name, uses, kind, description, target, range, throwable}). Вкладка «Инвентарь»
 # рисуется из него; поля gear/gear_used больше нет.
-CLIENT_PROTO = 22
+#
+# 23: у записей сумки появились damaged («снято с тела», выкуп вчетверо ниже книжной цены)
+# и size_text (готовая фраза про мерку), у витрины — ремесло лавки. Клиент печатает
+# пометку «[повреждено]» и гасит пункт применения у ценностей: без этого трофей выглядел
+# бы как купленная вещь, а цена продажи — как ошибка счёта.
+CLIENT_PROTO = 23
 # Столько же, сколько обрезает сервер, иначе клиент и сервер зовут игрока по-разному.
 NAME_LIMIT = 32
 HINT_OFFLINE = "Подключись, затем опиши персонажа: /desc, /traits, /skills"
@@ -192,10 +197,19 @@ def item_uses_text(uses):
 # разных слова («взять», «облачиться», «повесить») были бы украшением, за которым
 # игроку пришлось бы догадываться, что это то же действие. Боеприпас не применяется
 # вовсе — его тратит выстрел, — поэтому у него честное «Нельзя применить».
+#
+# valuable (протокол 23) — ценность: шкура, клык, самоцвет. Применения у неё нет вовсе,
+# её носят до прилавка, поэтому подпись говорит прямо: «Только на продажу». Пункт при
+# этом остаётся серым, а не исчезает, — по той же причине, что у боеприпаса: усечённое
+# меню читалось бы как поломка.
 ITEM_ACTIONS = {"heal": "Выпить", "cure": "Выпить", "light": "Зажечь",
                 "throw": "Метнуть", "tool": "Использовать",
                 "weapon": "Надеть", "armor": "Надеть", "shield": "Надеть",
-                "ammo": "Нельзя применить"}
+                "ammo": "Нельзя применить", "valuable": "Только на продажу"}
+# Виды, у которых пункт применения СЕРЫЙ: применить их нельзя в принципе, и сервер
+# отказал бы словами. Список здесь, а не условиями по месту, чтобы третий такой вид
+# добавлялся одной строкой и не потребовал искать все ветки меню.
+ITEM_INERT_KINDS = ("ammo", "valuable")
 
 # --- Витрина торговца (протокол 21) ---
 # Лавка — РЕЖИМ СЦЕНЫ, как карта боя, а не панель персонажа: в бою не торгуют, в лавке
@@ -1520,7 +1534,12 @@ class DndClient:
             self.hide_shop()
             return
         where = ", ".join(part for part in (shop.get("city"), shop.get("place")) if part)
-        head = f"Лавка: {shop.get('trader')}" + (f" · {where}" if where else "")
+        head = f"Лавка: {shop.get('trader')}"
+        # Ремесло (протокол 23) стоит сразу за именем: оно объясняет состав полок, и
+        # игрок должен читать витрину как осмысленную, а не как случайный набор.
+        if shop.get("trade"):
+            head += f", {shop['trade']}"
+        head += f" · {where}" if where else ""
         head += f"   ·   при тебе {shop.get('purse') or 'пусто'}"
         if shop.get("persona"):
             head += f"   ·   {shop['persona']}"
@@ -2316,7 +2335,16 @@ class DndClient:
             gear = f"\n{about}" if about else ""
             if entry.get("slot"):
                 gear += f"\nСлот: {entry['slot']}" + (" (надето)" if worn else "")
-            Tooltip(face, f"{name} {counted}".strip() + f"\n{line}\n"
+            # Порча и мерка (протокол 23) — обе строки от сервера, обе объясняют ЦЕНУ
+            # и ОТКАЗ. «[повреждено]» стоит в первой строке тултипа рядом с названием,
+            # потому что это свойство самого предмета, а не деталь снаряжения: игрок
+            # выбирает, что продать, по этой пометке.
+            spoiled = " [повреждено]" if entry.get("damaged") else ""
+            if spoiled:
+                gear += "\nСнято с тела: выкуп вчетверо ниже книжной цены"
+            if entry.get("size_text"):
+                gear += f"\nНе по мерке: {entry['size_text']}"
+            Tooltip(face, f"{name}{spoiled} {counted}".strip() + f"\n{line}\n"
                           f"Заряды: {charges}{gear}\n{line}\n"
                           f"{entry.get('description') or 'описания нет'}{aim}\n{line}\n"
                           f"Клик — меню ({action.lower()}, передать, выбросить)")
@@ -2351,9 +2379,9 @@ class DndClient:
             # Метательное наводится: тот же прицел, что у заклинаний, но команда /use.
             menu.add_command(label=f"{action} (выбрать цель)",
                              command=lambda: self.begin_aim(dict(entry), command="/use"))
-        elif str(entry.get("kind") or "") == "ammo":
-            # Боеприпас не применяют: его тратит выстрел. Пункт серый, а не отсутствует,
-            # — иначе меню стрел выглядело бы усечённым по ошибке.
+        elif str(entry.get("kind") or "") in ITEM_INERT_KINDS:
+            # Боеприпас тратит выстрел, ценность не применяется вовсе. Пункт серый,
+            # а не отсутствует, — иначе меню стрел выглядело бы усечённым по ошибке.
             menu.add_command(label=action, state="disabled")
         else:
             menu.add_command(label=action, command=lambda: self.send(f"/use {name}"))
@@ -2384,8 +2412,12 @@ class DndClient:
                       if isinstance(entry, dict) and entry.get("name") == name), None)
         if isinstance(shop, dict) and shop.get("trader"):
             if offer is not None:
+                # Порча названа в самом пункте: игрок видит причину низкой цены до клика,
+                # а не после сделки. Признак берёт из предложения сервера, а не считает
+                # сам — выкуп знает только он.
+                spoiled = " (повреждено)" if offer.get("damaged") else ""
                 menu.add_command(
-                    label=f"Продать {shop['trader']} за {offer.get('price_text')}",
+                    label=f"Продать {shop['trader']} за {offer.get('price_text')}{spoiled}",
                     command=lambda: self.send(f"/sell {name}"))
             else:
                 # Вещь без книжной цены выкупать некому, и это свойство вещи, а не
