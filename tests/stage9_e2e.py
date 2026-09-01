@@ -243,7 +243,7 @@ try:
 finally:
     log = stop(server)
 
-server = start_server(fake_hp="-4")
+server = start_server(fake_hp="-3")
 try:
     anya, boris = Client("Аня"), Client("Борис")
     anya.wait(1.0)
@@ -255,6 +255,12 @@ try:
           saved()["players"]["Аня"]["hp"] == 10
           and saved()["players"]["Аня"]["death_failures"] == 0,
           saved()["players"]["Аня"])
+    # Дельта заглушки — РОВНО треть запаса (этап 27): вне боя рассказчик не вправе снять
+    # больше, лишнее срезается. Раньше здесь стояло -4, и с введением предела каждый
+    # раунд молча превращался в -3 — тест считал по своим числам и разъезжался с игрой.
+    # Взято -3, чтобы проверялась доставка и машина состояний, а не обрезка: у неё
+    # свой набор (stage27_test, блок D).
+    #
     # Чистим ДО заявок: раунд запускается сам после последней, и clear() после неё стёр бы
     # его сообщения.
     anya.clear()
@@ -267,26 +273,29 @@ try:
         check(f"{who} видит урон от рассказчика", bool(scene_hp), client.of("hp"))
         if scene_hp:
             check(f"{who} видит структуру урона",
-                  scene_hp[-1]["delta"] == -4 and scene_hp[-1]["max_hp"] == 10, scene_hp[-1])
+                  scene_hp[-1]["delta"] == -3 and scene_hp[-1]["max_hp"] == 10, scene_hp[-1])
     check("урон применён обоим",
-          saved()["players"]["Аня"]["hp"] == 6 and saved()["players"]["Борис"]["hp"] == 6,
+          saved()["players"]["Аня"]["hp"] == 7 and saved()["players"]["Борис"]["hp"] == 7,
           {name: person["hp"] for name, person in saved()["players"].items()})
 
     print("\n=== добивающий урон роняет при смерти, а не убивает")
-    # Заявки обе поданы в чистые буферы: раунд запустится сам после второй.
+    # Три раунда по трети запаса: 10 → 7 → 4 → 1 → 0. Раундов на один больше, чем было
+    # с прежней дельтой, и это ровно то, чего добивался этап 27: прозой персонажа теперь
+    # не уложить одним абзацем, только доработать до нуля.
+    for round_text in (("лезу дальше", "иду за ней"), ("лезу ещё", "страхую")):
+        anya.clear()
+        anya.cmd(round_text[0])
+        boris.cmd(round_text[1])
+        anya.wait(2.5)
+    person = saved()["players"]["Аня"]
+    check("после трёх ран персонаж на исходе, но жив",
+          person["hp"] == 1 and person["dead"] is False, person)
     anya.clear()
-    anya.cmd("лезу дальше")
-    boris.cmd("иду за ней")
+    anya.cmd("срываюсь вниз")
+    boris.cmd("тянусь за ней")
     anya.wait(2.5)
     person = saved()["players"]["Аня"]
-    check("после второго урона персонаж при смерти, но жив",
-          person["hp"] == 2 and person["dead"] is False, person)
-    anya.clear()
-    anya.cmd("лезу ещё")
-    boris.cmd("страхую")
-    anya.wait(2.5)
-    person = saved()["players"]["Аня"]
-    check("третий урон уложил при смерти, а НЕ убил",
+    check("последний урон уложил при смерти, а НЕ убил",
           person["hp"] == 0 and person["dead"] is False, person)
     falls = [m for m in anya.of("hp") if m.get("state") == "dying"]
     check("падение при смерти объявлено", bool(falls), anya.of("hp")[-2:])

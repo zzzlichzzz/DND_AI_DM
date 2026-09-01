@@ -741,7 +741,10 @@ async def scenario():
         await game.handle(anya, "Аня", {"command": "лезу в трещину"})
         anya.clear()
         await game.handle(anya, "Аня", {"command": "/go"})
-        check("урон рассказчика применён", game.state["players"]["Аня"]["hp"] == 6,
+        # С этапа 27 мирный урон рассказчика обрезан по трети запаса: у Ани 10 максимум,
+        # значит предел 3, и заявленные -4 доезжают как -3. Проверяется здесь именно
+        # ПРИМЕНЕНИЕ (блок ХП живой), а сама обрезка — ниже своим случаем.
+        check("урон рассказчика применён", game.state["players"]["Аня"]["hp"] == 7,
               brief(game.state["players"]["Аня"]))
         scene_hp = [m for m in anya.of("hp") if m["source"] == "scene"]
         check("и объявлен", bool(scene_hp), anya.of("hp"))
@@ -754,6 +757,10 @@ async def scenario():
         check("обычный урон не копится для промпта", game.state["mechanics"] == [],
               game.state["mechanics"])
 
+        # Уложить прозой всё ещё можно, но только того, кто уже избит: у Ани остаётся 2,
+        # и законная треть добивает её до нуля. Это и есть новая граница — рассказчик
+        # добавляет к ране, а не решает судьбу с одного абзаца.
+        S.set_hp(game.state["players"]["Аня"], 2)
         os.environ["DND_FAKE_HP"] = "-6"
         await game.handle(anya, "Аня", {"command": "лезу дальше"})
         anya.clear()
@@ -766,12 +773,15 @@ async def scenario():
               any("при смерти" in text for text in game.state["mechanics"]),
               game.state["mechanics"])
 
+        # Абсурдная дельта вне боя не отклоняется, а СРЕЗАЕТСЯ до трети (этап 27).
+        # Отказ означал бы прозу про смертельный удар без всякого урона, то есть
+        # тот же лудонарративный диссонанс с другой стороны.
         os.environ["DND_FAKE_HP"] = "-50"
         game.state["players"]["Борис"] = player()
         await game.handle(boris, "Борис", {"command": "бью огра"})
         await game.handle(boris, "Борис", {"command": "/go"})
-        check("абсурдная дельта рассказчика отклонена",
-              game.state["players"]["Борис"]["hp"] == 10,
+        check("абсурдная дельта вне боя срезана до трети запаса",
+              game.state["players"]["Борис"]["hp"] == 7,
               brief(game.state["players"]["Борис"]))
     finally:
         os.environ.pop("DND_FAKE_MARKUP", None)

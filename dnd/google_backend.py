@@ -2,17 +2,20 @@
 import asyncio
 import json
 import os
+import time
 from urllib.parse import quote
 
 try:
     from . import net
     from . import prompt as prompt_builder
+    from . import config
     from .config import load_config
     from .parse import parse_event, parse_scene
     from .state import EVENT_ASK_CHARS, EVENT_CHARS, EVENT_TITLE_CHARS
 except ImportError:
     import net
     import prompt as prompt_builder
+    import config
     from config import load_config
     from parse import parse_event, parse_scene
     from state import EVENT_ASK_CHARS, EVENT_CHARS, EVENT_TITLE_CHARS
@@ -109,7 +112,7 @@ def output_limit(settings, thinking_budget=0):
     return max(base, need)
 
 
-def _request_one(settings, model, prompt, thinking_budget=0):
+def _request_one(settings, model, prompt, thinking_budget=0, deadline=None):
     payload = {"contents": [{"parts": [{"text": prompt}]}]}
     path = f"/v1beta/models/{quote(model, safe='')}:generateContent?key={quote(settings.api_key, safe='')}"
     # thinkingBudget управляет рассуждениями: 0 = мгновенный ответ,
@@ -124,7 +127,9 @@ def _request_one(settings, model, prompt, thinking_budget=0):
             payload["generationConfig"]["thinkingConfig"] = {
                 "thinkingBudget": int(thinking_budget)}
         status, data, raw = net.request_json(HOST, path, payload,
-                                             doh_endpoint=settings.doh_endpoint)
+                                             timeout=_request_timeout(settings),
+                                             doh_endpoint=settings.doh_endpoint,
+                                             deadline=deadline)
         if status == 400 and thinking:
             continue
         if status != 200:
@@ -132,6 +137,21 @@ def _request_one(settings, model, prompt, thinking_budget=0):
             raise SceneError(message, retryable)
         return _extract_text(data)
     raise SceneError("модель не приняла ни один вариант параметров генерации", retryable=True)
+
+
+def _request_timeout(settings):
+    """Сколько ждать один ответ. Отдельной функцией из-за старых Settings.
+
+    Восемнадцать тестовых наборов собирают Settings сами, и часть — позиционно, без новых
+    полей. getattr с умолчанием честнее, чем требовать от них знания о полях, которых
+    в момент их написания не было.
+    """
+    return int(getattr(settings, "request_timeout", None) or config.DEFAULT_REQUEST_TIMEOUT)
+
+
+def _round_timeout(settings):
+    """Потолок на весь запрос вместе с цепочкой моделей. См. _request_timeout."""
+    return int(getattr(settings, "round_timeout", None) or config.DEFAULT_ROUND_TIMEOUT)
 
 
 def model_chain(settings):
@@ -169,12 +189,25 @@ def request_text(settings, prompt, thinking_budget=0):
 
     Бесплатный тир даёт 20 запросов в сутки НА КАЖДУЮ модель, причём неудачные ответы
     тоже расходуют квоту. Поэтому при 429/503/404 идём по цепочке дальше.
+
+    Цепочка идёт ПОД ОБЩИМ ДЕДЛАЙНОМ (этап 27). Без него лимиты перемножались: три попытки
+    на два адреса на пять моделей — и раунд законно висел минутами, не сообщая игрокам
+    ничего. Дедлайн один на весь вызов, поэтому «сколько ждать раунд» становится одним
+    числом в настройках, а не произведением четырёх.
     """
     problems = []
     chain = model_chain(settings)
+    deadline = time.monotonic() + _round_timeout(settings)
     for index, model in enumerate(chain):
+        if time.monotonic() >= deadline:
+            # Срок вышел на предыдущей модели. Сообщаем ровно это: «Google перегружен»
+            # было бы догадкой, а игрок должен понимать, что произошло.
+            raise SceneError("рассказчик не ответил за отведённое время"
+                             + (" — " + "; ".join(problems) if problems else ""),
+                             retryable=True)
         try:
-            return _request_one(settings, model, prompt, thinking_budget), model
+            return _request_one(settings, model, prompt, thinking_budget,
+                                deadline=deadline), model
         except SceneError as error:
             problems.append(f"{model}: {error}")
             if not error.retryable or index == len(chain) - 1:

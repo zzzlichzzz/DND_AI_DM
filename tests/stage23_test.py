@@ -575,8 +575,10 @@ for module in ("state.py", "server.py"):
         sources[module] = handle.read()
 # Список павших ведёт ТОЛЬКО apply_unit_hp и чистка. Иначе пятое место, где врагу
 # наносят урон, однажды появилось бы без записи, и добыча с него пропала бы молча.
+# _resolve_round — то же разрешение раунда: с этапа 27 у него есть обёртка resolve_round,
+# которая снимает флаг resolving при аварии, а вся работа переехала в приватное тело.
 ALLOWED_FALLEN = {"apply_unit_hp", "clean_fallen", "clean_battle", "default_battle",
-                  "close_battle", "battle_cmd", "resolve_round"}
+                  "close_battle", "battle_cmd", "resolve_round", "_resolve_round"}
 offenders = []
 for module, source in sources.items():
     tree = ast.parse(source, filename=module)

@@ -117,11 +117,24 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
 
 
 def request_json(host, path, payload=None, timeout=90, doh_endpoint=DEFAULT_DOH,
-                 attempts=3, retry_statuses=(429, 500, 502, 503, 504), extra_headers=None):
+                 attempts=3, retry_statuses=(429, 500, 502, 503, 504), extra_headers=None,
+                 deadline=None, retry_pause=0.5):
     """HTTPS-запрос с JSON. Возвращает (статус, разобранное тело, сырой текст).
 
     Транспортные проблемы поднимают NetError. HTTP-ошибки возвращаются как статус,
     чтобы вызывающий код мог их осмысленно классифицировать.
+
+    deadline — абсолютный момент времени (time.monotonic), после которого новых попыток
+    не делается. Появился в этапе 27: лимиты здесь ПЕРЕМНОЖАЛИСЬ (попытки × адреса ×
+    модели цепочки), и живая партия встала больше чем на минуту, ни разу не получив
+    ошибки. Один общий дедлайн — единственный способ дать этому произведению потолок;
+    таймаут одного соединения его не даёт по построению.
+
+    retry_pause — пауза перед повтором, секунды. Была 2·(номер попытки), то есть 2 и 4
+    секунды сна на ровном месте (решение пользователя: «пытаться делать запрос чаще, чтобы
+    минимизировать время ожидания»). Ошибка 503 «high demand» проходит сама и почти
+    сразу, ждать её секундами незачем; при этом пауза не ноль — иначе три попытки
+    улетели бы в одну миллисекунду и уперлись в тот же занятый сервер.
     """
     ips = resolve(host, doh_endpoint, timeout=min(timeout, 20))
     body = json.dumps(payload).encode() if payload is not None else None
@@ -135,7 +148,14 @@ def request_json(host, path, payload=None, timeout=90, doh_endpoint=DEFAULT_DOH,
     failures = []
     for attempt in range(attempts):
         for ip in ips:
-            connection = _PinnedHTTPSConnection(host, ip, port=443, timeout=timeout, context=context)
+            # Соединению отдаётся не больше, чем осталось до дедлайна: иначе последняя
+            # попытка законно проспала бы весь свой таймаут уже за границей срока.
+            left = timeout if deadline is None else min(timeout, deadline - time.monotonic())
+            if left <= 0:
+                failures.append("вышло время ожидания")
+                raise NetError(f"{host} не ответил за отведённое время "
+                               f"({'; '.join(failures[-3:])})")
+            connection = _PinnedHTTPSConnection(host, ip, port=443, timeout=left, context=context)
             try:
                 connection.request("POST" if body is not None else "GET", path, body=body, headers=headers)
                 response = connection.getresponse()
@@ -157,6 +177,10 @@ def request_json(host, path, payload=None, timeout=90, doh_endpoint=DEFAULT_DOH,
             return status, data, text
 
         if attempt < attempts - 1:
-            time.sleep(2 * (attempt + 1))
+            if deadline is not None and time.monotonic() + retry_pause >= deadline:
+                # Спать до конца срока незачем: вызывающий должен узнать об отказе
+                # сейчас, а не после бесполезной паузы.
+                break
+            time.sleep(retry_pause)
 
     raise NetError(f"{host} недоступен ({'; '.join(failures[-3:])})")
