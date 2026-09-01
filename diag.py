@@ -6,12 +6,17 @@
 несуществующий stdout. Теперь оно ляжет в файл рядом с игрой.
 
 Один модуль на клиент и сервер: инвариант «клиент не импортирует dnd» соблюдён, потому
-что модуль лежит в корне и от dnd не зависит.
+что модуль лежит в корне и от dnd не зависит. По той же причине путь к папке save
+здесь ВЫЧИСЛЯЕТСЯ заново, а не берётся из dnd/config.py.
 
-Куда пишет:
-    %LOCALAPPDATA%\\DND\\logs\\client.log (или server.log)
-    рядом с exe, если LOCALAPPDATA недоступен
-    переопределяется переменной DND_LOG_DIR
+Куда пишет (этап 28):
+    <корень игры>\\save\\logs\\client.log (или server.log)
+    переопределяется переменными DND_LOG_DIR и DND_SAVE_DIR
+
+Раньше журналы уходили в %LOCALAPPDATA%\\DND\\logs. Убрано по решению пользователя
+(«никаких папок в системе или appdata») и по делу: игрок, удаливший сохранение, вправе
+считать, что от партии не осталось ничего, а журнал переживал удаление и лежал там,
+где его никто не найдёт, — при разборе живого зависания путь пришлось называть вручную.
 
 Ротация: файл больше LIMIT_BYTES переименовывается в .1 (одна копия). Без ротации
 журнал за длинную кампанию вырос бы до сотен мегабайт, а с бесконечной историей —
@@ -26,16 +31,24 @@ LIMIT_BYTES = 2 * 1024 * 1024
 _state = {"path": None, "name": "app", "echo": False}
 
 
+def _game_root():
+    """Корень установки: рядом с exe у сборки, корень проекта у скрипта.
+
+    Копия логики dnd/config.py:_root() и ui/client.py:settings_path(). Дублирование
+    осознанное: этот модуль обязан работать и в клиенте, которому запрещено знать
+    про пакет dnd, и до того, как настройки прочитаны.
+    """
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
 def _default_dir():
     override = os.getenv("DND_LOG_DIR", "").strip()
     if override:
         return override
-    base = os.getenv("LOCALAPPDATA", "").strip()
-    if base:
-        return os.path.join(base, "DND", "logs")
-    # Рядом с exe (или скриптом) — последняя линия обороны: журнал нужнее аккуратности.
-    root = os.path.dirname(os.path.abspath(sys.argv[0] or __file__))
-    return os.path.join(root, "logs")
+    base = os.getenv("DND_SAVE_DIR", "").strip() or os.path.join(_game_root(), "save")
+    return os.path.join(base, "logs")
 
 
 def setup(name, echo=False):

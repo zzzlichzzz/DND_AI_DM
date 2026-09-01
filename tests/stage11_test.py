@@ -149,9 +149,13 @@ check("из «при смерти» есть выход при любом куб
       and "alive" in outcomes, outcomes)
 
 print("\n=== E. миграция сейва (если боевой сейв существует)")
-LIVE = os.path.join(ROOT, "dist", "save.json")
+# С этапа 28 сейв собранной установки лежит в dist/save/save.json; прежнее место —
+# dist/save.json — проверяем тоже: у уже собранных установок файл остался там копией.
+LIVE = next((path for path in (os.path.join(ROOT, "dist", "save", "save.json"),
+                               os.path.join(ROOT, "dist", "save.json"))
+             if os.path.exists(path)), os.path.join(ROOT, "dist", "save", "save.json"))
 if not os.path.exists(LIVE):
-    print("   боевой сейв dist/save.json не найден — пропускаю секцию E")
+    print("   боевой сейв dist/save/save.json не найден — пропускаю секцию E")
     check("миграция пропущена: нет файла", True)
 elif os.path.getsize(LIVE) < 10:
     print("   боевой сейв пуст — пропускаю секцию E")

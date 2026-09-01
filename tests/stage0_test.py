@@ -73,7 +73,13 @@ check("сохранённое читается", s == {"name": "Борис", "ho
 check("файл в UTF-8 без escape", "Борис" in open(SET, encoding="utf-8").read())
 
 print("\n7) недоступный путь -> save молчит")
-os.environ["DND_CLIENT_SETTINGS"] = os.path.join(TMP, "нет-такой-папки", "client.json")
+# Папку под настройки клиент теперь создаёт сам (этап 28: файл лежит в save/, а у
+# игрока её может не быть вовсе). Поэтому «недоступный» — это путь, который создать
+# НЕЛЬЗЯ: родителем стоит файл, а не каталог.
+blocker = os.path.join(TMP, "это-файл")
+with open(blocker, "w", encoding="utf-8") as h:
+    h.write("не каталог")
+os.environ["DND_CLIENT_SETTINGS"] = os.path.join(blocker, "client.json")
 try:
     C.save_settings({"name": "X"})
     check("save не бросил исключение", True)
@@ -83,18 +89,55 @@ s = C.load_settings()
 check("load с недоступного пути -> дефолты", s["host"] == "127.0.0.1", s)
 os.environ["DND_CLIENT_SETTINGS"] = SET
 
-print("\n8) путь без env: dev и frozen")
+print("\n7b) папку под настройки клиент создаёт сам")
+fresh = os.path.join(TMP, "свежая-установка", "save", "client.json")
+os.environ["DND_CLIENT_SETTINGS"] = fresh
+C.save_settings({"name": "Аня", "host": "10.0.0.9", "port": "8765"})
+check("файл создан вместе с папкой", os.path.exists(fresh), fresh)
+check("и читается", C.load_settings()["host"] == "10.0.0.9")
+os.environ["DND_CLIENT_SETTINGS"] = SET
+
+print("\n8) путь без env: dev, frozen и папка save")
 del os.environ["DND_CLIENT_SETTINGS"]
 dev = C.settings_path()
-check("dev: рядом с корнем проекта, не в ui/",
-      dev == os.path.join(r"D:\vajno\Godot\DND", "client.json"), dev)
+check("dev: в папке save корня проекта, не в ui/ и не в корне",
+      dev == os.path.join(r"D:\vajno\Godot\DND", "save", "client.json"), dev)
+check("прежнее место названо отдельно",
+      C.legacy_settings_path() == os.path.join(r"D:\vajno\Godot\DND", "client.json"),
+      C.legacy_settings_path())
 sys.frozen = True
 real_exe = sys.executable
 sys.executable = r"C:\Games\DND\DND-client.exe"
 frozen = C.settings_path()
-check("frozen: рядом с exe", frozen == os.path.join(r"C:\Games\DND", "client.json"), frozen)
+check("frozen: save рядом с exe",
+      frozen == os.path.join(r"C:\Games\DND", "save", "client.json"), frozen)
 sys.executable = real_exe
 del sys.frozen
+os.environ["DND_SAVE_DIR"] = os.path.join(TMP, "своя-папка")
+check("DND_SAVE_DIR переносит папку целиком",
+      C.settings_path() == os.path.join(TMP, "своя-папка", "client.json"), C.settings_path())
+del os.environ["DND_SAVE_DIR"]
+os.environ["DND_CLIENT_SETTINGS"] = SET
+check("DND_CLIENT_SETTINGS старше DND_SAVE_DIR", C.settings_path() == SET, C.settings_path())
+
+print("\n8b) старый client.json рядом с exe ещё читается, а пишется уже в save/")
+legacy_root = tempfile.mkdtemp(prefix="dnd_stage0_legacy_")
+del os.environ["DND_CLIENT_SETTINGS"]
+os.environ["DND_SAVE_DIR"] = os.path.join(legacy_root, "save")
+with open(os.path.join(legacy_root, "client.json"), "w", encoding="utf-8") as h:
+    json.dump({"name": "Старый", "host": "10.1.1.1", "port": "9001"}, h, ensure_ascii=False)
+saved_legacy = C.legacy_settings_path
+C.legacy_settings_path = lambda: os.path.join(legacy_root, "client.json")
+s = C.load_settings()
+check("прежние настройки прочитаны", s["name"] == "Старый" and s["host"] == "10.1.1.1", s)
+C.save_settings({"name": "Новый", "host": "10.1.1.2", "port": "9002"})
+check("запись ушла в save/", os.path.exists(os.path.join(legacy_root, "save", "client.json")))
+s = C.load_settings()
+check("новый файл старше прежнего", s["name"] == "Новый", s)
+check("прежний файл не тронут",
+      "Старый" in open(os.path.join(legacy_root, "client.json"), encoding="utf-8").read())
+C.legacy_settings_path = saved_legacy
+del os.environ["DND_SAVE_DIR"]
 os.environ["DND_CLIENT_SETTINGS"] = SET
 
 print("\n9) GUI: поля предзаполнены запомненным")

@@ -1,12 +1,13 @@
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 from typing import NamedTuple
 
 
 def _root():
-    """Каталог, рядом с которым лежат secrets.json и save.json.
+    """Каталог, рядом с которым лежат secrets.json и папка save.
 
     В собранном exe __file__ указывает во временную папку распаковки, поэтому
     ориентируемся на сам исполняемый файл — иначе ключ не найдётся,
@@ -18,10 +19,67 @@ def _root():
 
 
 ROOT = _root()
+# Папка, куда игра пишет ВСЁ своё: сейв, настройки клиента, журналы диагностики
+# (этап 28, решение пользователя: «создадим папку save и там будет храниться вся
+# информация о сохранении игроков, никаких папок в системе или appdata про
+# сохранения»). Одна папка на всё даёт игроку простое правило: удалил save —
+# начал заново. Раньше сейв лежал рядом с exe, а журналы в %LOCALAPPDATA%, и
+# «я удалил сохранение» не означало «партии больше нет».
+SAVE_DIR = Path(os.getenv("DND_SAVE_DIR") or (ROOT / "save"))
+# Имя файла сейва одной строкой: оно нужно в трёх местах (путь по умолчанию, прежнее
+# место, признак «путь не переопределяли»), и разъехавшиеся написания означали бы, что
+# перенос ищет один файл, а игра пишет другой.
+STATE_NAME = "save.json"
+DEFAULT_STATE_FILE = SAVE_DIR / STATE_NAME
 # Пути можно переопределить: удобно, когда ключ держат вне папки игры,
 # или когда игра стоит в каталоге без прав на запись.
-STATE_FILE = Path(os.getenv("DND_SAVE") or (ROOT / "save.json"))
+STATE_FILE = Path(os.getenv("DND_SAVE") or DEFAULT_STATE_FILE)
 SECRETS_FILE = Path(os.getenv("DND_SECRETS") or (ROOT / "secrets.json"))
+# Прежнее место сейва — рядом с exe. Ключ здесь НЕ упомянут намеренно: secrets.json
+# не сохранение, его кладёт хост руками, и переносить его значило бы сломать каждую
+# уже собранную установку.
+LEGACY_STATE_FILE = ROOT / STATE_NAME
+
+
+def ensure_save_dir(path=None):
+    """Создаёт папку под файл сейва. True — папка есть.
+
+    Нужна отдельной функцией, потому что путь теперь на уровень глубже: без неё
+    первое сохранение в свежей установке падало бы внутрь `except OSError` в
+    save_state и партия терялась бы молча, с одной строкой в консоли.
+    """
+    target = Path(path or STATE_FILE)
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        return True
+    except OSError as error:
+        print(f"не удалось создать папку {target.parent} ({error})")
+        return False
+
+
+def migrate_state_file():
+    """Переносит сейв из прежнего места в папку save/. Возвращает путь-источник или None.
+
+    КОПИЕЙ, а не переименованием (решение пользователя: «старое оставлять копией»):
+    сейв — единственное, что нельзя восстановить, и решать, удалять ли прежнюю
+    партию, должен игрок, а не программа при первом запуске новой сборки.
+
+    Ничего не делает в трёх случаях: путь задан вручную через DND_SAVE (хозяин знает,
+    где его сейв, и подменять ему файл нельзя), новый файл уже есть (иначе перенос
+    затирал бы свежую партию старой при каждом запуске), старого файла нет вовсе.
+    """
+    if STATE_FILE != DEFAULT_STATE_FILE:
+        return None
+    if STATE_FILE.exists() or not LEGACY_STATE_FILE.exists():
+        return None
+    if not ensure_save_dir(STATE_FILE):
+        return None
+    try:
+        shutil.copy2(LEGACY_STATE_FILE, STATE_FILE)
+    except OSError as error:
+        print(f"сейв не перенесён в {STATE_FILE} ({error}); играю по старому файлу")
+        return None
+    return LEGACY_STATE_FILE
 
 # Проверено на живом API: gemma-4-26b-a4b-it и gemma-4-31b-it выдают пересказ промпта
 # по-английски вместо сцены и думают 25 секунд. gemini-2.5-* сняты с обслуживания (404).

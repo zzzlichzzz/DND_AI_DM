@@ -37,6 +37,10 @@ except ImportError:
     diag = _NoDiag()
 
 SETTINGS_FILE = "client.json"
+# Папка, в которой игра держит всё своё: сейв хоста, настройки клиента, журналы
+# (этап 28). Имя копией из dnd/config.py:SAVE_DIR — клиенту запрещено импортировать
+# dnd, а совпадать эти два места обязаны, иначе игрок увидит две папки вместо одной.
+SAVE_DIR_NAME = "save"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = "8765"
 # Версия протокола, которую понимает этот клиент. Сервер присылает свою в limits;
@@ -705,17 +709,34 @@ class CharacterWindow:
 
 
 def settings_path():
-    """Файл настроек лежит рядом с exe, а не во временной папке распаковки.
+    """Файл настроек лежит в папке save рядом с exe, а не во временной папке распаковки.
 
     Логика намеренно повторяет dnd/config.py, а не импортируется оттуда: клиент не
     должен знать про пакет dnd, иначе в клиентский exe попадёт код работы с Google
     API вместе с путём к ключу. build.py отдельно исключает модуль dnd из сборки.
+
+    С этапа 28 файл лежит на уровень глубже — в save/ (решение пользователя: одна
+    папка на всё, что игра о себе помнит). DND_SAVE_DIR переносит её целиком,
+    DND_CLIENT_SETTINGS по-прежнему задаёт сам файл и старше по приоритету.
     """
+    direct = os.getenv("DND_CLIENT_SETTINGS")
+    if direct:
+        return direct
     if getattr(sys, "frozen", False):
         base = os.path.dirname(os.path.abspath(sys.executable))
     else:
         base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    return os.getenv("DND_CLIENT_SETTINGS") or os.path.join(base, SETTINGS_FILE)
+    folder = os.getenv("DND_SAVE_DIR", "").strip() or os.path.join(base, SAVE_DIR_NAME)
+    return os.path.join(folder, SETTINGS_FILE)
+
+
+def legacy_settings_path():
+    """Прежнее место файла настроек — рядом с exe. Для переноса при первом запуске."""
+    if getattr(sys, "frozen", False):
+        base = os.path.dirname(os.path.abspath(sys.executable))
+    else:
+        base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, SETTINGS_FILE)
 
 
 def _clean(value, limit):
@@ -725,9 +746,19 @@ def _clean(value, limit):
 
 
 def load_settings():
-    """Запомненные ник, адрес и порт. Битый или недоступный файл — не повод падать."""
+    """Запомненные ник, адрес и порт. Битый или недоступный файл — не повод падать.
+
+    Если нового файла нет, а старый (рядом с exe) есть — читаем старый: игрок не
+    должен заново набирать адрес друга только потому, что сборка сменила папку.
+    Перепишется он уже по новому пути, при первом же успешном подключении.
+    """
+    path = settings_path()
+    if not os.path.exists(path):
+        legacy = legacy_settings_path()
+        if legacy != path and os.path.exists(legacy):
+            path = legacy
     try:
-        with open(settings_path(), encoding="utf-8") as handle:
+        with open(path, encoding="utf-8") as handle:
             data = json.load(handle)
     except (OSError, ValueError):
         data = {}
@@ -743,8 +774,14 @@ def load_settings():
 
 def save_settings(values):
     """Обрыв записи не страшен: следующий запуск не прочитает файл и возьмёт значения по умолчанию."""
+    path = settings_path()
     try:
-        with open(settings_path(), "w", encoding="utf-8") as handle:
+        # Папку создаём здесь же: у клиента её может не быть вовсе — сейв пишет
+        # только хост, а игрок запускает один DND-client.exe в пустом каталоге.
+        folder = os.path.dirname(path)
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
             json.dump(values, handle, ensure_ascii=False, indent=2)
     except OSError:
         pass

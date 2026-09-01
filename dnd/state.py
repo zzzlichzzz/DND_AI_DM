@@ -6545,6 +6545,14 @@ def normalize(state):
 
 
 def load_state():
+    # Перенос из прежнего места (рядом с exe) в папку save/ — здесь, а не в main:
+    # load_state зовут и сервер, и тесты, и это единственная точка, через которую
+    # сейв попадает в игру. Перенос копией, поэтому повторный запуск старой сборки
+    # по-прежнему найдёт свой файл.
+    moved = config.migrate_state_file()
+    if moved is not None:
+        print(f"сохранение перенесено: {moved} -> {config.STATE_FILE} "
+              f"(старый файл оставлен копией)")
     path = config.STATE_FILE
     if not path.exists():
         return default_state()
@@ -6563,6 +6571,9 @@ def load_state():
 def save_state(state):
     """Пишет через временный файл: прерванное сохранение не оставит битый сейв."""
     path = config.STATE_FILE
+    # Папка может не существовать: в свежей установке save/ ещё нет, а сейв пишется
+    # раньше любого переноса — например, когда игрок только вошёл и назвал персонажа.
+    config.ensure_save_dir(path)
     temporary = path.with_suffix(".tmp")
     try:
         temporary.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")

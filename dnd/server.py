@@ -21,6 +21,7 @@ try:
     from . import net
     from . import prompt as prompt_builder
     from . import rules
+    from . import config as config_module
     from .google_backend import (HOST, SceneError, fold_event, generate_scene, list_models,
                                  model_chain, next_model, pending_compression, request_text)
     from .config import load_config
@@ -90,6 +91,7 @@ except ImportError:
     import net
     import prompt as prompt_builder
     import rules
+    import config as config_module
     from google_backend import (HOST, SceneError, fold_event, generate_scene, list_models,
                                 model_chain, next_model, pending_compression, request_text)
     from config import load_config
@@ -5804,6 +5806,8 @@ def run_check(settings):
     print(f"ключ API          : {'задан' if settings.api_key else 'НЕ ЗАДАН — сервер пойдёт в локальный режим'}")
     print(f"DoH-эндпоинт      : {settings.doh_endpoint or 'выключен, только системный DNS'}")
     print(f"лимит токенов     : {settings.max_output_tokens}")
+    print(f"сохранение        : {config_module.STATE_FILE}"
+          f"{'' if config_module.STATE_FILE.exists() else ' (пока нет — создастся первым раундом)'}")
     print(f"бюджет контекста  : {settings.context_budget_tokens} токенов "
           f"(до {settings.history_turns} ходов дословно, шкала событий "
           f"до {settings.digest_max_chars} симв.)")
@@ -5913,6 +5917,10 @@ def main():
           f"fallback={','.join(model_chain(settings)[1:]) or '-'}, "
           f"API={'on' if settings.api_key else 'off'}, "
           f"DoH={settings.doh_endpoint or 'off'}")
+    # Где лежит партия — печатаем всегда (этап 28). Раньше путь не назывался нигде, и
+    # «я удалил сохранение» у игрока означало не то же самое, что у игры: сейв лежал
+    # рядом с exe, а журналы в %LOCALAPPDATA%. Теперь оба в save/, и путь виден сразу.
+    print(f"сохранение: {config_module.STATE_FILE}")
 
     async def run():
         server = await asyncio.start_server(GameServer(settings.model, settings).add_client,

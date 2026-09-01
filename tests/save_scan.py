@@ -4,15 +4,22 @@
 машина смерти против hp и dead, границы счётчиков, ключи истории/журнала против
 списка игроков (включая ушедших), монотонность раундов, лимиты сумок/снаряжения,
 валидность типов и сложности. Возвращает код: 0 — чисто, 1 — есть замечания.
+
+Путь можно передать первым аргументом. Без аргумента ищет сейв собранной установки:
+с этапа 28 он лежит в dist/save/save.json, до него лежал в dist/save.json.
 """
 import json
+import os
 import sys
 
 sys.path.insert(0, r"D:\vajno\Godot\DND")
 from dnd import state as S
 from dnd import rules as R
 
-PATH = sys.argv[1] if len(sys.argv) > 1 else r"D:\vajno\Godot\DND\dist\save.json"
+DIST = r"D:\vajno\Godot\DND\dist"
+CANDIDATES = (os.path.join(DIST, "save", "save.json"), os.path.join(DIST, "save.json"))
+PATH = sys.argv[1] if len(sys.argv) > 1 else next(
+    (path for path in CANDIDATES if os.path.exists(path)), CANDIDATES[0])
 
 problems = []
 notes = []
