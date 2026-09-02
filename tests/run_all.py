@@ -27,15 +27,16 @@ OFFLINE = [
     "stage18_test", "stage19_test", "stage20_test", "stage21_test",
     "stage22_test", "stage23_test", "stage24_test", "stage25_test", "stage25b_test",
     "stage25c_test", "stage26_test", "stage27_test", "stage28_test", "stage29_test",
+    "stage30_test",
     "test_compress",
 ]
 GUI = ["stage8_gui", "stage9_gui", "stage10_gui", "stage18_gui", "stage21_gui",
-       "stage22_gui", "stage29_gui", "test_gui"]
+       "stage22_gui", "stage29_gui", "stage30_gui", "test_gui"]
 E2E = ["test_e2e", "test_e2e2", "stage8_e2e", "stage9_e2e", "stage10_e2e"]
 LIVE = ["stage0_live", "stage1_live", "stage2_live", "stage3_live", "stage4_live",
         "stage7_live", "stage8_live", "stage8a_live", "stage8_live2",
         "stage10_live", "stage14_live", "stage23_live", "stage24_live",
-        "stage25_live", "stage26_live", "stage27_live"]
+        "stage25_live", "stage26_live", "stage27_live", "stage30_live"]
 
 
 def run(name, env):

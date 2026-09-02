@@ -61,6 +61,16 @@ ITEMS = "ПРЕДМЕТЫ"
 HP = "ХП"
 TYPE = "ТИП"
 PLACE = "МЕСТО"
+# РАЗМЕР — насколько велико поселение (этап 30). Третья метка сцены рядом с ТИП и МЕСТО,
+# и появилась она по прямой жалобе: «у кузнеца постоянно один и тот же список товаров».
+# Богатство полки решает размер поселения — так и в DMG, где набор ремесленников идёт от
+# величины поселения, а не от удачи. Слово от модели, числа за кодом: сколько позиций
+# положено деревне и городу, знает TOWN_STOCK.
+#
+# Отдельным маркером, а не третьим словом в МЕСТО: место сравнивается со прежним через
+# same_place и решает привязку торговцев, и подмешать в ту же строку слово размера значило
+# бы, что «Эль, рынок, городок» и «Эль, рынок» — два разных места.
+SIZE = "РАЗМЕР"
 # КАРТА просится РОВНО ОДИН РАЗ — в первом раунде боя, когда сетки ещё нет. Дальше
 # инструкция уходит из промпта, а маркер продолжает разбираться: модель, повторившая
 # его по инерции, не должна засорять прозу координатами.
@@ -104,7 +114,7 @@ DROPPED = (OPTIONS, KNOWLEDGE, ITEMS)
 # Лишний запрет на букву сразу за словом нужен именно из-за ХП: слово короткое, и без
 # него «### ХПОСЛЕДСТВИЯ» разбиралось бы как блок ХП для персонажа «ОСЛЕДСТВИЯ».
 _MARKER = re.compile(
-    r"^(?P<fence>[\s#*_>]*)(?P<word>ВСЕМ|ТОЛЬКО|ДЕЙСТВИЯ|ЗНАНИЕ|СОСТОЯНИЕ|ПРЕДМЕТЫ|ХП|HP|ТИП|МЕСТО|КАРТА|ХОД|ТОРГОВЕЦ)"
+    r"^(?P<fence>[\s#*_>]*)(?P<word>ВСЕМ|ТОЛЬКО|ДЕЙСТВИЯ|ЗНАНИЕ|СОСТОЯНИЕ|ПРЕДМЕТЫ|ХП|HP|ТИП|МЕСТО|РАЗМЕР|КАРТА|ХОД|ТОРГОВЕЦ)"
     r"(?![А-ЯЁA-Zа-яёa-z])"
     r"[ \t]*[:：\-—]?[ \t]*(?P<rest>.*?)[ \t]*[*_#]*[ \t]*$",
     re.IGNORECASE)
@@ -171,6 +181,10 @@ def _classify(line):
     if upper == PLACE:
         # Место сцены: «Город, точка». Канонизация — в state.clean_place; здесь доставка.
         return (PLACE, rest.strip(" \t:：-—*_#")[:60])
+    if upper == SIZE:
+        # Размер поселения одним словом. Признаёт и чистит state.town_size — здесь только
+        # доставка, как у ТИП и МЕСТО. Предел короткий: это слово, а не описание.
+        return (SIZE, rest.strip(" \t:：-—*_#")[:24])
     if upper == MAP:
         # Аргумент — размер сетки («20x15»), тело блока разбирает parse_map_block.
         return (MAP, rest.strip(" \t:：-—*_#")[:20])
@@ -478,7 +492,7 @@ def parse_scene(text, names):
     """
     warnings = []
     empty = {"public": str(text or "").strip(), "private": {}, "scene_type": None,
-             "place": None, "map": None, "moves": [],
+             "place": None, "size": None, "map": None, "moves": [], "traders": [],
              "conditions": {}, "items": {}, "hp": {}, "dropped": [], "warnings": warnings}
     try:
         return _parse(str(text or ""), list(names or []), warnings)
@@ -948,6 +962,7 @@ def _parse(text, names, warnings):
     dropped = []
     type_words = []
     place_words = []
+    size_words = []
     map_blocks = []
     move_blocks = []
     trader_blocks = []
@@ -967,6 +982,12 @@ def _parse(text, names, warnings):
         if kind == PLACE:
             if argument:
                 place_words.append(argument)
+            continue
+        if kind == SIZE:
+            # Как у ТИП: маркер стоит отдельной строкой и тела не имеет, поэтому проверка
+            # на пустое тело ниже до него не должна доходить.
+            if argument:
+                size_words.append(argument)
             continue
         if kind == MAP:
             # Тело блока — строки СТЕНЫ/БОЛОТО/ВРАГ. Валидацию координат делает
@@ -1110,6 +1131,7 @@ def _parse(text, names, warnings):
             "private": private,
             "scene_type": type_words[-1] if type_words else None,
             "place": place_words[-1] if place_words else None,
+            "size": size_words[-1] if size_words else None,
             "map": map_blocks[-1] if map_blocks else None,
             "moves": move_blocks,
             "traders": trader_blocks,

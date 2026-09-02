@@ -233,8 +233,9 @@ ITEM_INERT_KINDS = ("ammo", "valuable")
 # упакована выше текста, и место делит pack. Заодно под квадратом появляется место
 # для цены, а сам квадрат можно сделать крупнее — рассмотреть товар.
 #
-# Сколько рядов полок. Два — как просил пользователь; больше товара просто добавит
-# третий ряд, а не сожмёт квадраты: читаемость важнее строгости числа.
+# Сколько рядов полок. Два — как просил пользователь; товар, не влезший в два ряда,
+# уезжает вправо и достаётся прокруткой, а не третьим рядом: полоса не должна расти
+# в высоту, отнимая её у текста сцены.
 SHOP_ROWS = 2
 # Размер квадрата товара. Крупнее предметного (32) и крупнее прежней витрины в углу (44):
 # полка на всю ширину это позволяет, а игрок должен видеть товар, а не его инициал.
@@ -242,6 +243,13 @@ SHOP_CELL = 64
 # Отступ между квадратами и запас под подпись цены.
 SHOP_GAP = 8
 SHOP_PRICE_H = 20
+# Ширина места под ПОРТРЕТ торговца слева (этап 30, решение пользователя: «оставалось
+# небольшое пространство для картинки торговца слева»). Картинок в игре пока нет — здесь
+# стоит заглушка с инициалом лавочника, и генерация изображений встанет ровно сюда.
+#
+# Место занято КАДРОМ, а не отступом: пустой отступ выглядел бы как ошибка раскладки,
+# а рамка с инициалом читается как «здесь будет портрет».
+SHOP_FACE_W = 96
 
 
 # Спасбросков нужно три в каждую сторону, как в 5e. Числа продублированы из dnd/rules.py
@@ -937,11 +945,32 @@ class DndClient:
                                   anchor="w", justify="left",
                                   font=("Segoe UI", 10, "bold"), padx=8, pady=4)
         self.shop_head.pack(fill="x")
-        # Полки прокручиваются по горизонтали: товара может быть больше, чем влезает
-        # в два ряда по ширине окна, а сжимать квадраты нельзя — тогда пропадает то,
-        # ради чего полка и делалась крупной.
-        self.shop_body = tk.Frame(self.shop_wrap, bg="#11141a")
-        self.shop_body.pack(fill="both", expand=True, padx=6, pady=(0, 6))
+        # Тело витрины делится на две части (этап 30): слева МЕСТО ПОД ПОРТРЕТ торговца,
+        # справа полки. Пропорция задана шириной кадра портрета, а не весами: полки должны
+        # получать всю остальную ширину, сколько бы её ни было.
+        self.shop_row = tk.Frame(self.shop_wrap, bg="#11141a")
+        self.shop_row.pack(fill="both", expand=True, padx=6, pady=(0, 6))
+        self.shop_face = tk.Frame(self.shop_row, width=SHOP_FACE_W, bg="#11141a")
+        self.shop_face.pack(side="left", fill="y")
+        self.shop_face.pack_propagate(False)
+        # Полки на ХОЛСТЕ, потому что товара бывает больше, чем влезает в два ряда по
+        # ширине окна (в большом городе — до двадцати позиций). Сжимать квадраты нельзя:
+        # тогда пропадает то, ради чего полка и делалась крупной. Прежний комментарий
+        # обещал горизонтальную прокрутку, которой в коде не было вовсе.
+        self.shop_canvas = tk.Canvas(self.shop_row, bg="#11141a", highlightthickness=0)
+        self.shop_canvas.pack(side="left", fill="both", expand=True)
+        self.shop_body = tk.Frame(self.shop_canvas, bg="#11141a")
+        self.shop_window = self.shop_canvas.create_window((0, 0), window=self.shop_body,
+                                                          anchor="nw")
+        # Колесо листает полки ВБОК, без Shift: полоса широкая и низкая, вертикали в ней
+        # нет вовсе, поэтому привычный жест здесь означает «дальше по полке».
+        self.shop_canvas.configure(xscrollincrement=SHOP_CELL // 2)
+        for target in (self.shop_canvas, self.shop_body):
+            target.bind("<MouseWheel>", self._on_shop_wheel)
+            target.bind("<Button-4>", lambda _e: self.shop_canvas.xview_scroll(-2, "units"))
+            target.bind("<Button-5>", lambda _e: self.shop_canvas.xview_scroll(2, "units"))
+        self.shop_body.bind("<Configure>", lambda _e: self.shop_canvas.configure(
+            scrollregion=self.shop_canvas.bbox("all")))
         # Признак «витрина сейчас на экране»: по нему решается, надо ли её убирать,
         # и не пересчитывается ли зря раскладка текста.
         self._shop_shown = False
@@ -1581,6 +1610,21 @@ class DndClient:
             pass
         self.reflow_story(0, 0)
 
+    def _on_shop_wheel(self, event):
+        """Колесо над витриной листает полки ВБОК.
+
+        Без Shift и без вертикали: полоса витрины низкая и широкая, товар уходит вправо,
+        и вертикально листать в ней нечего. Тот же жест на карте боя означает вертикаль,
+        и это не противоречие — там поле высокое.
+        """
+        canvas = getattr(self, "shop_canvas", None)
+        if canvas is None:
+            return
+        try:
+            canvas.xview_scroll(-2 if event.delta > 0 else 2, "units")
+        except tk.TclError:
+            pass
+
     def render_shop(self, shop):
         """Витрина торговца ПОЛОСОЙ над текстом сцены: полки сверху, проза снизу.
 
@@ -1613,6 +1657,7 @@ class DndClient:
             self.shop_head.configure(text=head)
         except tk.TclError:
             return
+        self._shop_portrait(shop)
         for widget in self.shop_body.winfo_children():
             widget.destroy()
         if not goods:
@@ -1624,6 +1669,11 @@ class DndClient:
             # Раскладка по СТОЛБЦАМ: товар заполняет верхнюю полку, потом нижнюю. Это
             # важнее, чем кажется: при заполнении по строкам («первые два товара в один
             # столбец») полки читались бы вертикально, а глаз идёт по горизонтали.
+            #
+            # Число столбцов считается ОТ РЯДОВ, а не от ширины окна: два ряда по шесть
+            # (решение пользователя) — это про то, сколько видно сразу, а не сколько
+            # положено. Товар за краем достаётся колесом мыши, поэтому в большом городе
+            # на полке законно лежат все двадцать позиций.
             rows = min(SHOP_ROWS, len(goods)) or 1
             columns = (len(goods) + rows - 1) // rows
             grid = tk.Frame(self.shop_body, bg="#11141a")
@@ -1638,7 +1688,36 @@ class DndClient:
             self.shop_wrap.pack(side="top", fill="x", before=self.story, pady=(0, 6))
         except tk.TclError:
             return
+        # Прокрутка начинается СЛЕВА при каждой смене лавки: иначе, зайдя во вторую лавку
+        # после того как долистал первую до конца, игрок увидел бы пустоту вместо полки.
+        try:
+            self.shop_canvas.xview_moveto(0.0)
+        except tk.TclError:
+            pass
         self._shop_shown = True
+
+    def _shop_portrait(self, shop):
+        """Место под портрет торговца слева от полок.
+
+        Картинок в игре пока нет (генерация изображений — отдельный шаг), поэтому здесь
+        заглушка: рамка с инициалом и ремеслом. Кадр, а не пустой отступ, по прямой
+        причине — пустота слева читалась бы как сбой раскладки, а рамка с буквой
+        объясняет, что здесь появится лицо лавочника.
+        """
+        face = getattr(self, "shop_face", None)
+        if face is None:
+            return
+        for widget in face.winfo_children():
+            widget.destroy()
+        name = str(shop.get("trader") or "")
+        box = tk.Frame(face, width=SHOP_FACE_W - 10, height=SHOP_CELL + SHOP_PRICE_H,
+                       bg="#232833", highlightthickness=1, highlightbackground="#39404f")
+        box.pack(pady=(4, 0))
+        box.pack_propagate(False)
+        tk.Label(box, text=name[:1].upper() or "?", fg="#8b93a3", bg="#232833",
+                 font=("Segoe UI", 22, "bold")).pack(expand=True)
+        tk.Label(face, text=str(shop.get("trade") or "")[:14], fg="#6b7280", bg="#11141a",
+                 font=("Segoe UI", 7)).pack()
 
     def _shop_cell(self, grid, entry, column, row):
         """Один товар на полке: крупный квадрат, под ним цена и остаток.
@@ -1656,6 +1735,9 @@ class DndClient:
         count = entry.get("count") or 0
         holder = tk.Frame(grid, bg="#11141a")
         holder.grid(row=row, column=column, padx=SHOP_GAP // 2, pady=(4, 0), sticky="n")
+        # Колесо над квадратом тоже листает полку: без этой привязки жест переставал
+        # работать ровно там, где курсор чаще всего и находится — на товаре.
+        holder.bind("<MouseWheel>", self._on_shop_wheel)
         cell = tk.Frame(holder, width=SHOP_CELL, height=SHOP_CELL,
                         bg="#2d3440" if ok else "#232833",
                         highlightthickness=1,
@@ -1669,6 +1751,7 @@ class DndClient:
         face.pack(expand=True, fill="both")
         face.bind("<Button-1>",
                   lambda event, item=dict(entry): self.open_shop_menu(event, item))
+        face.bind("<MouseWheel>", self._on_shop_wheel)
         # Название под квадратом: пока вместо картинок стоят инициалы, без подписи
         # витрина превращается в набор букв. Обрезается по ширине квадрата.
         tk.Label(holder, text=name[:11], fg="#aeb6c5" if ok else "#6b7280", bg="#11141a",

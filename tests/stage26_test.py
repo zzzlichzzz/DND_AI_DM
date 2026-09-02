@@ -566,7 +566,8 @@ async def trade_scenario():
     check("город и место взяты из МЕСТО той же сцены",
           record["city"] == "Эль" and record["place"] == "кузня", record)
     check("полку разложил КОД по ремеслу, а не модель",
-          len(record["stock"]) == len(S.TRADE_STOCK[S.TRADE_SMITH]), record["stock"])
+          len(record["stock"]) == S.town_stock_limit(srv.state.get("town")),
+          record["stock"])
     check("игроку объявлено, что витрина открыта",
           "Лавка открыта" in w.texts() and "кузнец" in w.texts(), w.texts())
     check("лавка записана в журнал отряда: торговца нельзя потерять",
@@ -603,17 +604,19 @@ async def trade_scenario():
           srv.state["traders"])
 
     # Ремесло можно уточнить, а вот незнакомое слово прежнее ремесло не стирает.
+    # «Травница» и «бронник» с этапа 30 — синонимы лавочника и кузнеца: ремёсел стало три,
+    # но слова снятых опознаются по-прежнему, иначе лавки из старых сейвов сменили бы полку.
     srv.state["traders"] = {}
     news = srv.apply_scene_traders([{"name": "Мила", "trade": "травница"}])
     mila = [r for r in srv.state["traders"].values() if r["name"] == "Мила"][0]
-    check("травница получила свою полку",
-          mila["trade"] == S.TRADE_HERBALIST and news, mila["stock"])
+    check("травница получила полку лавочника",
+          mila["trade"] == S.TRADE_GENERAL and news, mila["stock"])
     srv.apply_scene_traders([{"name": "Мила", "trade": "чепуха"}])
     check("незнакомое слово ремесло не стёрло",
-          mila["trade"] == S.TRADE_HERBALIST, mila["trade"])
-    srv.apply_scene_traders([{"name": "Мила", "trade": "бронник"}])
+          mila["trade"] == S.TRADE_GENERAL, mila["trade"])
+    srv.apply_scene_traders([{"name": "Мила", "trade": "ювелир"}])
     check("а названное ремесло поправило",
-          mila["trade"] == S.TRADE_ARMORER, mila["trade"])
+          mila["trade"] == S.TRADE_JEWELER, mila["trade"])
 
     # Новая лавка без опознанного ремесла — лавочник: полка «всякой всячины» лучше пустой.
     srv.apply_scene_traders([{"name": "Прохор"}])
@@ -640,10 +643,12 @@ async def trade_scenario():
     # Товар этим блоком не выдаётся ВООБЩЕ: модель называет два слова, остальное — код.
     srv.apply_scene_traders([{"name": "Гарен", "trade": "кузнец"}])
     garen = [r for r in srv.state["traders"].values() if r["name"] == "Гарен"][0]
-    check("состав полки совпадает с каталогом ремесла до позиции",
-          [line["name"] for line in garen["stock"]]
-          == [name for name, _count in S.TRADE_STOCK[S.TRADE_SMITH]],
-          [line["name"] for line in garen["stock"]])
+    core = [name for name, _count in S.TRADE_STOCK[S.TRADE_SMITH]]
+    pool = core + [name for name, _count in S.TRADE_EXTRA[S.TRADE_SMITH]]
+    shelf = [line["name"] for line in garen["stock"]]
+    check("ядро ремесла на полке целиком", shelf[:len(core)] == core, shelf)
+    check("а остальное взято из пула ремесла, а не выдумано",
+          all(name in pool for name in shelf), shelf)
 
     print("\n=== Q. хостовая команда работает тем же путём")
     srv.state["traders"] = {}

@@ -49,7 +49,9 @@ try:
                         STATS_BAD_SET, STATS_BAD_VALUE, STATS_LOCKED, STATS_NO_OFFER,
                         STATS_NOT_SAVED, add_condition, apply_death_save, apply_hp,
                         apply_items, cap_peace_damage, peace_damage_limit,
-                        apply_main_stats, apply_stats, armor_class, can_act, clean_conditions, clean_place,
+                       apply_main_stats, apply_stats, armor_class, can_act, clean_conditions, clean_place,
+                       town_size, town_stock_limit,
+                        town_size, town_stock_limit,
                         BATTLE_DEFAULT_SPEED, MOVE_CELL_TAKEN, roll_initiative,
                         SIDE_ENEMIES, SIDE_PLAYERS,
                         clean_mechanics, cast_spell, clean_private, class_profile,
@@ -65,7 +67,9 @@ try:
                         spend_gold, money_line, parse_money, clean_money, clean_stock, clean_traders, clean_trader,
                         find_trader, traders_in, trader_key, trader_price, stock_line,
                         take_stock, add_stock, sell_price, restock_trader, place_city, place_spot,
-                        stock_trade, trader_trade, trade_named, TRADES, DEFAULT_TRADE,
+                       stock_trade, trader_trade, trade_named, TRADES, DEFAULT_TRADE,
+                       TOWNS, DEFAULT_TOWN,
+                        TOWNS, DEFAULT_TOWN,
                         TRADERS_LIMIT, TRADERS_IN_PROMPT, TRADER_COUNT_MAX, GOLD,
                         TRADE_NO_TRADER, TRADE_NO_ITEM, TRADE_OUT_OF_STOCK,
                         TRADE_NO_MONEY, TRADE_BAG_FULL, TRADE_NOT_BUYING,
@@ -190,6 +194,8 @@ HELP_TEXT = ("/go начать раунд, не дожидаясь осталь�
               "/punch ЦЕЛЬ — ударить кулаком, даже если оружие в руках, "
               "/disengage — отход: движение без ответных атак (тратит действие), "
              "/тип (/type) БОЙ|ТОРГОВЛЯ|ПОКОЙ тип сцены вручную (обычно её ставит рассказчик), "
+             "/поселение (/town) ДЕРЕВНЯ|ГОРОДОК|ГОРОД размер поселения: от него зависит, "
+             "сколько товара держат новые лавки (обычно размер ставит рассказчик), "
              "/know ТЕКСТ записать в свой журнал, /knowledge что записано, /forget НОМЕР, "
              "/event НАЗВАНИЕ свернуть законченную арку, /events что уже свёрнуто, "
              "/debug список дебаг-сценариев (хост), "
@@ -343,6 +349,9 @@ COMMAND_META = {
     "/event": True, "/events": True,
     "/premise": True, "/context": True, "/difficulty": True,
     "/тип": True, "/type": True,
+    # Размер поселения: метаданные о мире, как /тип. Лежачему разрешён по тому же правилу —
+    # это про стол, а не про поступок персонажа.
+    "/поселение": True, "/town": True,
     "/cast Заклинание": False, "/xp ЧИСЛО [ИМЯ]": True,
     "/think ЧИСЛО": True,
     "/battle start|end|move ИМЯ X Y": True,
@@ -1079,6 +1088,8 @@ class GameServer:
             await self.set_difficulty(writer, name, command.partition(" ")[2])
         elif command.partition(" ")[0] in ("/тип", "/type"):
             await self.set_scene_type(writer, name, command.partition(" ")[2])
+        elif command.partition(" ")[0] in ("/поселение", "/town"):
+            await self.set_town_size(writer, name, command.partition(" ")[2])
         elif command.partition(" ")[0] == "/battle":
             await self.battle_cmd(writer, name, command.partition(" ")[2])
         elif command.partition(" ")[0] == "/enemy":
@@ -1236,6 +1247,38 @@ class GameServer:
         self.state["scene_type"] = canonical
         save_state(self.state)
         await self.system(f"{name} установил тип сцены: {canonical}.")
+        await self.send_state()
+
+    async def set_town_size(self, writer, name, argument):
+        """/поселение СЛОВО — размер поселения вручную. Аварийный люк, как /тип.
+
+        Штатно размер называет модель меткой РАЗМЕР, и сервер его признаёт. Команда нужна
+        затем же, зачем /тип: метка появилась позже игры, и в уже начатой партии рассказчик
+        может её не написать ни разу, а от размера зависит богатство полок лавок. Хост
+        поэтому вправе сказать прямо: «это деревня».
+
+        Уже открытые лавки НЕ перекладываются, и это не лень. Полка раскладывается один раз,
+        при создании лавки (stock_trade), а дальше склад — ПАМЯТЬ: в нём лежат следы покупок
+        игрока и завозов по времени. Пересборка полки по новому размеру стёрла бы эту память
+        и вернула бы проданный меч. Размер действует на лавки, открытые ПОСЛЕ него.
+        """
+        word = " ".join(argument.split())
+        if not word:
+            current = self.state.get("town")
+            known = f"«{current}»" if current else "не назван (считается городком)"
+            await self.send(writer, {"type": "system",
+                                     "message": f"Размер поселения: {known}. "
+                                                f"Варианты: {', '.join(TOWNS)}. "
+                                                f"На полке лавки до "
+                                                f"{town_stock_limit(current)} позиций. "
+                                                f"Обычно размер ставит рассказчик."})
+            return
+        canonical = town_size(word)
+        self.state["town"] = canonical
+        save_state(self.state)
+        await self.system(f"{name} назвал поселение: {canonical}. Новые лавки держат "
+                          f"до {town_stock_limit(canonical)} позиций; уже открытые "
+                          f"остаются как есть.")
         await self.send_state()
 
     def player_spots(self, battle=None):
@@ -4264,7 +4307,11 @@ class GameServer:
         if trade:
             record["trade"] = trade
         goods = [good for good in goods if good]
-        laid = stock_trade(record) if not known_before and (trade or not goods) else []
+        # Размер поселения (этап 30) берётся из СОСТОЯНИЯ, а не из аргумента, и по той же
+        # причине, что город с местом: слово ставит рассказчик меткой РАЗМЕР, и второй
+        # источник правды о том, деревня перед отрядом или столица, разошёлся бы с первым.
+        laid = stock_trade(record, size=self.state.get("town")) \
+            if not known_before and (trade or not goods) else []
         added, skipped = [], []
         for good in goods:
             words = good.split()
@@ -5431,6 +5478,21 @@ class GameServer:
                     # Та же локация другими словами: молча обновим формулировку,
                     # чтобы следующее сравнение шло от свежего текста.
                     self.state["place"] = new_place
+                # Размер поселения (этап 30). Слово решает, насколько богаты полки лавок,
+                # и применяется ДО apply_scene_traders ниже: лавка, открытая этой же сценой,
+                # обязана разложиться по размеру ЭТОГО поселения, а не прошлого.
+                #
+                # Молчание модели прежнее слово НЕ стирает: метка появилась позже самой
+                # игры, и партия, где рассказчик её иногда забывает, не должна терять
+                # размер города, в котором отряд стоит третий раунд.
+                raw_town = scene.get("size")
+                if raw_town:
+                    new_town = town_size(raw_town)
+                    if new_town != self.state.get("town"):
+                        diag.info(f"РАЗМЕР: поселение «{new_town}» "
+                                  f"(слово модели: «{raw_town}»), "
+                                  f"полка лавки до {town_stock_limit(new_town)} позиций")
+                    self.state["town"] = new_town
                 # Личный блок ложится в журнал игрока. Это замена блока ЗНАНИЕ: раньше
                 # модель отбирала «что запомнить» отдельной строкой, и отбирала плохо —
                 # пересказывала уже записанное и путала, кому что известно. Личный блок

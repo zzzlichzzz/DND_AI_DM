@@ -419,25 +419,41 @@ for entry in list(S.BESTIARY.values()) + list(S.ENEMY_TIERS.values()):
 check("и все названия наборов тоже", kits == [], kits)
 
 print("\n=== J. ремесло лавки: слово от хоста, полки от кода")
-check("ремёсел пять и они перечислены одним кортежем",
-      len(S.TRADES) == 5 and S.DEFAULT_TRADE in S.TRADES, S.TRADES)
-check("у каждого ремесла есть набор полок",
+# Ремёсел стало ТРИ вместо пяти (этап 30, решение пользователя): кузнец кроет оружие и
+# доспехи одной вывеской, лавочник впитал травницу, появился ювелир. Слова снятых ремёсел
+# живут синонимами — их проверка ниже.
+check("ремёсла перечислены одним кортежем",
+      len(S.TRADES) == 3 and S.DEFAULT_TRADE in S.TRADES, S.TRADES)
+check("у каждого ремесла есть ядро полок",
       set(S.TRADE_STOCK) == set(S.TRADES),
       set(S.TRADES) ^ set(S.TRADE_STOCK))
-shelf_strangers = [name for rows in S.TRADE_STOCK.values() for name, _ in rows
+check("и пул дополнения тоже у каждого",
+      set(S.TRADE_EXTRA) == set(S.TRADES),
+      set(S.TRADES) ^ set(S.TRADE_EXTRA))
+shelf_strangers = [name for table in (S.TRADE_STOCK, S.TRADE_EXTRA)
+                   for rows in table.values() for name, _ in rows
                    if S.item_info(name) is None]
 check("все товары полок есть в каталоге: витрина — вещи с поведением",
       shelf_strangers == [], shelf_strangers)
 # Полка обязана быть РАЗНОЙ по ценам, иначе игрок видит витрину, где всё либо по карману,
-# либо нет, и выбора не делает.
-for trade, rows in S.TRADE_STOCK.items():
+# либо нет, и выбора не делает. Считается по ЯДРУ ВМЕСТЕ С ПУЛОМ: ядро с этапа 30 нарочно
+# короткое (три позиции), и разброс цен обеспечивает уже полная полка, а не оно одно.
+for trade in S.TRADES:
+    rows = S.TRADE_STOCK[trade] + S.TRADE_EXTRA[trade]
     prices = sorted(S.clean_money((S.item_info(name) or {}).get("price")) for name, _ in rows)
     check(f"полка «{trade}» разная по ценам", prices[-1] >= prices[0] * 3,
           (trade, prices[0], prices[-1]))
 check("латы на полки не попадают: цена вне масштаба первых уровней",
-      not any(name == "латы" for rows in S.TRADE_STOCK.values() for name, _ in rows))
-for word, expect in (("оружейник", S.TRADE_SMITH), ("доспешник", S.TRADE_ARMORER),
-                     ("стрельник", S.TRADE_FLETCHER), ("знахарь", S.TRADE_HERBALIST),
+      not any(name == "латы" for table in (S.TRADE_STOCK, S.TRADE_EXTRA)
+              for rows in table.values() for name, _ in rows))
+# Слова снятых ремёсел обязаны опознаваться: в сейве уже лежат лавки «бронник», и стереть
+# слово значило бы, что вывеска перестала совпадать с разложенной под ней полкой.
+for word, expect in (("оружейник", S.TRADE_SMITH), ("доспешник", S.TRADE_SMITH),
+                     ("стрельник", S.TRADE_SMITH), ("бронник", S.TRADE_SMITH),
+                     ("лучник", S.TRADE_SMITH),
+                     ("знахарь", S.TRADE_GENERAL), ("травница", S.TRADE_GENERAL),
+                     ("аптекарь", S.TRADE_GENERAL),
+                     ("камнерез", S.TRADE_JEWELER), ("ювелир", S.TRADE_JEWELER),
                      ("интендант", S.TRADE_GENERAL)):
     check(f"синоним «{word}» → {expect}", S.trader_trade(word) == expect,
           S.trader_trade(word))
@@ -457,8 +473,14 @@ check("запись без ремесла получает лавочника, �
       S.clean_trader({"name": "Гарен", "city": "Эль"})["trade"] == S.DEFAULT_TRADE)
 shelf = S.clean_trader({"name": "Гарен", "city": "Эль", "trade": "кузнец"})
 laid = S.stock_trade(shelf)
-check("stock_trade выложил набор ремесла", len(laid) == len(S.TRADE_STOCK[S.TRADE_SMITH]),
-      laid)
+# Выложено ЯДРО ПЛЮС ДОПОЛНЕНИЕ до предела поселения (этап 30). Размер не назван, значит
+# умолчание — городок; сколько именно позиций, знает town_stock_limit, и дублировать это
+# число здесь нельзя: правка баланса тогда ломала бы набор молча.
+check("stock_trade выложил полку по размеру поселения",
+      len(laid) == S.town_stock_limit(""), (len(laid), S.town_stock_limit("")))
+check("ядро ремесла лежит целиком",
+      all(S.stock_line(shelf, name) is not None for name, _ in S.TRADE_STOCK[S.TRADE_SMITH]),
+      [name for name, _ in S.TRADE_STOCK[S.TRADE_SMITH]])
 check("повторный вызов полку НЕ удваивает: лавка та же, а не новая поставка",
       S.stock_trade(shelf) == []
       and S.stock_line(shelf, "кинжал")["count"] == 3,
@@ -557,7 +579,7 @@ async def scenario():
           offer["price"] == S.sell_price("кожаный доспех", True)
           and offer["damaged"] is True, offer)
     check("и ремесло лавки уезжает клиенту: полка должна читаться осмысленной",
-          view["trade"] == S.TRADE_ARMORER, view.get("trade"))
+          view["trade"] == S.TRADE_SMITH, view.get("trade"))
     anya.sent.clear()
     was = player["gold"]
     await srv.sell_item(anya, "Аня", "кожаный доспех")
@@ -577,7 +599,8 @@ async def scenario():
     record = list(srv.state["traders"].values())[0]
     check("ремесло опознано и записано", record["trade"] == S.TRADE_SMITH, record["trade"])
     check("полка собрана кодом, а не перечислена руками",
-          len(record["stock"]) == len(S.TRADE_STOCK[S.TRADE_SMITH]), record["stock"])
+          len(record["stock"]) == S.town_stock_limit(srv.state.get("town")),
+          record["stock"])
     check("ремесло названо в объявлении: игрок должен знать, чем торгуют",
           "кузнец" in anya.texts(), anya.texts())
     check("и выложенное показано хосту",
@@ -600,18 +623,21 @@ async def scenario():
     klava = [r for r in srv.state["traders"].values() if r["name"] == "Клава"][0]
     check("совсем пустая команда даёт полку лавочника: пустая лавка бесполезна",
           klava["trade"] == S.DEFAULT_TRADE
-          and len(klava["stock"]) == len(S.TRADE_STOCK[S.DEFAULT_TRADE]), klava["stock"])
+          and len(klava["stock"]) == S.town_stock_limit(srv.state.get("town")),
+          klava["stock"])
     anya.sent.clear()
     await srv.trader_cmd(anya, "Аня", "Мирта травница кольчуга")
     mirta = [r for r in srv.state["traders"].values() if r["name"] == "Мирта"][0]
+    # «Травница» с этапа 30 — синоним лавочника: отдельного ремесла больше нет, зато
+    # слово по-прежнему опознаётся, и зелья лежат на общей полке.
     check("ремесло и товар работают в одной команде",
-          mirta["trade"] == S.TRADE_HERBALIST
+          mirta["trade"] == S.TRADE_GENERAL
           and S.stock_line(mirta, "кольчуга") is not None
           and S.stock_line(mirta, "зелье лечения") is not None, mirta["stock"])
     anya.sent.clear()
     await srv.trader_cmd(anya, "Аня", "Гарен бронник")
-    check("хост вправе поправить ремесло уже заведённой лавки",
-          record["trade"] == S.TRADE_ARMORER, record["trade"])
+    check("хост вправе поправить ремесло уже заведённой лавки: бронник — тот же кузнец",
+          record["trade"] == S.TRADE_SMITH, record["trade"])
     anya.sent.clear()
     await srv.trader_cmd(anya, "Аня", "")
     check("подсказка формата называет ремёсла",
@@ -643,13 +669,13 @@ asyncio.run(scenario())
 print("\n=== O. промпт: ремесло уезжает, товар по-прежнему нет")
 traders = {}
 for name, spot, trade in (("Гарен", "рыночная площадь", "кузнец"),
-                          ("Мирта", "травяной переулок", "травница")):
+                          ("Мирта", "травяной переулок", "ювелир")):
     record = S.clean_trader({"name": name, "city": "Эль", "place": spot, "trade": trade,
                              "stock": [{"name": "зелье лечения", "count": 3}]})
     traders[S.trader_key(name, "Эль", spot)] = record
 block = P.traders_block(traders, "Эль, рыночная площадь")
-check("ремесло названо у каждой лавки: иначе модель пошлёт за латами к травнице",
-      S.TRADE_SMITH in block and S.TRADE_HERBALIST in block, block)
+check("ремесло названо у каждой лавки: иначе модель пошлёт за латами к ювелиру",
+      S.TRADE_SMITH in block and S.TRADE_JEWELER in block, block)
 # Ремесло — ЛИЦО лавки: оно не меняется и стоит одно слово. Товар — состояние, которым
 # распоряжается код, и модель его не видит вовсе (как не видит сумку с этапа 22).
 check("товар и количество в промпт не попали",
