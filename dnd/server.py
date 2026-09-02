@@ -82,7 +82,7 @@ try:
 
                         knowledge_for, load_state,
                         merge_knowledge, new_player, offer_stats, rounds_word, save_state,                         mana_max_for_level, SCENE_TYPES, clean_battle, default_battle,
-                        set_hp, spellbook_view, action_budget,
+                        set_hp, spellbook_view, action_budget, attacks_view,
                         set_stat, stabilize, state_of, stats_line, tick_conditions,
                         trim_events,
                         validate_move, move_cost)
@@ -154,7 +154,7 @@ except ImportError:
                        reachable_cells, same_place, suggest_grid,
                        knowledge_for, load_state,
                        merge_knowledge, new_player, offer_stats, rounds_word, save_state, SCENE_TYPES,
-                       set_hp, spellbook_view, action_budget,
+                       set_hp, spellbook_view, action_budget, attacks_view,
                        set_stat, stabilize, state_of, stats_line, tick_conditions,
                        trim_events,
                        validate_move, move_cost)
@@ -187,6 +187,7 @@ HELP_TEXT = ("/go начать раунд, не дожидаясь осталь�
               "/battle start|end|move ИМЯ X Y — тактическая карта, "
               "/enemy ИМЯ X Y [скорость] — враг на карту (хост), "
               "/attack ЦЕЛЬ — ударить врага на карте (основное действие, одно за раунд), "
+              "/punch ЦЕЛЬ — ударить кулаком, даже если оружие в руках, "
               "/disengage — отход: движение без ответных атак (тратит действие), "
              "/тип (/type) БОЙ|ТОРГОВЛЯ|ПОКОЙ тип сцены вручную (обычно её ставит рассказчик), "
              "/know ТЕКСТ записать в свой журнал, /knowledge что записано, /forget НОМЕР, "
@@ -260,7 +261,14 @@ SHEET_COMMANDS = {"/desc": ("description", "Описание"),
 # Номер поднят потому, что старая сборка показала бы трофейный доспех неотличимым от
 # купленного: цена выкупа у него четверть книжной, а причины на экране не видно — игрок
 # читал бы это как ошибку счёта. И отказ «не по мерке» выглядел бы у неё сбоем надевания.
-PROTO_VERSION = 23
+#
+# 24: атаки от оружия и кулаки (этап 29). Приехало поле attacks — чем игрок бьёт прямо
+# сейчас, разложенное записями ({name, kind, damage, damage_kind, hit, reach, ranged,
+# target, command, nameless, ready, note, grip, description}), и появилась команда
+# /punch ЦЕЛЬ (удар кулаком, даже когда оружие в руках). Старая сборка раздела «Атаки»
+# не покажет: игрок по-прежнему не увидит ни формулы своего удара, ни того, что рукой
+# можно ударить, когда стрелы кончились.
+PROTO_VERSION = 24
 # Пределы, которые клиент должен знать до ввода, одним сообщением с числами. Схему полей
 # сервер НЕ присылает — но без чисел клиент разрешит 400 символов, сервер молча обрежет
 # до 120, и игрок потеряет хвост, не поняв почему.
@@ -340,6 +348,7 @@ COMMAND_META = {
     "/battle start|end|move ИМЯ X Y": True,
     "/enemy ИМЯ X Y [скорость]": True,
     "/attack ЦЕЛЬ": False,
+    "/punch ЦЕЛЬ": False,
     "/disengage": False,
     "/help": True, "/quit": True,
 }
@@ -606,6 +615,12 @@ class GameServer:
         # книги не шлём — вкладка показывает только свои способности.
         me = (self.state.get("players") or {}).get(name)
         view["spellbook"] = spellbook_view(me) if isinstance(me, dict) else []
+        # Витрина АТАК того же адресата (этап 29): чем он бьёт прямо сейчас и что даёт
+        # каждый вариант. Собирает сервер по той же причине, что spellbook: каталог
+        # оружия, правило хвата, бонус попадания и досягаемость знает только он. До этого
+        # этапа игрок не видел ни формулы удара, ни того, что у него есть кулаки, —
+        # оружие «не давало атак», хотя механика уже читала слот при каждом ударе.
+        view["attacks"] = attacks_view(me) if isinstance(me, dict) else []
         # Бюджет действий за раунд (протокол 19) — готовыми числами: сколько действий и
         # доп.действий даёт класс с уровнем, считает сервер. Клиент печатает это строкой
         # над витриной способностей.
@@ -1070,6 +1085,8 @@ class GameServer:
             await self.enemy_cmd(writer, name, command.partition(" ")[2])
         elif command.partition(" ")[0] == "/attack":
             await self.attack_cmd(writer, name, command.partition(" ")[2])
+        elif command.partition(" ")[0] == "/punch":
+            await self.punch_cmd(writer, name, command.partition(" ")[2])
         elif command.partition(" ")[0] == "/disengage":
             await self.disengage_cmd(writer, name, command.partition(" ")[2])
         elif command.partition(" ")[0] == "/cast":
@@ -2809,7 +2826,7 @@ class GameServer:
             return battle, units, None, "Тебя нет на поле боя."
         return battle, units, me, ""
 
-    async def attack_cmd(self, writer, name, argument):
+    async def attack_cmd(self, writer, name, argument, unarmed=False):
         """/attack ЦЕЛЬ — ударить врага на карте. Основное действие, одно за раунд.
 
         Здесь сходится всё, что делает бой боем: дальность и прямая видимость (поле),
@@ -2825,6 +2842,13 @@ class GameServer:
         Факт кладётся в механику ДО генерации прозы (это и есть ответ на «нейросеть
         должна понимать когда попала, а когда нет ещё до события сервера»): иначе
         рассказчик напишет «гоблин взмахом поранил Аню» там, где код посчитал промах.
+
+        unarmed=True — это /punch, удар кулаком (этап 29). Одна команда на оба случая
+        намеренно: право на удар, поиск цели, трата действия и объявление факта у них
+        совпадают полностью, а различаются только формула, характеристика и досягаемость,
+        и всё это решает признак, идущий сквозь resolve_attack. Вторая реализация удара
+        разошлась бы с первой на первой же правке — ровно так уже случилось с реакцией
+        (см. MEASUREMENTS, этап 26).
         """
         player = self.state["players"].get(name)
         if player is None:
@@ -2837,11 +2861,12 @@ class GameServer:
                                                                 "Бой не идёт — бить некого.")})
             return
         argument = " ".join(argument.split())
+        keyword = "/punch" if unarmed else "/attack"
         if not argument:
             foes = ", ".join(unit_name for unit_name, unit in units.items()
                              if not unit.get("is_player")) or "никого"
             await self.send(writer, {"type": "error",
-                                     "message": f"Формат: /attack ЦЕЛЬ. На поле: {foes}."})
+                                     "message": f"Формат: {keyword} ЦЕЛЬ. На поле: {foes}."})
             return
         # Потраченное действие проверяется РАНЬШЕ поиска цели. Иначе игрок, уже ударивший
         # и добивший противника, получал бы на вторую попытку «такого врага нет» — ответ
@@ -2858,7 +2883,9 @@ class GameServer:
             await self.send(writer, {"type": "error",
                                      "message": f"«{argument}» нет на поле. Есть: {foes}."})
             return
-        ranged = player_ranged(player)
+        # Кулаком бьют вплотную всегда, чем бы ни был занят слот оружия: лучник,
+        # ударивший рукой, не стреляет — и досягаемость у него не лучная.
+        ranged = False if unarmed else player_ranged(player)
         # Боеприпас проверяется ДО броска и до траты действия: «выстрелил из лука без
         # стрел» — ровно тот лудонарративный диссонанс, против которого работает весь
         # этот этап. Отказ идёт раньше spend_action, потому что действие не потрачено:
@@ -2868,7 +2895,8 @@ class GameServer:
         if ammo["needs"] and not ammo["have"]:
             await self.send(writer, {"type": "error",
                                      "message": f"Стрелять нечем: нужны {ammo['needs']}. "
-                                                f"Купи их у торговца или бей в ближнем бою."})
+                                                f"Купи их у торговца, ударь кулаком "
+                                                f"(/punch ЦЕЛЬ) или бей в ближнем бою."})
             return
         ok, reason = can_attack(battle, me.get("pos"), foe.get("pos"), player, ranged)
         if not ok:
@@ -2877,7 +2905,8 @@ class GameServer:
                                                 + self.attack_refusal(reason, target,
                                                                       attack_reach(player, ranged))})
             return
-        self.spend_action(name, f"удар по {target}")
+        self.spend_action(name, f"удар кулаком по {target}" if unarmed
+                          else f"удар по {target}")
         # Боеприпас тратится на ВЫСТРЕЛ, а не на попадание: промах уносит стрелу так же,
         # как попадание. Расход идёт единственным путём (spend_item), тем же, которым
         # тратятся заряды зелья, — своей арифметики у боеприпаса быть не должно.
@@ -2885,19 +2914,29 @@ class GameServer:
             index = match_inventory(player, ammo["needs"])
             if index is not None:
                 spend_item(player, index)
-        await self.deal_attack(player, name, target, foe, ranged)
+        await self.deal_attack(player, name, target, foe, ranged, unarmed=unarmed)
         save_state(self.state)
         await self.send_state()
 
-    async def deal_attack(self, attacker, attacker_name, target, defender, ranged):
+    async def punch_cmd(self, writer, name, argument):
+        """/punch ЦЕЛЬ — ударить кулаком, даже если оружие в руках.
+
+        Отдельная команда, а не флаг у /attack, потому что для игрока это отдельная
+        кнопка в витрине атак, и клиент шлёт её тем же аппаратом прицеливания, что
+        заклинания. Вся работа — в attack_cmd: здесь только имя.
+        """
+        await self.attack_cmd(writer, name, argument, unarmed=True)
+
+    async def deal_attack(self, attacker, attacker_name, target, defender, ranged,
+                          unarmed=False):
         """Один удар игрока по врагу: бросок, урон, снятие с поля. Объявляет и запоминает.
 
         Отдельно от команды, потому что тем же путём пойдут заклинания с атакой: команда
         занимается правом на удар, а этот метод — самим ударом.
         """
-        result = resolve_attack(attacker, defender, ranged=ranged)
+        result = resolve_attack(attacker, defender, ranged=ranged, unarmed=unarmed)
         attack = result["attack"]
-        weapon = "выстрел" if ranged else "удар"
+        weapon = "удар кулаком" if unarmed else ("выстрел" if ranged else "удар")
         head = (f"{attacker_name}, {weapon} по {target}: "
                 f"d20={attack['roll']}{attack['modifier']:+d} = {attack['total']} "
                 f"против КД {attack['dc']}")

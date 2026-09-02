@@ -775,7 +775,7 @@ for node in client_tree.body:
         except (ValueError, TypeError, SyntaxError):
             continue
 check("клиент и сервер на одном протоколе",
-      client_consts.get("CLIENT_PROTO") == PROTO_VERSION == 23,
+      client_consts.get("CLIENT_PROTO") == PROTO_VERSION >= 23,
       (client_consts.get("CLIENT_PROTO"), PROTO_VERSION))
 actions = client_consts.get("ITEM_ACTIONS") or {}
 check("у каждого вида, включая снаряжение, есть подпись пункта меню",

@@ -3804,6 +3804,113 @@ def spellbook_view(player):
     return view
 
 
+def attack_hit_bonus(entity, ranged=False, unarmed=False):
+    """Итоговый бонус к броску попадания ЧИСЛОМ — тот же, что применит attack_check.
+
+    Нужен витрине атак: игрок должен видеть «+4», а не догадываться. Отдельная функция,
+    потому что решение «своё число или считай по карточке» живёт в unit_attack_bonus,
+    а падение назад к таблице характеристик — в rules.modifier. Пересказать эту пару
+    в витрине значило бы завести второе место, где написан бонус попадания, и однажды
+    показать игроку одно, а бросить другое.
+    """
+    bonus = unit_attack_bonus(entity, ranged, unarmed)
+    if bonus is not None:
+        return bonus
+    return rules.modifier(entity, rules.ATTACK_RANGED if ranged else rules.ATTACK_MELEE)
+
+
+def attacks_view(player):
+    """Разложенные атаки игрока для клиента (поле протокола, этап 29).
+
+    Заявка пользователя: «нужно добавить механику что после одевания определённого
+    оружия оно давало тебе атаки которые подходят этому оружию… а так же если у игрока
+    нет оружия то у него есть кулаки, это тоже можно считать скиллом атаки».
+
+    В 5e отдельных «умений атаки» нет: есть одно действие Атака, а оружие задаёт кубик
+    урона, характеристику, досягаемость и боеприпас. Механика этого у нас была готова
+    целиком (unit_damage_formula читает слот, versatile даёт вторую формулу, пустые руки
+    дают PLAYER_WEAPON_DAMAGE) — не хватало ВИТРИНЫ: игрок не видел, чем бьёт, и не мог
+    ударить рукой, держа лук без стрел.
+
+    Собирает сервер по той же причине, что spellbook и reach: каталог оружия, правило
+    хвата, бонус попадания и досягаемость знает только он (клиент не импортирует dnd).
+
+    Записей ровно столько, сколько у персонажа НАСТОЯЩИХ вариантов удара: надетое
+    оружие (если оно есть) и кулак. Хват отдельной записью НЕ выносится намеренно:
+    двуручная формула действует, пока в другой руке нет щита, то есть выбор уже сделан
+    слотом щита, и вторая кнопка либо повторяла бы первую, либо потребовала бы флажок,
+    который выгодно всегда держать в одном положении. Вместо кнопки — строка grip,
+    объясняющая, откуда взялась формула.
+
+    Каждая запись самодостаточна для квадрата и тултипа:
+    {name, kind, damage, damage_kind, hit, reach, ranged, target, command, nameless,
+     ready, note, grip, description}. target/command/nameless — для того же аппарата
+    прицеливания, которым наводятся заклинания: клиент кликает по квадрату, затем по
+    врагу. nameless означает «в команде название не нужно, весь аргумент — цель».
+    """
+    if not isinstance(player, dict):
+        return []
+    view = []
+    weapon = worn_info(player, SLOT_WEAPON)
+    if weapon is not None:
+        ranged = bool(weapon.get("ranged"))
+        ammo = weapon_ammo(player)
+        # Формула та же, которую применит бросок: спрашиваем единственный путь, а не
+        # собираем её здесь заново из полей записи.
+        formula = unit_damage_formula(player)
+        versatile = str(weapon.get("versatile") or "").strip()
+        one_handed = str(weapon.get("damage") or "").strip()
+        grip = ""
+        if versatile and one_handed:
+            grip = (f"двумя руками {versatile}, со щитом {one_handed}"
+                    if formula == versatile
+                    else f"щит занимает руку; без щита {versatile}")
+        elif weapon.get("two_handed"):
+            grip = "двуручное: щит с ним не взять"
+        view.append({
+            "name": weapon["name"],
+            "kind": "оружие",
+            "damage": formula,
+            "damage_kind": str(weapon.get("damage_kind") or ""),
+            "hit": attack_hit_bonus(player, ranged),
+            "reach": attack_reach(player, ranged),
+            "ranged": ranged,
+            "target": "существо",
+            "command": "/attack",
+            "nameless": True,
+            # Готовность — только про боеприпас: остальное (осталось ли действие,
+            # достаёт ли до цели) решает сервер в момент удара, и угадывать это в
+            # витрине значило бы показать серый квадрат там, где удар законен.
+            "ready": not (ammo["needs"] and not ammo["have"]),
+            "note": (f"нечем стрелять: нужны {ammo['needs']}"
+                     if ammo["needs"] and not ammo["have"]
+                     else (f"боеприпас: {ammo['needs']}, осталось {ammo['have']}"
+                           if ammo["needs"] else "")),
+            "grip": grip,
+            "description": str(weapon.get("description") or ""),
+        })
+    view.append({
+        "name": UNARMED_NAME,
+        "kind": "кулак",
+        "damage": PLAYER_WEAPON_DAMAGE,
+        "damage_kind": UNARMED_DAMAGE_KIND,
+        "hit": attack_hit_bonus(player, False, True),
+        "reach": rules.MELEE_REACH,
+        "ranged": False,
+        "target": "существо",
+        "command": "/punch",
+        "nameless": True,
+        # Кулак доступен ВСЕГДА, в том числе с мечом в руках: в 5e безоружный удар
+        # можно нанести вместо атаки оружием, и отнимать этот выбор у вооружённого
+        # незачем. Он же единственный удар лучника, у которого кончились стрелы.
+        "ready": True,
+        "note": "",
+        "grip": "",
+        "description": "Пустые руки: всегда при тебе, бьют на одну клетку.",
+    })
+    return view
+
+
 def action_budget(player):
     """Сколько действий и дополнительных действий у персонажа за раунд.
 
@@ -3820,7 +3927,6 @@ def action_budget(player):
     profile = class_profile(player.get("class_name"))
     extra = int(profile.get("extra_actions") or 0)
     return {"actions": max(1, 1 + extra), "bonus": 1}
-
 
 def can_cast(player, name):
     """Право применить заклинание, БЕЗ побочных эффектов. Возвращает (info, отказ).
@@ -3924,6 +4030,12 @@ UNIT_DEFAULT_DAMAGE = "1d4"
 # бесполезными, иначе персонаж без оружия выпадает из боя целиком, а купить оружие
 # ему пока негде (шаг 3 этапа даёт его торговцам).
 PLAYER_WEAPON_DAMAGE = "1d4"
+# Как зовётся удар пустыми руками и чем он бьёт (этап 29). Название лежит здесь, а не
+# в клиенте и не в сервере, потому что спрашивают его трое: витрина атак (подпись
+# квадрата), журнал боя (строка «удар кулаком») и справка. Три написания одного слова
+# разошлись бы при первой же правке.
+UNARMED_NAME = "кулак"
+UNARMED_DAMAGE_KIND = "дробящий"
 
 
 def clean_unit_combat(unit):
@@ -4010,7 +4122,26 @@ def unit_ac(entity):
     return armor_class(entity)
 
 
-def unit_attack_bonus(entity, ranged=False):
+def attack_weapon(entity, unarmed=False):
+    """Чем сущность бьёт ЭТОЙ атакой: запись каталога или None (пустые руки).
+
+    Одна точка ответа на вопрос «оружие в деле или кулак» (этап 29). Раньше его
+    задавали четыре функции подряд — формула урона, характеристика, бонус попадания и
+    прибавка к урону, — и каждая читала слот сама. Пока выбор был один (что надето, тем
+    и бьёшь), это работало; с появлением безоружного удара по СОБСТВЕННОМУ выбору
+    игрока четыре независимых чтения означали бы четыре места, где можно забыть про
+    кулак, и разойтись они могли бы молча: удар считался бы мечом, а урон кулаком.
+
+    unarmed=True — «слот не спрашивай»: игрок бьёт руками, даже если меч при нём.
+    В 5e безоружный удар доступен всегда вместо атаки оружием, и запрещать его
+    вооружённому значило бы отнимать законный выбор.
+    """
+    if unarmed or not isinstance(entity, dict) or is_enemy_unit(entity):
+        return None
+    return worn_info(entity, SLOT_WEAPON)
+
+
+def unit_attack_bonus(entity, ranged=False, unarmed=False):
     """Бонус к броску попадания или None, если считать по карточке.
 
     None, а не ноль: ноль — это законный бонус (враг с attack_bonus 0), и подменять им
@@ -4026,7 +4157,7 @@ def unit_attack_bonus(entity, ranged=False):
             and not isinstance(entity.get("attack_bonus"), bool):
         return int(entity["attack_bonus"])
     if isinstance(entity, dict) and not is_enemy_unit(entity):
-        stat = weapon_stat(entity, ranged)
+        stat = weapon_stat(entity, ranged, unarmed)
         if stat != ("ЛОВ" if ranged else "СИЛ"):
             # Владение оружием положено безусловно (rules.ALWAYS_PROFICIENT), поэтому
             # proficient=True: фехтовальный клинок не отнимает у воина точность.
@@ -4034,7 +4165,7 @@ def unit_attack_bonus(entity, ranged=False):
     return None
 
 
-def unit_damage_formula(entity):
+def unit_damage_formula(entity, unarmed=False):
     """Формула урона NdM. У врага своя, у игрока — надетое оружие, иначе кулак.
 
     Универсальное оружие (посох, длинный меч) бьёт двуручной формулой, ПОКА в другой
@@ -4042,6 +4173,8 @@ def unit_damage_formula(entity):
     ремнях занимает руку физически, а без щита руки свободны. Спрашивать игрока «ты
     держишь двумя руками?» отдельным флагом значило бы завести настройку, которую
     выгодно всегда держать в одном положении.
+
+    unarmed=True — удар кулаком по выбору игрока: слот оружия не спрашивается вовсе.
     """
     if isinstance(entity, dict) and isinstance(entity.get("damage"), str) \
             and entity["damage"].strip():
@@ -4050,7 +4183,7 @@ def unit_damage_formula(entity):
         # Враг без формулы: слабый удар, а не безвредность — бой с безвредным
         # противником нельзя проиграть.
         return UNIT_DEFAULT_DAMAGE
-    weapon = worn_info(entity, SLOT_WEAPON)
+    weapon = attack_weapon(entity, unarmed)
     if weapon is None:
         return PLAYER_WEAPON_DAMAGE
     versatile = weapon.get("versatile")
@@ -4062,7 +4195,7 @@ def unit_damage_formula(entity):
         else PLAYER_WEAPON_DAMAGE
 
 
-def weapon_stat(player, ranged=False):
+def weapon_stat(player, ranged=False, unarmed=False):
     """Код характеристики, от которой считается оружие игрока: «СИЛ» или «ЛОВ».
 
     Одна точка выбора для попадания И урона — иначе меч бил бы от Силы, а попадал от
@@ -4072,14 +4205,17 @@ def weapon_stat(player, ranged=False):
     выбор игрока. «На выбор» реализовано как ЛУЧШАЯ из двух, потому что выбор, который
     всегда делается одинаково, не выбор, а арифметика: никто не станет бить кинжалом
     от Силы 8, имея Ловкость 16.
+
+    Кулак фехтовальным не бывает: безоружный удар в 5e считается от Силы, и Ловкость
+    ему не помогает — этим монах отличается от всех прочих, а монахов в игре нет.
     """
-    weapon = worn_info(player, SLOT_WEAPON)
+    weapon = attack_weapon(player, unarmed)
     if (weapon or {}).get("finesse"):
         return "ЛОВ" if ability_mod(player, "ЛОВ") >= ability_mod(player, "СИЛ") else "СИЛ"
     return "ЛОВ" if ranged else "СИЛ"
 
 
-def damage_bonus(entity, ranged=False):
+def damage_bonus(entity, ranged=False, unarmed=False):
     """Прибавка к урону. У врага её нет (всё уже в формуле), у игрока — модификатор.
 
     Бонус ВЛАДЕНИЯ к урону не идёт: в 5e он только к попаданию. Поэтому здесь
@@ -4089,7 +4225,7 @@ def damage_bonus(entity, ranged=False):
     """
     if not isinstance(entity, dict) or is_enemy_unit(entity):
         return 0
-    return ability_mod(entity, weapon_stat(entity, ranged))
+    return ability_mod(entity, weapon_stat(entity, ranged, unarmed))
 
 
 def unit_save_bonus(entity):
@@ -5566,7 +5702,7 @@ def apply_unit_hp(battle, name, delta):
     return result
 
 
-def resolve_attack(attacker, defender, ranged=False, rng=None, roller=None):
+def resolve_attack(attacker, defender, ranged=False, rng=None, roller=None, unarmed=False):
     """Атака: бросок попадания, затем урон. Один путь для игрока и для врага.
 
     Возвращает разложенный результат: {"ok", "attack": {…}, "damage", "damage_dice",
@@ -5581,11 +5717,15 @@ def resolve_attack(attacker, defender, ranged=False, rng=None, roller=None):
     Дальность и прямая видимость сюда НЕ входят: это свойства ПОЛЯ, а не броска, и
     проверять их обязан вызывающий до обращения сюда (шаг 3). reach в отчёте броска
     лежит подсказкой — сколько клеток достаёт эта атака.
+
+    unarmed=True — удар кулаком вместо надетого оружия (этап 29). Признак идёт СКВОЗЬ,
+    к формуле урона и к характеристике, а не подменяет числа после броска: иначе
+    попадание считалось бы мечом, а урон рукой.
     """
     ac = unit_ac(defender)
     attack = rules.attack_check(attacker, ac, ranged=ranged, rng=rng,
-                               bonus=unit_attack_bonus(attacker, ranged))
-    formula = unit_damage_formula(attacker)
+                               bonus=unit_attack_bonus(attacker, ranged, unarmed))
+    formula = unit_damage_formula(attacker, unarmed)
     result = {"ok": attack["ok"], "attack": attack, "formula": formula,
               "damage": 0, "damage_dice": [], "damage_bonus": 0}
     if not attack["ok"]:
@@ -5596,7 +5736,7 @@ def resolve_attack(attacker, defender, ranged=False, rng=None, roller=None):
             extra, extra_dice = roll_damage(formula, roller)
             total += extra
             dice += extra_dice
-    bonus = damage_bonus(attacker, ranged)
+    bonus = damage_bonus(attacker, ranged, unarmed)
     # Урон не может лечить: сумма кубиков с отрицательным модификатором остаётся
     # минимум единицей, как в 5e.
     result["damage"] = max(1, total + bonus)

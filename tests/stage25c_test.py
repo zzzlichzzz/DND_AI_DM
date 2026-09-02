@@ -669,7 +669,7 @@ for node in client_tree.body:
         except (ValueError, TypeError, SyntaxError):
             continue
 check("версия протокола поднята и совпадает у клиента с сервером",
-      client_consts.get("CLIENT_PROTO") == PROTO_VERSION == 23,
+      client_consts.get("CLIENT_PROTO") == PROTO_VERSION >= 23,
       (client_consts.get("CLIENT_PROTO"), PROTO_VERSION))
 actions = client_consts.get("ITEM_ACTIONS") or {}
 check("у ценности есть своя подпись пункта меню",
