@@ -37,7 +37,7 @@ LIVE = ["stage0_live", "stage1_live", "stage2_live", "stage3_live", "stage4_live
         "stage7_live", "stage8_live", "stage8a_live", "stage8_live2",
         "stage10_live", "stage14_live", "stage23_live", "stage24_live",
         "stage25_live", "stage26_live", "stage27_live", "stage30_live",
-        "stage31_live"]
+        "stage31_live", "stage32_live"]
 
 
 def run(name, env):

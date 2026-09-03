@@ -153,6 +153,26 @@ check("мусорная клетка — None",
       and S.clean_cell(None) is None)
 
 
+print("\n=== B2. фраза вместо названия места не заводит территорию")
+# Живой замер этапа 32: модель поставила в метку МЕСТО собственное описание из прошлого
+# раунда, и в реестре завелась выдуманная территория со своим ведром и своей клеткой.
+# Порог по числу СЛОВ отличает имя от прозы; обрезка по символам от этого не лечит.
+prose_place = ("Извилистый тракт, уходящий от древнего каменного колодца "
+               "к подножью серых гор")
+check("фраза вместо названия отбрасывается целиком",
+      S.clean_place(prose_place) == "" and S.place_key(prose_place) == "",
+      (len(prose_place.split()), S.clean_place(prose_place)))
+check("и в реестр такое место не попадает",
+      S.visit_place(S.default_state(), prose_place, 3, "север") is None)
+for good in ("Эль", "Тракт, каменный колодец", "Эль, таверна «Пьяный дракон»",
+             "Холмистый край, звериная тропа у ручья",
+             "Серые скалистые предгорья, каменный брод"):
+    check(f"настоящее название «{good[:30]}» проходит", S.clean_place(good) == good,
+          (len(good.split()), S.clean_place(good)))
+check("порог назван числом, а не спрятан в условии", S.PLACE_WORDS_MAX == 8,
+      S.PLACE_WORDS_MAX)
+
+
 print("\n=== C. вид места: закрытый список, синонимы и запас по описанию")
 check("семь видов", len(S.PLACE_KINDS) == 7, S.PLACE_KINDS)
 for word, want in (("лес", "лес"), ("в горах", "горы"), ("поселения", "поселение"),
@@ -251,6 +271,74 @@ check("откладывались от размещённого места", ori
 check("и на измеренное расстояние", distance > 0, distance)
 check("мусорное место в реестр не попадает",
       S.visit_place(S.default_state(), "Город", 3, "север") is None)
+
+
+print("\n=== F2. кольцо гексов и заполнение дыр по геометрии")
+for radius in range(6):
+    ring = S.hex_ring([0, 0], radius)
+    want = 6 * radius if radius else 1
+    check(f"кольцо радиуса {radius}: {want} клеток, все на своём расстоянии",
+          len(ring) == want and len({tuple(c) for c in ring}) == want
+          and {S.hex_distance([0, 0], c) for c in ring} == {radius},
+          (len(ring), {S.hex_distance([0, 0], c) for c in ring}))
+check("кольцо строится от любого центра",
+      {S.hex_distance([3, -1], c) for c in S.hex_ring([3, -1], 3)} == {3})
+check("кольцо детерминировано", S.hex_ring([0, 0], 3) == S.hex_ring([0, 0], 3))
+check("мусорный центр кольца не даёт", S.hex_ring(None, 2) == []
+      and S.hex_ring([0, 0], -1) == [])
+
+
+def rec(name, cell, first, paths):
+    return dict(S.place_record(name), cell=cell, first=first, paths=paths)
+
+
+# Ровно случай из живого замера этапа 32: отряд прошёл «горную дорогу» насквозь и ушёл,
+# просьба назвать сторону к ней больше не вернулась. Две измеренные дороги ставят её сами.
+gap = {"колодец": rec("Колодец", [0, 0], 1, {"дорога": 1, "овраг": 1}),
+       "дорога": rec("Дорога", None, 2, {"колодец": 1, "овраг": 1}),
+       "овраг": rec("Овраг", [2, -2], 3, {"дорога": 1, "колодец": 1})}
+check("дыра заполнена по двум измеренным дорогам", S.fill_map_gaps(gap) == 1,
+      gap["дорога"]["cell"])
+check("и ровно между соседями",
+      S.hex_distance(gap["дорога"]["cell"], [0, 0]) == 1
+      and S.hex_distance(gap["дорога"]["cell"], [2, -2]) == 1,
+      gap["дорога"]["cell"])
+# Приблизительных решений нет намеренно: соврать координатой хуже, чем не поставить место.
+loose = {"a": rec("A", [0, 0], 1, {"b": 1}),
+         "b": rec("B", None, 2, {"a": 1, "c": 5}),
+         "c": rec("C", [2, -2], 3, {"b": 5})}
+check("несходящийся треугольник место не ставит",
+      S.fill_map_gaps(loose) == 0 and loose["b"]["cell"] is None, loose["b"]["cell"])
+lonely = {"a": rec("A", [0, 0], 1, {"b": 2}), "b": rec("B", None, 2, {"a": 2})}
+check("одного якоря мало: сторона неизвестна, направлений шесть",
+      S.fill_map_gaps(lonely) == 0 and lonely["b"]["cell"] is None)
+busy_fill = {"a": rec("A", [0, 0], 1, {"b": 1, "c": 1}),
+             "c": rec("C", [2, -2], 2, {"a": 2, "b": 1}),
+             "x": rec("X", [1, -1], 3, {}),
+             "b": rec("B", None, 4, {"a": 1, "c": 1})}
+check("занятое решение не отбирается у соседа",
+      S.fill_map_gaps(busy_fill) == 0 and busy_fill["b"]["cell"] is None,
+      busy_fill["b"]["cell"])
+check("пустой реестр заполнение не ломает",
+      S.fill_map_gaps({}) == 0 and S.fill_map_gaps(None) == 0)
+# Заполнение работает и в живом пути: место, пройденное насквозь, встаёт, когда появилась
+# вторая дорога. Раунд сервера зовёт fill_map_gaps каждый визит.
+passed = S.default_state()
+walk(passed, ("Эль, рынок", 1, ""), ("Тропа у ручья", 3, ""),
+     ("Лагерь гоблинов", 5, "северо-восток"))
+trail = S.find_place(passed["places"], "Тропа у ручья")
+check("пройденное насквозь место встало на карту само", trail["cell"] is not None,
+      {v["name"]: v["cell"] for v in passed["places"].values()})
+check("и легло по обеим измеренным дорогам",
+      all(S.hex_distance(trail["cell"], passed["places"][target]["cell"]) == steps
+          for target, steps in trail["paths"].items()
+          if passed["places"][target]["cell"] is not None),
+      (trail["cell"], trail["paths"]))
+# Клетка остаётся константой: повторное заполнение её не двигает.
+was_trail = list(trail["cell"])
+S.fill_map_gaps(passed["places"])
+check("повторное заполнение клетку не двигает", trail["cell"] == was_trail,
+      (trail["cell"], was_trail))
 
 
 print("\n=== G. чистка сейва: клетки, виды, дубли")
@@ -364,6 +452,14 @@ async def rounds():
     await run_round(srv, scene("Лагерь гоблинов", kind="поле"))
     check("вид перезаписан свежей меткой", camp["kind"] == "поле", camp["kind"])
     check("а клетка осталась той же", camp["cell"] is not None)
+    # Но запас по описанию НЕ спорит со словом модели. Живой замер поймал обратный порядок:
+    # модель сказала «горы», а на следующем раунде словарь примет пересчитал то же описание
+    # в «холмы» и молча затёр её слово.
+    await run_round(srv, scene("Лагерь гоблинов", desc="каменистые склоны и осыпи"))
+    check("описание не перебивает названный моделью вид", camp["kind"] == "поле",
+          (camp["kind"], camp["desc"]))
+    check("хотя словарь по этому описанию сказал бы другое",
+          S.kind_by_desc(camp["desc"]) != "поле", S.kind_by_desc(camp["desc"]))
 
     # Молчание модели про сторону раунд не ломает.
     await run_round(srv, scene("Овраг у тракта"))
@@ -419,9 +515,10 @@ with open(os.path.join(ROOT, "ui", "client.py"), encoding="utf-8") as handle:
     client_source = handle.read()
 with open(os.path.join(ROOT, "dnd", "server.py"), encoding="utf-8") as handle:
     server_source = handle.read()
-# Клетка пишется РОВНО В ДВУХ функциях: visit_place (кладёт) и clean_places (чистит сейв).
-# Третий путь означал бы, что правило «координата — константа» надо соблюдать в каждом
-# вызове отдельно, — тот же довод, по которому визит в реестр идёт одной дверью.
+# Клетка пишется РОВНО В ТРЁХ функциях: visit_place (кладёт по стороне), fill_map_gaps
+# (ставит пройденное насквозь по геометрии) и clean_places (чистит сейв). Четвёртый путь
+# означал бы, что правило «координата — константа» надо соблюдать в каждом вызове
+# отдельно, — тот же довод, по которому визит в реестр идёт одной дверью.
 tree = ast.parse(state_source)
 writers_of_cell = set()
 for node in ast.walk(tree):
@@ -434,8 +531,12 @@ for node in ast.walk(tree):
             if isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant) \
                     and target.slice.value == "cell":
                 writers_of_cell.add(node.name)
-check("клетку пишут только visit_place и clean_places",
-      writers_of_cell == {"visit_place", "clean_places"}, sorted(writers_of_cell))
+check("клетку пишут только visit_place, fill_map_gaps и clean_places",
+      writers_of_cell == {"visit_place", "fill_map_gaps", "clean_places"},
+      sorted(writers_of_cell))
+check("заполнение дыр объявлено один раз", state_source.count("def fill_map_gaps(") == 1)
+check("и вызывается из visit_place",
+      "fill_map_gaps(places)" in state_source.split("def visit_place(")[1][:5200])
 check("укладка объявлена один раз", state_source.count("def lay_place(") == 1)
 check("гекс-арифметика объявлена один раз",
       state_source.count("def hex_step(") == 1 and state_source.count("def hex_distance(") == 1)
