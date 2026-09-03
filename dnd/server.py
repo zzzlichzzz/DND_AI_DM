@@ -67,6 +67,9 @@ try:
                         spend_gold, money_line, parse_money, clean_money, clean_stock, clean_traders, clean_trader,
                         find_trader, traders_in, trader_key, trader_price, stock_line,
                         take_stock, add_stock, sell_price, restock_trader, place_city, place_spot,
+                       visit_place, describe_place, remember_place_event, find_place,
+                       turns_place,
+                        turns_place,
                        stock_trade, trader_trade, trade_named, TRADES, DEFAULT_TRADE,
                        TOWNS, DEFAULT_TOWN,
                         TOWNS, DEFAULT_TOWN,
@@ -142,6 +145,7 @@ except ImportError:
                        spend_gold, money_line, parse_money, clean_money, clean_stock, clean_traders, clean_trader,
                        find_trader, traders_in, trader_key, trader_price, stock_line,
                        take_stock, add_stock, sell_price, restock_trader, place_city, place_spot,
+                       visit_place, describe_place, remember_place_event, find_place,
                        stock_trade, trader_trade, trade_named, TRADES, DEFAULT_TRADE,
                        TRADERS_LIMIT, TRADERS_IN_PROMPT, TRADER_COUNT_MAX, GOLD,
                        TRADE_NO_TRADER, TRADE_NO_ITEM, TRADE_OUT_OF_STOCK,
@@ -5341,7 +5345,8 @@ class GameServer:
                 # место, предметы и здоровье решаются ТОЛЬКО прозой, а её нет.
                 expired = self.expire_conditions()
                 self.state["history"].append({"round": round_number, "actions": actions,
-                                              "rolls": rolls, "public": "", "private": {}})
+                                              "rolls": rolls, "public": "", "private": {},
+                                              "place": self.state.get("place") or ""})
                 self.state["round"] = round_number + 1
                 # Механику этого раунда НЕ вычитаем, в отличие от удачного пути: её никто
                 # не описал, и следующая сцена должна договорить за пропавшую. Предел
@@ -5471,6 +5476,13 @@ class GameServer:
                 # «Сменилось» — это ДРУГАЯ локация, а не та же, сказанная чуть иначе:
                 # модель иногда передёргивает слова, и объявлять «Локация: …» на каждом
                 # таком передёргивании значило бы спамить чат каждый раунд.
+                #
+                # Реестр мест (этап 31) отмечается ДО записи нового места: visit_place
+                # читает прежнее место как «откуда пришли» и по нему измеряет дорогу.
+                # Молчание модели визит НЕ теряет: тогда отмечается текущее место, иначе
+                # отряд, стоящий в городе третий раунд, выглядел бы ушедшим.
+                visited = visit_place(self.state, new_place or self.state.get("place"),
+                                      round_number)
                 if new_place and not same_place(self.state.get("place"), new_place):
                     self.state["place"] = new_place
                     place_changed = new_place
@@ -5478,6 +5490,16 @@ class GameServer:
                     # Та же локация другими словами: молча обновим формулировку,
                     # чтобы следующее сравнение шло от свежего текста.
                     self.state["place"] = new_place
+                # Описание места (метка ОПИСАНИЕ). Просят его только у мест без описания,
+                # но принимаем всегда: место могло измениться до неузнаваемости, и модель
+                # вправе переписать скелет. Пишется ПОСЛЕ visit_place — до него записи
+                # места ещё не существует.
+                if scene.get("desc") and visited is not None:
+                    fresh_desc = describe_place(self.state, self.state.get("place")
+                                                or new_place, scene["desc"])
+                    if fresh_desc:
+                        diag.info(f"ОПИСАНИЕ места «{visited.get('name')}»: "
+                                  f"{visited.get('desc')}")
                 # Размер поселения (этап 30). Слово решает, насколько богаты полки лавок,
                 # и применяется ДО apply_scene_traders ниже: лавка, открытая этой же сценой,
                 # обязана разложиться по размеру ЭТОГО поселения, а не прошлого.
@@ -5623,8 +5645,13 @@ class GameServer:
                 # Сроки эффектов тикают ПОСЛЕ навешивания новых: иначе эффект, выданный
                 # в этой же сцене на один раунд, исчез бы, не дожив до следующей.
                 expired = self.expire_conditions()
+                # Ход помечается местом (этап 31), чтобы свёрнутое событие знало, ГДЕ оно
+                # произошло. В промпт штамп НЕ печатается: место сцены и так стоит строкой,
+                # а сорок ходов по два токена стоили бы дороже, чем весь блок знакомых мест.
                 self.state["history"].append({"round": round_number, "actions": actions,
-                                              "rolls": rolls, "public": public, "private": private})
+                                              "rolls": rolls, "public": public,
+                                              "private": private,
+                                              "place": self.state.get("place") or ""})
                 self.state["round"] = round_number + 1
                 # Механика этого раунда уже уехала в промпт и в чат: держать её дальше
                 # значит пересказывать рассказчику одни и те же спасброски каждый раунд.
@@ -5788,11 +5815,18 @@ class GameServer:
         # но это то число, которое понадобится, когда речь снова зайдёт о памяти рассказчика.
         pinned = prompt_builder.knowledge_block(knowledge)
         timeline = prompt_builder.events_block(self.state.get("events"))
+        # Блок знакомых мест (этап 31) считается отдельно: он единственный, кто уезжает
+        # в промпт КАЖДЫЙ раунд и растёт вместе с миром, — хосту нужно видеть его цену.
+        neighbours = prompt_builder.places_block(self.state.get("places"),
+                                                 self.state.get("place"),
+                                                 self.state.get("round"))
         return (f"Контекст: ~{used} из {self.settings.context_budget_tokens} токенов. "
                 f"Дословно {text.count('[Раунд ')} ходов, всего в логе {len(self.state['history'])}. "
                 f"Свёрнуто событий {len(self.state.get('events') or [])}, "
                 f"{len(timeline)} из {self.settings.digest_max_chars} симв шкалы, "
                 f"~{prompt_builder.estimate_tokens(timeline)} токенов. "
+                f"Мест в памяти {len(self.state.get('places') or {})}, "
+                f"блок соседей ~{prompt_builder.estimate_tokens(neighbours)} токенов. "
                 f"В журнале записей {len(knowledge)} из {KNOWLEDGE_LIMIT}, из них личных "
                 f"{secret_facts}; в промпт журнал НЕ идёт "
                 f"(стоил бы ~{prompt_builder.estimate_tokens(pinned)} токенов). "
@@ -5868,6 +5902,23 @@ class GameServer:
             events, dropped = trim_events((self.state.get("events") or []) + [event],
                                           self.settings.digest_max_chars)
             self.state["events"] = events
+            # Архив места (этап 31). Событие уезжает в память ТОГО места, где прошло
+            # большинство его ходов, — по штампу, который каждый ход получил при разрешении.
+            # Шкала при этом не трогается: событие живёт в обоих списках, а от двойного
+            # показа спасает ПЕЧАТЬ (place_memory_block молчит, пока прошлый визит виден
+            # в промпте). Хранить в одном месте не получилось бы: шкала вытесняет старое
+            # по бюджету, а место должно помнить дольше.
+            where = turns_place(turns[:folded], self.state.get("places"))
+            spot = place_spot(where)
+            if where and remember_place_event(self.state, where, event, spot=spot):
+                diag.info(f"память места «{place_city(where)}»: событие "
+                          f"«{event['title'] or 'без названия'}» (раунд {event.get('to')})")
+            elif not where:
+                # Ходы без штампа — это партия, начатая до этапа 31, либо раунды, в которых
+                # модель ни разу не назвала место. Терять событие нельзя, но и приписать
+                # его наугад некуда: в шкале оно уже лежит.
+                diag.info(f"память места: событие «{event['title'] or 'без названия'}» "
+                          f"не привязано — у его ходов нет места")
             # Свежие ходы могли добавиться, пока шло сжатие — режем только сжатый хвост.
             self.state["history"] = self.state["history"][folded:]
             save_state(self.state)

@@ -71,6 +71,16 @@ PLACE = "МЕСТО"
 # same_place и решает привязку торговцев, и подмешать в ту же строку слово размера значило
 # бы, что «Эль, рынок, городок» и «Эль, рынок» — два разных места.
 SIZE = "РАЗМЕР"
+# ОПИСАНИЕ — как выглядит место (этап 31). Просится РЕДКО: только когда у текущего места
+# в реестре ещё нет описания, то есть один раз на место. Приём тот же, что у КАРТЫ —
+# инструкция уходит из промпта, а маркер продолжает разбираться: модель, повторившая его
+# по инерции, не должна вылить описание игрокам в прозу.
+#
+# Зачем нужен вообще: архив событий места («перебили пятерых гоблинов») НЕ содержит
+# ландшафта, и вернувшийся отряд получал бы вместо соснового леса пустыню. Описание —
+# СКЕЛЕТ места: холмы, частокол, брод. Что с этим стало за время отсутствия, решает
+# рассказчик по архиву и давности; код не судит.
+DESC = "ОПИСАНИЕ"
 # КАРТА просится РОВНО ОДИН РАЗ — в первом раунде боя, когда сетки ещё нет. Дальше
 # инструкция уходит из промпта, а маркер продолжает разбираться: модель, повторившая
 # его по инерции, не должна засорять прозу координатами.
@@ -114,7 +124,7 @@ DROPPED = (OPTIONS, KNOWLEDGE, ITEMS)
 # Лишний запрет на букву сразу за словом нужен именно из-за ХП: слово короткое, и без
 # него «### ХПОСЛЕДСТВИЯ» разбиралось бы как блок ХП для персонажа «ОСЛЕДСТВИЯ».
 _MARKER = re.compile(
-    r"^(?P<fence>[\s#*_>]*)(?P<word>ВСЕМ|ТОЛЬКО|ДЕЙСТВИЯ|ЗНАНИЕ|СОСТОЯНИЕ|ПРЕДМЕТЫ|ХП|HP|ТИП|МЕСТО|РАЗМЕР|КАРТА|ХОД|ТОРГОВЕЦ)"
+    r"^(?P<fence>[\s#*_>]*)(?P<word>ВСЕМ|ТОЛЬКО|ДЕЙСТВИЯ|ЗНАНИЕ|СОСТОЯНИЕ|ПРЕДМЕТЫ|ХП|HP|ТИП|МЕСТО|РАЗМЕР|ОПИСАНИЕ|КАРТА|ХОД|ТОРГОВЕЦ)"
     r"(?![А-ЯЁA-Zа-яёa-z])"
     r"[ \t]*[:：\-—]?[ \t]*(?P<rest>.*?)[ \t]*[*_#]*[ \t]*$",
     re.IGNORECASE)
@@ -185,6 +195,11 @@ def _classify(line):
         # Размер поселения одним словом. Признаёт и чистит state.town_size — здесь только
         # доставка, как у ТИП и МЕСТО. Предел короткий: это слово, а не описание.
         return (SIZE, rest.strip(" \t:：-—*_#")[:24])
+    if upper == DESC:
+        # Описание места одной фразой. Предел щедрее прочих меток, потому что это единственная
+        # из них, где просят ПРОЗУ; обрезка по PLACE_DESC_CHARS живёт в state, здесь доставка.
+        # Хвост в той же строке — обычный случай, как у ТОРГОВЦА.
+        return (DESC, rest.strip(" \t:：-—*_#")[:240])
     if upper == MAP:
         # Аргумент — размер сетки («20x15»), тело блока разбирает parse_map_block.
         return (MAP, rest.strip(" \t:：-—*_#")[:20])
@@ -492,8 +507,9 @@ def parse_scene(text, names):
     """
     warnings = []
     empty = {"public": str(text or "").strip(), "private": {}, "scene_type": None,
-             "place": None, "size": None, "map": None, "moves": [], "traders": [],
-             "conditions": {}, "items": {}, "hp": {}, "dropped": [], "warnings": warnings}
+             "place": None, "size": None, "desc": None, "map": None, "moves": [],
+             "traders": [], "conditions": {}, "items": {}, "hp": {}, "dropped": [],
+             "warnings": warnings}
     try:
         return _parse(str(text or ""), list(names or []), warnings)
     except Exception as error:
@@ -963,6 +979,7 @@ def _parse(text, names, warnings):
     type_words = []
     place_words = []
     size_words = []
+    desc_words = []
     map_blocks = []
     move_blocks = []
     trader_blocks = []
@@ -988,6 +1005,14 @@ def _parse(text, names, warnings):
             # на пустое тело ниже до него не должна доходить.
             if argument:
                 size_words.append(argument)
+            continue
+        if kind == DESC:
+            # Описание места. В отличие от прочих меток, тело здесь ЗАКОННО: это единственный
+            # блок, где просят прозу, и модель вправе написать фразу под маркером, а не за ним.
+            # Аргумент и тело склеиваются — обрезка живёт в state.describe_place.
+            phrase = " ".join(part for part in (argument, body) if part)
+            if phrase:
+                desc_words.append(phrase)
             continue
         if kind == MAP:
             # Тело блока — строки СТЕНЫ/БОЛОТО/ВРАГ. Валидацию координат делает
@@ -1132,6 +1157,7 @@ def _parse(text, names, warnings):
             "scene_type": type_words[-1] if type_words else None,
             "place": place_words[-1] if place_words else None,
             "size": size_words[-1] if size_words else None,
+            "desc": desc_words[-1] if desc_words else None,
             "map": map_blocks[-1] if map_blocks else None,
             "moves": move_blocks,
             "traders": trader_blocks,

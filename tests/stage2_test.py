@@ -147,7 +147,8 @@ async def scenario():
     srv2.actions["Аня"] = "осматриваю дверь"
     await srv2.resolve_round()
     turn = srv2.state["history"][-1]
-    check("ход записан с public и private", set(turn) == {"round", "actions", "rolls", "public", "private"},
+    check("ход записан с public и private",
+          set(turn) == {"round", "actions", "rolls", "public", "private", "place"},
           sorted(turn))
     check("public не пуст", turn["public"], turn["public"])
     check("private пуст — этап 3 его заполнит", turn["private"] == {})
