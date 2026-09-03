@@ -113,23 +113,34 @@ def walk(state, *steps):
     return state
 
 
-print("=== A. ключ места: город, падежи и шум")
-# Точка внутри города НЕ расщепляет ведро — иначе история Эля рассыпалась бы на десяток
-# записей по одной, а блок памяти въезжал бы в промпт каждые пару раундов.
-same_key = ["Эль, рыночная площадь", "Эль, таверна «Пьяный дракон»", "город Эль",
-            "городок Эль, ворота", "в Эле, у брода", "Эля, окраина"]
-keys = {place: S.place_key(place) for place in same_key}
-check("все формулировки одного города дают ОДИН ключ",
-      len(set(keys.values())) == 1, keys)
-check("и ключ непустой", all(keys.values()), keys)
-check("другой город — другой ключ",
+print("=== A. ключ места: полное название, падежи и шум")
+# Ключ строится по МЕСТУ ЦЕЛИКОМ, а не по части до запятой. Живой замер этапа показал,
+# почему: в глуши модель пишет в первую часть РЕГИОН («Предгорья, звериная тропа»,
+# «Предгорья, каменный брод»), и ключ по региону склеивал лагерь с бродом в одно ведро —
+# описание перезаписывалось, дорога между ними не измерялась, название лагеря затиралось.
+regional = ("Предгорья, звериная тропа", "Предгорья, каменный брод")
+check("две точки одного региона — разные места",
+      S.place_key(regional[0]) != S.place_key(regional[1]),
+      (S.place_key(regional[0]), S.place_key(regional[1])))
+check("две точки одного города — тоже разные места, у каждой своя память",
+      S.place_key("Эль, таверна") != S.place_key("Эль, рыночная площадь"),
+      (S.place_key("Эль, таверна"), S.place_key("Эль, рыночная площадь")))
+# Падежи и шум места не меняют. Ключи при этом могут отличаться буквой («рыночна» против
+# «рыночн»): сравнение живёт в place_bucket, а не в строгом равенстве ключей, — иначе
+# требование «один ключ» заставило бы стеммер знать всю русскую морфологию.
+same_place_words = ["Эль, рыночная площадь", "в Эле, рыночная площадь",
+                    "городок Эль, рыночная площадь", "город Эль, рыночной площади",
+                    "Эль, рыночную площадь"]
+first_key = S.place_key(same_place_words[0])
+pool_one = {first_key: S.place_record(same_place_words[0])}
+buckets = {place: S.place_bucket(pool_one, place) for place in same_place_words}
+check("падежи и слова-шум места не меняют",
+      set(buckets.values()) == {first_key}, buckets)
+check("и ключ непустой", all(S.place_key(place) for place in same_place_words),
+      {place: S.place_key(place) for place in same_place_words})
+check("другое место — другой ключ",
       S.place_key("Трон, мост") != S.place_key("Эль, рынок"),
       (S.place_key("Трон, мост"), S.place_key("Эль, рынок")))
-# «Дорога в Эль» — НЕ Эль: пока отряд в пути, он не в городе, и дорога не должна стать
-# дорогой в саму себя.
-check("дорога в город — отдельное место",
-      S.place_key("дорога в Эль") != S.place_key("Эль"),
-      (S.place_key("дорога в Эль"), S.place_key("Эль")))
 check("слово-схема ключа не даёт вовсе", S.place_key("Город") == "", S.place_key("Город"))
 check("пустое место ключа не даёт", S.place_key("") == "" and S.place_key(None) == "")
 # Вид места («лагерь», «брод») — ЧАСТЬ названия: выброси его, и «Лагерь, костёр» останется
@@ -138,71 +149,86 @@ check("вид места остаётся в ключе", S.place_key("Лаге�
       S.place_key("Лагерь, костёр"))
 check("разные лагеря — разные места",
       S.place_key("Лагерь гоблинов") != S.place_key("Лагерь орков"))
+# Город из места по-прежнему выделяется: на нём стоят торговцы, и лавка Эля одна на все
+# его улицы, сколько бы точек ни завёл реестр мест.
+check("город из места выделяется по-прежнему",
+      S.place_city("Эль, таверна") == S.place_city("Эль, рынок") == "Эль",
+      (S.place_city("Эль, таверна"), S.place_city("Эль, рынок")))
 
 print("\n=== B. подбор ведра: уточнение названия против чужого места")
 pool = {S.place_key("Лагерь гоблинов"): S.place_record("Лагерь гоблинов"),
-        S.place_key("Эль"): S.place_record("Эль")}
+        S.place_key("Эль, рынок"): S.place_record("Эль, рынок")}
 check("уточнённое название попадает в старое ведро",
       S.place_bucket(pool, "Лагерь гоблинов у ручья") == S.place_key("Лагерь гоблинов"),
       S.place_bucket(pool, "Лагерь гоблинов у ручья"))
 check("и обратно: потеря хвоста тоже",
       S.place_bucket(pool, "Лагерь гоблинов, землянки") == S.place_key("Лагерь гоблинов"))
-# Односложный ключ требует точного совпадения: иначе «Лагерь» притянул бы и гоблинов,
-# и орков, а «дорога в Эль» слилась бы с Элем.
+# Вторая ступень (доля общих слов) ловит передёргивание, от которого модель не удерживается
+# ни одной инструкцией: «Серые скалистые предгорья, каменный брод» — тот же брод.
+ford = {S.place_key("Предгорья, каменный брод"): S.place_record("Предгорья, каменный брод")}
+check("передёрнутое название попадает в то же ведро",
+      S.place_bucket(ford, "Серые скалистые предгорья, каменный брод")
+      == S.place_key("Предгорья, каменный брод"),
+      S.place_bucket(ford, "Серые скалистые предгорья, каменный брод"))
+check("а другая точка того же региона — нет",
+      S.place_bucket(ford, "Предгорья, звериная тропа")
+      != S.place_key("Предгорья, каменный брод"),
+      S.place_bucket(ford, "Предгорья, звериная тропа"))
+# Односложный ключ вложенность не проверяет: «Лагерь» не должен притягивать чужие лагеря.
 one_word = {S.place_key("Лагерь"): S.place_record("Лагерь")}
 check("обобщённое односложное название не притягивает чужое",
-      S.place_bucket(one_word, "Лагерь гоблинов") != S.place_key("Лагерь"),
-      S.place_bucket(one_word, "Лагерь гоблинов"))
-check("дорога не сливается с городом",
-      S.place_bucket(pool, "дорога в Эль") != S.place_key("Эль"),
-      S.place_bucket(pool, "дорога в Эль"))
+      S.place_bucket(one_word, "Лагерь орков") != S.place_key("Лагерь"),
+      S.place_bucket(one_word, "Лагерь орков"))
+check("разные броды не сливаются",
+      S.place_bucket({S.place_key("Верхний Брод"): S.place_record("Верхний Брод")},
+                     "Нижний Брод") != S.place_key("Верхний Брод"))
 check("незнакомое место получает свой ключ",
       S.place_bucket(pool, "Трон, мост") == S.place_key("Трон, мост"))
 check("find_place ищет тем же правилом",
-      S.find_place(pool, "в Эле, у брода") is pool[S.place_key("Эль")])
+      S.find_place(pool, "в Эле, у рынка") is pool[S.place_key("Эль, рынок")])
 check("незнакомое место не находится", S.find_place(pool, "Курган") is None)
 
 
 print("\n=== C. визиты и измеренные дороги")
 world = walk(S.default_state(),
              ("Эль, рынок", 5), ("Лагерь гоблинов, землянки", 8), ("Трон, мост", 12))
-el = S.find_place(world["places"], "Эль")
-camp = S.find_place(world["places"], "Лагерь гоблинов")
-tron = S.find_place(world["places"], "Трон")
+el = S.find_place(world["places"], "Эль, рынок")
+camp = S.find_place(world["places"], "Лагерь гоблинов, землянки")
+tron = S.find_place(world["places"], "Трон, мост")
+el_key, camp_key = S.place_key("Эль, рынок"), S.place_key("Лагерь гоблинов, землянки")
+tron_key = S.place_key("Трон, мост")
 check("реестр держит все три места", len(world["places"]) == 3, sorted(world["places"]))
 check("раунд первого визита записан", (el["first"], camp["first"], tron["first"]) == (5, 8, 12),
       (el["first"], camp["first"], tron["first"]))
 check("дорога измерена по приходу: Эль→лагерь три раунда",
-      el["paths"][S.place_key("Лагерь гоблинов")] == 3, el["paths"])
-check("и записана у ОБОИХ концов", camp["paths"][S.place_key("Эль")] == 3, camp["paths"])
+      el["paths"][camp_key] == 3, el["paths"])
+check("и записана у ОБОИХ концов", camp["paths"][el_key] == 3, camp["paths"])
 check("прямой дороги Эль→Трон нет: туда не ходили",
-      S.place_key("Трон") not in el["paths"], el["paths"])
+      tron_key not in el["paths"], el["paths"])
 # Транзитивность: A→B шли, B→C шли, значит A→C через B — настоящий маршрут известной длины.
 far = S.place_distances(world["places"], "Эль, рынок")
-check("но расстояние считается через граф: 3+4=7",
-      far[S.place_key("Трон")] == 7, far)
-check("до себя расстояния нет", S.place_key("Эль") not in far, far)
-# Минимум из наблюдений: крюк через подземелье не делает город дальше.
-short = walk(world, ("Эль, у брода", 14))
+check("но расстояние считается через граф: 3+4=7", far[tron_key] == 7, far)
+check("до себя расстояния нет", el_key not in far, far)
+# Минимум из наблюдений: крюк через подземелье не делает место дальше.
+short = walk(world, ("Эль, рынок", 14))
 check("короткий путь побеждает: прямой возврат за 2 раунда",
-      S.find_place(short["places"], "Эль")["paths"][S.place_key("Трон")] == 2,
-      S.find_place(short["places"], "Эль")["paths"])
+      S.find_place(short["places"], "Эль, рынок")["paths"][tron_key] == 2,
+      S.find_place(short["places"], "Эль, рынок")["paths"])
 long_way = walk(short, ("Трон, мост", 40))
 check("долгий проход НЕ портит уже измеренное",
-      S.find_place(long_way["places"], "Эль")["paths"][S.place_key("Трон")] == 2,
-      S.find_place(long_way["places"], "Эль")["paths"])
-# Пребывание не то же, что приход: пока отряд стоит на месте, «когда были в прошлый раз»
-# не меняется, иначе ответом всегда было бы «в прошлом раунде».
-staying = walk(S.default_state(), ("Эль, рынок", 3), ("Эль, таверна", 4), ("Эль, ворота", 5))
-check("стоянка в городе визита не переоткрывает",
-      S.find_place(staying["places"], "Эль")["seen"] == 0,
-      S.find_place(staying["places"], "Эль")["seen"])
-check("но последний раунд обновляется",
-      S.find_place(staying["places"], "Эль")["last"] == 5)
-returned = walk(staying, ("Курган", 9), ("Эль, рынок", 20))
-check("возврат запоминает ПРОШЛОЕ пребывание",
-      S.find_place(returned["places"], "Эль")["seen"] == 5,
-      S.find_place(returned["places"], "Эль")["seen"])
+      S.find_place(long_way["places"], "Эль, рынок")["paths"][tron_key] == 2,
+      S.find_place(long_way["places"], "Эль, рынок")["paths"])
+# Прошлая отметка — всегда на шаг позади последней. Стоянка на месте её двигает вместе с
+# last, и именно поэтому архив умолкает на втором раунде той же стоянки сам.
+staying = walk(S.default_state(), ("Эль, рынок", 3), ("Эль, рынок", 4), ("Эль, рынок", 5))
+here = S.find_place(staying["places"], "Эль, рынок")
+check("прошлая отметка идёт на шаг позади последней",
+      (here["seen"], here["last"]) == (4, 5), (here["seen"], here["last"]))
+check("первый визит не двигается", here["first"] == 3, here["first"])
+returned = walk(staying, ("Курган, плита", 9), ("Эль, рынок", 20))
+back = S.find_place(returned["places"], "Эль, рынок")
+check("возврат помнит прошлое пребывание", (back["seen"], back["last"]) == (5, 20),
+      (back["seen"], back["last"]))
 check("мусорное место в реестр не попадает",
       S.visit_place(S.default_state(), "Город", 3) is None)
 
@@ -212,7 +238,7 @@ described = walk(S.default_state(), ("Эль, рынок", 2))
 check("описание пишется", S.describe_place(described, "Эль, рынок",
                                           "городок в холмах у соснового леса, частокол"))
 check("и читается по любой формулировке места",
-      "холмах" in S.find_place(described["places"], "в Эле, у брода")["desc"])
+      "холмах" in S.find_place(described["places"], "в Эле, на рынке")["desc"])
 check("описание незнакомого места записать некуда",
       not S.describe_place(described, "Курган", "осевший холм"))
 check("пустое описание не записывается",
@@ -220,8 +246,8 @@ check("пустое описание не записывается",
 long_desc = "и" * (S.PLACE_DESC_CHARS + 50)
 S.describe_place(described, "Эль, рынок", long_desc)
 check("длина описания обрезана",
-      len(S.find_place(described["places"], "Эль")["desc"]) == S.PLACE_DESC_CHARS,
-      len(S.find_place(described["places"], "Эль")["desc"]))
+      len(S.find_place(described["places"], "Эль, рынок")["desc"]) == S.PLACE_DESC_CHARS,
+      len(S.find_place(described["places"], "Эль, рынок")["desc"]))
 # Просьба описать место платится один раз на место, а не каждый раунд.
 check("у нового места описание просят", bool(P.desc_ask_for(dict(described,
                                                                  place="Курган, плита"))))
@@ -236,9 +262,9 @@ route = [("Эль, рынок", 3), ("Лагерь гоблинов", 6), ("Тр
          ("Курган, плита", 13), ("Брод у камней", 15), ("Гнилые топи", 18),
          ("Перевал Седой", 22), ("Каменоломня", 27)]
 walk(big, *route)
-for place, text in (("Эль", "городок в холмах у соснового леса, каменный частокол"),
+for place, text in (("Эль, рынок", "городок в холмах у соснового леса, каменный частокол"),
                     ("Лагерь гоблинов", "землянки за поваленными соснами, брод ниже"),
-                    ("Трон", "деревня на выселках, сгоревшая мельница")):
+                    ("Трон, мост", "деревня на выселках, сгоревшая мельница")):
     S.describe_place(big, place, text)
 S.remember_place_event(big, "Лагерь гоблинов",
                        {"title": "Засада гоблинов", "outcome": "перебили пятерых у частокола",
@@ -248,6 +274,11 @@ check("блок собрался", block, block[:60])
 check("шапка запрещает выдумывать новые места рядом",
       "новых мест не выдумывай" in block, block[:200])
 check("и называет список ПАМЯТЬЮ, а не видимым из сцены", "ПАМЯТЬ отряда" in block)
+# Живой замер: отряд ПРИХОДИЛ на знакомую стоянку прозой, но в метке МЕСТО оставлял прежнее
+# место — и архив не подавался, потому что игра не знала о приходе. Правило стоит рядом
+# с данными, как запреты в шапке шкалы событий.
+check("и просит поставить название в метку МЕСТО при приходе",
+      "метку МЕСТО" in block, block[:300])
 near, far = S.places_nearby(big["places"], "Каменоломня")
 check("ближних не больше шести", len(near) <= S.PLACES_NEAR, len(near))
 check("шесть — потолок печати, а не свойство карты", S.PLACES_NEAR == 6, S.PLACES_NEAR)
@@ -260,6 +291,10 @@ check("у ближнего печатается описание", "землян
 check("и раунд визита вместе с давностью",
       "был в раунде 6" in block and "назад" in block, block)
 check("последнее событие места названо", "Засада гоблинов" in block)
+# Событие в строке соседа печатается НАЗВАНИЕМ И ДАВНОСТЬЮ, без итога: строка приходит
+# раньше архива (пока отряд в пути) и должна подготовить рассказчика, а не пересказать факт.
+check("и с давностью, но без итога",
+      "здесь было" in block and "перебили пятерых" not in block, block)
 check("место начала пути помечено", "отсюда начался путь отряда" in block, block)
 # Дальние — «совсем чуть чуть информации»: название и путь, без описаний и памяти.
 tail = block.split("Дальше отряду знакомы")[-1]
@@ -275,11 +310,12 @@ check("незнакомое место соседей не имеет",
 print("\n=== F. архив места: подаётся редко, а не каждый визит")
 # Порог не выбран числом: граница (horizon) — самый старый раунд, ещё представленный
 # в промпте. Свежее границы рассказчик и так читает дословно, и второй показ был бы дублём.
-memo = walk(S.default_state(), ("Лагерь гоблинов", 6), ("Эль", 9), ("Лагерь гоблинов", 48))
-S.remember_place_event(memo, "Лагерь гоблинов",
+memo = walk(S.default_state(), ("Лагерь гоблинов, землянки", 6), ("Эль, рынок", 9),
+            ("Лагерь гоблинов, землянки", 48))
+S.remember_place_event(memo, "Лагерь гоблинов, землянки",
                        {"title": "Засада гоблинов", "outcome": "перебили пятерых у частокола",
                         "from": 6, "to": 7}, spot="у ручья")
-camp = S.find_place(memo["places"], "Лагерь гоблинов")
+camp = S.find_place(memo["places"], "Лагерь гоблинов, землянки")
 check("прошлое пребывание запомнено", camp["seen"] == 6, camp["seen"])
 old = P.place_memory_block(camp, 49, horizon=40)
 check("после долгого отсутствия блок подаётся", old, old[:60])
@@ -290,39 +326,60 @@ check("шапка отдаёт суждение модели", "решаешь �
 check("и запрещает пересказывать список игрокам", "не пересказывай" in old)
 fresh = P.place_memory_block(camp, 49, horizon=5)
 check("если прошлый визит ещё виден в промпте — блока нет вовсе", fresh == "", fresh)
-first_time = walk(S.default_state(), ("Овраг", 2))
-S.remember_place_event(first_time, "Овраг",
+first_time = walk(S.default_state(), ("Овраг, дно", 2))
+S.remember_place_event(first_time, "Овраг, дно",
                        {"title": "Драка", "outcome": "подрались с волками", "from": 2, "to": 2})
 check("в первый заход архива не показываем: он и так в дословных ходах",
-      P.place_memory_block(S.find_place(first_time["places"], "Овраг"), 3, horizon=1) == "")
-# Событие, ещё лежащее в шкале, печатается БЕЗ итога: факт рассказчик прочитал выше, а
+      P.place_memory_block(S.find_place(first_time["places"], "Овраг, дно"), 3,
+                           horizon=1) == "")
+# Событие, ещё живущее в шкале, печатается БЕЗ итога: факт рассказчик прочитал выше, а
 # «что это было здесь и как давно» — новые сведения, которых у события шкалы нет.
-S.remember_place_event(memo, "Лагерь гоблинов",
+S.remember_place_event(memo, "Лагерь гоблинов, землянки",
                        {"title": "Вторая стычка", "outcome": "снова дрались у землянок",
                         "from": 44, "to": 45})
-mixed = P.place_memory_block(camp, 49, horizon=40)
-check("свежее событие названо без итога",
+mixed = P.place_memory_block(camp, 49, horizon=40, covered=[(44, 45)])
+check("покрытое шкалой событие названо без итога",
       "Вторая стычка" in mixed and "снова дрались" not in mixed, mixed)
-check("а старое — с итогом", "перебили пятерых" in mixed, mixed)
+check("а забытое шкалой — с итогом", "перебили пятерых" in mixed, mixed)
+# Шкала НЕ участвует в пороге: событие шкалы покрывает ровно те раунды, что уехали
+# в архив, и порог по ней всегда падал бы в начало кампании — блок молчал бы годами.
+whole = P.build(dict(memo, events=[{"title": "Ранее", "outcome": "долгий путь",
+                                    "from": 1, "to": 47}],
+                     history=[{"round": 48, "actions": {}, "rolls": {}, "public": "тут",
+                               "private": {}, "place": "Лагерь гоблинов, землянки"}],
+                     place="Лагерь гоблинов, землянки", round=49), {}, {})[0]
+check("живая шкала не запирает архив места",
+      "Что случалось В ЭТОМ МЕСТЕ раньше" in whole, whole[-400:])
 check("записей печатается не больше трёх",
       S.PLACE_MEMORY_IN_PROMPT == 3, S.PLACE_MEMORY_IN_PROMPT)
 check("мусорной записи не бывает", P.place_memory_block(None, 5) == "")
 long_event = {"title": "Долгий бой", "outcome": "и" * (S.PLACE_EVENT_CHARS + 100),
               "from": 3, "to": 3}
-S.remember_place_event(memo, "Эль", long_event)
+S.remember_place_event(memo, "Эль, рынок", long_event)
 check("итог записи обрезан один раз при записи",
-      len(S.find_place(memo["places"], "Эль")["memory"][-1]["outcome"]) == S.PLACE_EVENT_CHARS,
-      len(S.find_place(memo["places"], "Эль")["memory"][-1]["outcome"]))
+      len(S.find_place(memo["places"], "Эль, рынок")["memory"][-1]["outcome"])
+      == S.PLACE_EVENT_CHARS,
+      len(S.find_place(memo["places"], "Эль, рынок")["memory"][-1]["outcome"]))
 
 
 print("\n=== G. событие достаётся месту большинства своих ходов")
 turns = [{"round": i, "place": "Эль, рынок"} for i in range(1, 11)]
 turns.append({"round": 11, "place": "Трон, мост"})
 check("арка в Эле не уезжает в Трон из-за последнего хода",
-      S.place_key(S.turns_place(turns)) == S.place_key("Эль"), S.turns_place(turns))
+      S.place_key(S.turns_place(turns)) == S.place_key("Эль, рынок"), S.turns_place(turns))
 check("ничья решается свежестью",
-      S.place_key(S.turns_place([{"round": 1, "place": "Эль"},
-                                 {"round": 2, "place": "Трон"}])) == S.place_key("Трон"))
+      S.place_key(S.turns_place([{"round": 1, "place": "Эль, рынок"},
+                                 {"round": 2, "place": "Трон, мост"}]))
+      == S.place_key("Трон, мост"))
+# Считается по ВЁДРАМ, а не по ключам: три раунда в «лагере», «лагере у ручья» и снова
+# в «лагере» — это одно место с тремя ходами, а не три места по одному.
+drifting = [{"round": 1, "place": "Лагерь гоблинов"},
+            {"round": 2, "place": "Лагерь гоблинов у ручья"},
+            {"round": 3, "place": "Лагерь гоблинов, землянки"},
+            {"round": 4, "place": "Эль, рынок"}, {"round": 5, "place": "Эль, рынок"}]
+check("передёрнутые названия одного места считаются вместе",
+      S.place_key(S.turns_place(drifting)) == S.place_key("Лагерь гоблинов"),
+      S.turns_place(drifting))
 check("ходы без места места не дают", S.turns_place([{"round": 1}, {"round": 2}]) == "")
 check("пустой список тоже", S.turns_place([]) == "" and S.turns_place(None) == "")
 
@@ -385,7 +442,8 @@ async def rounds():
     await run_round(srv, scene("Эль, рыночная площадь",
                                desc="городок в холмах у соснового леса, каменный частокол",
                                extra="### РАЗМЕР: городок"))
-    place = S.find_place(srv.state["places"], "Эль")
+    town_key = S.place_key("Эль, рыночная площадь")
+    place = S.find_place(srv.state["places"], "Эль, рыночная площадь")
     check("место попало в реестр за один раунд", place is not None, sorted(srv.state["places"]))
     check("описание записано", "холмах" in (place or {}).get("desc", ""), place)
     check("ход получил штамп места",
@@ -399,10 +457,9 @@ async def rounds():
           srv.state["town"])
 
     await run_round(srv, scene("Лагерь гоблинов, землянки"))
-    camp = S.find_place(srv.state["places"], "Лагерь гоблинов")
+    camp = S.find_place(srv.state["places"], "Лагерь гоблинов, землянки")
     check("второе место записано", camp is not None, sorted(srv.state["places"]))
-    check("дорога измерена сервером", camp["paths"].get(S.place_key("Эль")) == 1,
-          camp["paths"])
+    check("дорога измерена сервером", camp["paths"].get(town_key) == 1, camp["paths"])
     check("смена локации объявлена игрокам",
           any("Локация: Лагерь" in m.get("message", "")
               for m in writers["Аня"].of("system")), writers["Аня"].texts())
@@ -429,8 +486,8 @@ async def rounds():
     # Описание принимается и когда его не просили: место могло измениться до неузнаваемости.
     await run_round(srv, scene("Эль, рыночная площадь", desc="выгоревший дотла посад"))
     check("перезапись описания разрешена",
-          "выгоревший" in S.find_place(srv.state["places"], "Эль")["desc"],
-          S.find_place(srv.state["places"], "Эль")["desc"])
+          "выгоревший" in S.find_place(srv.state["places"], "Эль, рыночная площадь")["desc"],
+          S.find_place(srv.state["places"], "Эль, рыночная площадь")["desc"])
 
     # Сворачивание: событие уезжает в архив места по большинству ходов.
     saved_fold = SRV.fold_event
@@ -452,10 +509,11 @@ async def rounds():
     check("и в архив ровно одного места", len(archived) == 1,
           [(r["name"], len(r["memory"])) for r in srv.state["places"].values()])
     check("архив достался месту большинства ходов",
-          archived[0] is S.find_place(srv.state["places"], "Лагерь гоблинов"),
-          archived[0]["name"])
-    check("точка внутри города записана в архив",
-          archived[0]["memory"][-1]["spot"] != "", archived[0]["memory"][-1])
+          archived and archived[0] is S.find_place(srv.state["places"], "Лагерь гоблинов"),
+          archived[0]["name"] if archived else "—")
+    check("точка внутри места записана в архив",
+          bool(archived) and archived[0]["memory"][-1]["spot"] != "",
+          archived[0]["memory"][-1] if archived else "—")
     check("история обрезана как раньше", srv.state["history"] == [], srv.state["history"])
     return srv
 
@@ -527,10 +585,13 @@ check("state[\"places\"] в сервере напрямую не пишется"
       'self.state["places"] =' not in server_source)
 check("ключ места считает одна функция", state_source.count("def place_key(") == 1)
 check("и ведро подбирает одна", state_source.count("def place_bucket(") == 1)
-# Правило подбора живёт в двух функциях (по названию и по ключу) — обе обязаны быть
-# согласованы, поэтому проверяется, что вторая ссылается на первую словами.
-check("подбор по ключу объяснён через подбор по названию",
-      "Правило то же, что в place_bucket" in state_source)
+# Само СРАВНЕНИЕ живёт в одном месте (_bucket_of), а place_bucket только приводит название
+# к ключу. Два правила подбора рядом однажды разъехались бы, и ребро дороги доехало бы до
+# ведра, которого никто не спрашивает.
+check("сравнение вёдер объявлено один раз",
+      state_source.count("def _bucket_of(") == 1)
+check("и place_bucket зовёт его, а не повторяет",
+      "return _bucket_of(places, key) or key" in state_source)
 check("описание пишет одна функция", state_source.count("def describe_place(") == 1)
 check("архив пополняет одна функция",
       state_source.count("def remember_place_event(") == 1)
