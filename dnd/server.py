@@ -51,7 +51,6 @@ try:
                         apply_items, cap_peace_damage, peace_damage_limit,
                        apply_main_stats, apply_stats, armor_class, can_act, clean_conditions, clean_place,
                        town_size, town_stock_limit,
-                        town_size, town_stock_limit,
                         BATTLE_DEFAULT_SPEED, MOVE_CELL_TAKEN, roll_initiative,
                         SIDE_ENEMIES, SIDE_PLAYERS,
                         clean_mechanics, cast_spell, clean_private, class_profile,
@@ -68,11 +67,9 @@ try:
                         find_trader, traders_in, trader_key, trader_price, stock_line,
                         take_stock, add_stock, sell_price, restock_trader, place_city, place_spot,
                        visit_place, describe_place, remember_place_event, find_place,
-                       turns_place,
-                        turns_place,
+                       turns_place, clean_kind, kind_by_desc, clean_cell, hex_distance,
                        stock_trade, trader_trade, trade_named, TRADES, DEFAULT_TRADE,
                        TOWNS, DEFAULT_TOWN,
-                        TOWNS, DEFAULT_TOWN,
                         TRADERS_LIMIT, TRADERS_IN_PROMPT, TRADER_COUNT_MAX, GOLD,
                         TRADE_NO_TRADER, TRADE_NO_ITEM, TRADE_OUT_OF_STOCK,
                         TRADE_NO_MONEY, TRADE_BAG_FULL, TRADE_NOT_BUYING,
@@ -661,7 +658,55 @@ class GameServer:
         # же причине, что сумка и spellbook: каталог, цены и наличие знает только он.
         # Пустой словарь означает «торговца здесь нет» — клиент по нему гасит вкладку.
         view["shop"] = self.shop_view(name)
+        # Карта края (этап 32): места, размещённые на гексагональной сетке. Собирается
+        # здесь по той же причине, что витрина, — и по ещё одной, важнее: из записи места
+        # НЕЛЬЗЯ отдавать архив событий. Он хранит атрибуцию тайн («только Мира знает»),
+        # ровно как шкала событий, и по той же причине уходит игрокам одним счётчиком.
+        view["map"] = self.map_view()
         return view
+
+    def map_view(self):
+        """Карта края для клиента: список размещённых мест и текущее место отряда.
+
+        Что уходит: название, клетка, описание, вид, размер поселения, раунды визитов,
+        соседи с временем пути. Что НЕ уходит: архив событий места (тайны) и ключи реестра
+        (внутреннее устройство, по которому клиенту нечего решать).
+
+        Места без клетки пропускаются: рисовать их негде, а выдумать координату нельзя —
+        сторону, с которой отряд туда пришёл, игра не знает.
+        """
+        places = self.state.get("places") or {}
+        here_key = ""
+        current = find_place(places, self.state.get("place"))
+        for key, record in places.items():
+            if record is current:
+                here_key = key
+                break
+        spots = []
+        for key, record in places.items():
+            if not isinstance(record, dict):
+                continue
+            cell = clean_cell(record.get("cell"))
+            if cell is None:
+                continue
+            spots.append({
+                "name": record.get("name") or "",
+                "cell": cell,
+                "desc": record.get("desc") or "",
+                "kind": record.get("kind") or "",
+                "first": record.get("first") or 0,
+                "last": record.get("last") or 0,
+                # Время пути до соседей — в РАУНДАХ и по названиям, а не по ключам: клиент
+                # печатает это в подсказке, и ключи реестра ему не нужны.
+                "roads": {(places.get(target) or {}).get("name") or "": steps
+                          for target, steps in (record.get("paths") or {}).items()
+                          if target in places},
+                "here": key == here_key,
+            })
+        # Порядок задан явно — по клетке: словарь мест обходится в порядке появления, и
+        # без сортировки перерисовка меняла бы порядок наложения тайлов друг на друга.
+        spots.sort(key=lambda item: (item["cell"][1], item["cell"][0]))
+        return {"places": spots, "place": self.state.get("place") or ""}
 
     def shop_view(self, name):
         """Витрина для клиента: {"trader", "place", "persona", "purse", "goods": [...]}.
@@ -5481,8 +5526,12 @@ class GameServer:
                 # читает прежнее место как «откуда пришли» и по нему измеряет дорогу.
                 # Молчание модели визит НЕ теряет: тогда отмечается текущее место, иначе
                 # отряд, стоящий в городе третий раунд, выглядел бы ушедшим.
+                #
+                # Сторона (этап 32) уезжает туда же: по ней visit_place кладёт клетку карты.
+                # Молчание модели про сторону визит не ломает — место просто останется без
+                # клетки и получит её, когда сторона придёт (просьба висит, пока клетки нет).
                 visited = visit_place(self.state, new_place or self.state.get("place"),
-                                      round_number)
+                                      round_number, scene.get("side") or "")
                 if new_place and not same_place(self.state.get("place"), new_place):
                     self.state["place"] = new_place
                     place_changed = new_place
@@ -5500,6 +5549,23 @@ class GameServer:
                     if fresh_desc:
                         diag.info(f"ОПИСАНИЕ места «{visited.get('name')}»: "
                                   f"{visited.get('desc')}")
+                # Вид места (метка ВИД, этап 32): чем красить клетку карты и что рисовать на
+                # тайле, когда появятся картинки. Принимается ВСЕГДА и перезаписывается —
+                # решение пользователя «лучше каждый раз, чтобы всегда иметь актуальную
+                # картинку»: место могло выгореть, и вид меняется вместе с описанием.
+                #
+                # Молчание не страшно: у места без вида его выведет kind_by_desc из описания
+                # (замер: 10 угаданных из 12). Поэтому запас считается ЗДЕСЬ же, а не при
+                # отрисовке, — клиент правил игры не знает и словарём примет не располагает.
+                if visited is not None:
+                    fresh_kind = clean_kind(scene.get("kind")) \
+                        or kind_by_desc(visited.get("desc"))
+                    if fresh_kind and fresh_kind != visited.get("kind"):
+                        visited["kind"] = fresh_kind
+                        diag.info(f"ВИД места «{visited.get('name')}»: {fresh_kind}")
+                    if visited.get("cell"):
+                        diag.info(f"КАРТА: «{visited.get('name')}» на клетке "
+                                  f"{visited['cell']}")
                 # Размер поселения (этап 30). Слово решает, насколько богаты полки лавок,
                 # и применяется ДО apply_scene_traders ниже: лавка, открытая этой же сценой,
                 # обязана разложиться по размеру ЭТОГО поселения, а не прошлого.
@@ -5826,6 +5892,7 @@ class GameServer:
                 f"{len(timeline)} из {self.settings.digest_max_chars} симв шкалы, "
                 f"~{prompt_builder.estimate_tokens(timeline)} токенов. "
                 f"Мест в памяти {len(self.state.get('places') or {})}, "
+                f"на карте {sum(1 for record in (self.state.get('places') or {}).values() if isinstance(record, dict) and clean_cell(record.get('cell')) is not None)}, "
                 f"блок соседей ~{prompt_builder.estimate_tokens(neighbours)} токенов. "
                 f"В журнале записей {len(knowledge)} из {KNOWLEDGE_LIMIT}, из них личных "
                 f"{secret_facts}; в промпт журнал НЕ идёт "

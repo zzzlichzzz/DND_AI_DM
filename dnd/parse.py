@@ -81,6 +81,21 @@ SIZE = "РАЗМЕР"
 # СКЕЛЕТ места: холмы, частокол, брод. Что с этим стало за время отсутствия, решает
 # рассказчик по архиву и давности; код не судит.
 DESC = "ОПИСАНИЕ"
+# СТОРОНА и ВИД — карта края (этап 32). Просятся ровно там же и ровно так же редко, как
+# ОПИСАНИЕ: пока у текущего места нет клетки на карте. Приём тот же, что у КАРТЫ и
+# ОПИСАНИЯ — инструкция уходит из промпта, маркер продолжает разбираться.
+#
+# СТОРОНА — единственное, чего код узнать не может. Расстояние он измеряет сам (раунды
+# пути), а В КАКУЮ СТОРОНУ отряд шёл, знает только рассказчик: place — свободная строка,
+# и геометрии в ней нет. Отсюда разделение: сторону называет модель, расстояние измеряет
+# код, координату кладёт код один раз и навсегда.
+#
+# ВИД — чем красить клетку и что рисовать на тайле, когда появятся картинки. Отдельной
+# меткой, а не внутри ОПИСАНИЯ, по той же причине, по которой РАЗМЕР отделён от МЕСТА:
+# закрытый список слов не должен смешиваться с прозой. Молчание модели не страшно —
+# state.kind_by_desc выводит вид из описания (замер: 10 угаданных из 12).
+SIDE = "СТОРОНА"
+KIND = "ВИД"
 # КАРТА просится РОВНО ОДИН РАЗ — в первом раунде боя, когда сетки ещё нет. Дальше
 # инструкция уходит из промпта, а маркер продолжает разбираться: модель, повторившая
 # его по инерции, не должна засорять прозу координатами.
@@ -124,7 +139,7 @@ DROPPED = (OPTIONS, KNOWLEDGE, ITEMS)
 # Лишний запрет на букву сразу за словом нужен именно из-за ХП: слово короткое, и без
 # него «### ХПОСЛЕДСТВИЯ» разбиралось бы как блок ХП для персонажа «ОСЛЕДСТВИЯ».
 _MARKER = re.compile(
-    r"^(?P<fence>[\s#*_>]*)(?P<word>ВСЕМ|ТОЛЬКО|ДЕЙСТВИЯ|ЗНАНИЕ|СОСТОЯНИЕ|ПРЕДМЕТЫ|ХП|HP|ТИП|МЕСТО|РАЗМЕР|ОПИСАНИЕ|КАРТА|ХОД|ТОРГОВЕЦ)"
+    r"^(?P<fence>[\s#*_>]*)(?P<word>ВСЕМ|ТОЛЬКО|ДЕЙСТВИЯ|ЗНАНИЕ|СОСТОЯНИЕ|ПРЕДМЕТЫ|ХП|HP|ТИП|МЕСТО|РАЗМЕР|ОПИСАНИЕ|СТОРОНА|ВИД|КАРТА|ХОД|ТОРГОВЕЦ)"
     r"(?![А-ЯЁA-Zа-яёa-z])"
     r"[ \t]*[:：\-—]?[ \t]*(?P<rest>.*?)[ \t]*[*_#]*[ \t]*$",
     re.IGNORECASE)
@@ -200,6 +215,13 @@ def _classify(line):
         # из них, где просят ПРОЗУ; обрезка по PLACE_DESC_CHARS живёт в state, здесь доставка.
         # Хвост в той же строке — обычный случай, как у ТОРГОВЦА.
         return (DESC, rest.strip(" \t:：-—*_#")[:240])
+    if upper == SIDE:
+        # Сторона, с которой отряд пришёл, одним словом. Признаёт и чистит state.clean_side —
+        # здесь только доставка, как у ТИП и РАЗМЕРА. Предел короткий: это слово, а не фраза.
+        return (SIDE, rest.strip(" \t:：-—*_#")[:32])
+    if upper == KIND:
+        # Вид места одним словом из закрытого списка. Чистит state.clean_kind.
+        return (KIND, rest.strip(" \t:：-—*_#")[:24])
     if upper == MAP:
         # Аргумент — размер сетки («20x15»), тело блока разбирает parse_map_block.
         return (MAP, rest.strip(" \t:：-—*_#")[:20])
@@ -507,7 +529,8 @@ def parse_scene(text, names):
     """
     warnings = []
     empty = {"public": str(text or "").strip(), "private": {}, "scene_type": None,
-             "place": None, "size": None, "desc": None, "map": None, "moves": [],
+             "place": None, "size": None, "desc": None, "side": None, "kind": None,
+             "map": None, "moves": [],
              "traders": [], "conditions": {}, "items": {}, "hp": {}, "dropped": [],
              "warnings": warnings}
     try:
@@ -980,6 +1003,8 @@ def _parse(text, names, warnings):
     place_words = []
     size_words = []
     desc_words = []
+    side_words = []
+    kind_words = []
     map_blocks = []
     move_blocks = []
     trader_blocks = []
@@ -1013,6 +1038,15 @@ def _parse(text, names, warnings):
             phrase = " ".join(part for part in (argument, body) if part)
             if phrase:
                 desc_words.append(phrase)
+            continue
+        if kind == SIDE:
+            # Как у ТИП и РАЗМЕРА: маркер стоит отдельной строкой и тела не имеет.
+            if argument:
+                side_words.append(argument)
+            continue
+        if kind == KIND:
+            if argument:
+                kind_words.append(argument)
             continue
         if kind == MAP:
             # Тело блока — строки СТЕНЫ/БОЛОТО/ВРАГ. Валидацию координат делает
@@ -1158,6 +1192,8 @@ def _parse(text, names, warnings):
             "place": place_words[-1] if place_words else None,
             "size": size_words[-1] if size_words else None,
             "desc": desc_words[-1] if desc_words else None,
+            "side": side_words[-1] if side_words else None,
+            "kind": kind_words[-1] if kind_words else None,
             "map": map_blocks[-1] if map_blocks else None,
             "moves": move_blocks,
             "traders": trader_blocks,

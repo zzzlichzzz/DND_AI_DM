@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import queue
 import socket
@@ -110,6 +111,41 @@ MAP_PLACE_Y = 2
 # Тег обтекания в тексте сцены: строки под ним получают правый отступ равный
 # ширине карты, и переносятся раньше, оставляя место под поле боя.
 STORY_WRAP_TAG = "beside_map"
+
+# Цвета клеток карты края по виду места (этап 32). Список видов закрыт на сервере
+# (state.PLACE_KINDS), здесь только палитра; пустой ключ — вид неизвестен.
+#
+# Копией правил это не является: клиент не решает, какого вида место, — вид приходит
+# готовым словом в view["map"], как и всё остальное на карте. Здесь ровно то, что клиенту
+# и положено знать: чем красить.
+MAP_KIND_COLORS = {
+    "поселение": "#6b5a3e",
+    "лес": "#2f4a33",
+    "горы": "#4a4a56",
+    "холмы": "#4a4433",
+    "болото": "#3d3520",
+    "вода": "#20304a",
+    "поле": "#4a5236",
+    "": "#2a3040",
+}
+# Шесть сторон гекса и шаг по каждой. Копия state.MAP_SIDES по инварианту 2 (клиенту
+# запрещено импортировать dnd). Нужна ровно для одного: назвать словом сторону, в которую
+# игрок щёлкнул по пустой клетке, — чтобы заявка читалась «идём на северо-восток», а не
+# «идём в клетку 3,-1». Механики здесь нет: это геометрия сетки и шесть слов.
+MAP_SIDE_STEPS = (("север", 0, -1), ("северо-восток", 1, -1), ("юго-восток", 1, 0),
+                  ("юг", 0, 1), ("юго-запад", -1, 1), ("северо-запад", -1, 0))
+
+
+def _hex_distance(first, second):
+    """Расстояние между клетками гекс-карты. Копия state.hex_distance по инварианту 2.
+
+    Клиенту запрещено импортировать dnd, а радиус окна карты считать надо: по нему
+    подбирается размер клетки. Формула на три строки и от правил игры не зависит —
+    это геометрия сетки, а не механика.
+    """
+    dq = int(first[0]) - int(second[0])
+    dr = int(first[1]) - int(second[1])
+    return max(abs(dq), abs(dr), abs(dq + dr))
 
 # Копия dnd/rules.py:STAT_CODES и dnd/server.py:LIMITS_MESSAGE. Клиенту запрещено
 # импортировать dnd (инвариант 2), а живое подключение сверяет числа сообщением limits —
@@ -1028,7 +1064,7 @@ class DndClient:
         # на будущее». Механики квестов в игре пока нет вовсе, поэтому вкладка пустая
         # и честно об этом говорит, а не изображает работающий список.
         self.tab_titles = {"группа": "Группа", "инвентарь": "Инвентарь",
-                           "скиллы": "Скиллы", "задания": "Задания"}
+                           "скиллы": "Скиллы", "задания": "Задания", "карта": "Карта"}
         # Сколько заклинаний в spellbook игрок уже видел на открытой вкладке «Скиллы».
         # Прирост над этим числом — «новое», отмечаем точкой на кнопке.
         self.skills_seen = 0
@@ -1036,7 +1072,8 @@ class DndClient:
         tabs_bar = tk.Frame(right, bg="#20252f")
         tabs_bar.pack(fill="x", pady=(0, 8))
         for key, label in (("группа", "Группа"), ("инвентарь", "Инвентарь"),
-                           ("скиллы", "Скиллы"), ("задания", "Задания")):
+                           ("скиллы", "Скиллы"), ("задания", "Задания"),
+                           ("карта", "Карта")):
             button = tk.Button(
                 tabs_bar, text=label, command=lambda k=key: self.show_tab(k),
                 bg="#353d4d", fg="white", relief="flat", padx=8, pady=5,
@@ -1052,6 +1089,7 @@ class DndClient:
             "инвентарь": tk.Frame(tab_body, bg="#20252f"),
             "скиллы": tk.Frame(tab_body, bg="#20252f"),
             "задания": tk.Frame(tab_body, bg="#20252f"),
+            "карта": tk.Frame(tab_body, bg="#20252f"),
         }
 
         # --- Вкладка «группа»: раунд, «начать без остальных», игроки, журнал ---
@@ -1160,6 +1198,38 @@ class DndClient:
                       "на себя: кто попросил, что обещал и чем это кончилось.",
                  fg="#6b7280", bg="#20252f", justify="left", anchor="w",
                  wraplength=200, font=("Segoe UI", 9, "italic")).pack(fill="x")
+
+        # --- Вкладка «карта»: гексагональная карта края (этап 32) ---
+        world = self.tabs["карта"]
+        tk.Label(world, text="Карта края", fg="#f4f1ea", bg="#20252f",
+                 font=("Segoe UI", 13, "bold"), anchor="w").pack(fill="x", pady=(4, 6))
+        # Подпись места отряда: на самой карте название не печатается (в клетку не влезает),
+        # а знать, где ты стоишь, нужно всегда.
+        self.map_here = tk.Label(world, text="", fg="#d5a85b", bg="#20252f", anchor="w",
+                                 justify="left", wraplength=200, font=("Segoe UI", 9, "bold"))
+        self.map_here.pack(fill="x", pady=(0, 6))
+        # Холст карты. БЕЗ прокрутки: решение пользователя — «пусть карта отображается так,
+        # чтобы игрок был всегда в центре». Размер клетки поэтому подбирается под размах
+        # карты и панель, а не наоборот; карта растёт — клетки мельчают.
+        self.map_canvas = tk.Canvas(world, bg="#11141a", highlightthickness=1,
+                                    highlightbackground="#2a3040")
+        self.map_canvas.pack(fill="both", expand=True)
+        self.map_canvas.bind("<Motion>", self._on_world_motion)
+        self.map_canvas.bind("<Leave>", lambda _e: self._hide_world_tip())
+        self.map_canvas.bind("<Button-1>", self._on_world_click)
+        # Перерисовка при изменении размера панели: клетка считается от ширины холста,
+        # и без этого карта осталась бы размером с прошлую компоновку.
+        self.map_canvas.bind("<Configure>", lambda _e: self.render_map())
+        # Последние данные карты от сервера и раскладка «клетка -> место» для попадания
+        # курсором. Раскладка пересобирается при каждой отрисовке.
+        self.map_data = {"places": [], "place": ""}
+        self.map_cells = {}
+        self.map_tip = None
+        self.map_tip_key = None
+        tk.Label(world, text="Наведи на клетку — покажет, что за место. Щелчок кладёт "
+                             "в поле заявки «иду к …».",
+                 fg="#6b7280", bg="#20252f", justify="left", anchor="w",
+                 wraplength=200, font=("Segoe UI", 8, "italic")).pack(fill="x", pady=(6, 0))
 
         self.show_tab("группа")
 
@@ -2420,6 +2490,214 @@ class DndClient:
             except tk.TclError:
                 pass
 
+    def render_map(self, world=None):
+        """Рисует вкладку «Карта»: гексы знакомых мест, отряд в центре.
+
+        Данные приходят готовыми от сервера (view["map"]): клетки, описания, вид, время
+        пути. Клиент правил игры не знает — он и здесь только рисует, как с полем боя.
+
+        БЕЗ ПРОКРУТКИ, отряд в центре: решение пользователя. Размер клетки поэтому
+        подбирается под размах карты и размер холста, а не наоборот, — карта растёт,
+        клетки мельчают. Радиус берётся по самому дальнему месту ОТ ОТРЯДА, потому что
+        центр карты — он, и симметричное окно вокруг него обязано вместить всех.
+
+        Когда появятся картинки, они лягут в тот же гекс: место под них уже есть, а
+        порог, ниже которого рисовать картинку бессмысленно, назван в MEASUREMENTS
+        (раздел 6) — 40 px по ширине клетки.
+        """
+        if world is not None:
+            self.map_data = world if isinstance(world, dict) else {"places": [], "place": ""}
+        spots = [item for item in (self.map_data.get("places") or [])
+                 if isinstance(item, dict) and isinstance(item.get("cell"), list)]
+        canvas = self.map_canvas
+        canvas.delete("all")
+        self.map_cells = {}
+        here = self.map_data.get("place") or ""
+        self.map_here.configure(text=f"Отряд здесь: {here}" if here else "")
+        width = max(canvas.winfo_width(), 40)
+        height = max(canvas.winfo_height(), 40)
+        if not spots:
+            canvas.create_text(width // 2, height // 2, width=width - 20,
+                               text="Карта пуста. Она чертится сама, пока отряд ходит: "
+                                    "каждое новое место встаёт на клетку по времени пути.",
+                               fill="#6b7280", font=("Segoe UI", 8, "italic"),
+                               justify="center")
+            return
+        center = next((item["cell"] for item in spots if item.get("here")),
+                      spots[0]["cell"])
+        radius = 0
+        for item in spots:
+            radius = max(radius, _hex_distance(item["cell"], center))
+        across = 2 * radius + 1
+        # Наибольшая клетка, при которой поле радиуса radius влезает по обеим осям.
+        # Сетка ПЛОСКОВЕРХАЯ (см. state.MAP_SIDES): ширина поля = R*(3*radius+2),
+        # высота = sqrt(3)*R*across.
+        size = min((width - 6) / (3 * radius + 2),
+                   (height - 6) / (math.sqrt(3) * across))
+        size = max(6.0, min(size, 54.0))
+        origin_x, origin_y = width / 2, height / 2
+        for item in spots:
+            x, y = self._hex_center(item["cell"], center, size, origin_x, origin_y)
+            self._draw_hex(x, y, size, item)
+        # Дороги поверх гексов выглядели бы трещиной, поэтому линии уводятся под них
+        # (tag_lower). Считать их раньше гексов незачем: раскладка попаданий собирается
+        # в _draw_hex, и порядок обхода на неё не влияет.
+        for item in spots:
+            x, y = self._hex_center(item["cell"], center, size, origin_x, origin_y)
+            for name in (item.get("roads") or {}):
+                other = next((o for o in spots if o.get("name") == name), None)
+                if other is None or other["name"] <= item["name"]:
+                    continue
+                ox, oy = self._hex_center(other["cell"], center, size, origin_x, origin_y)
+                canvas.create_line(x, y, ox, oy, fill="#2a3040", width=2, tags="road")
+        canvas.tag_lower("road")
+
+    @staticmethod
+    def _hex_center(cell, center, size, origin_x, origin_y):
+        """Экранный центр клетки. Плосковерхая сетка: x от q, y от r и половины q."""
+        q = int(cell[0]) - int(center[0])
+        r = int(cell[1]) - int(center[1])
+        return (origin_x + 1.5 * size * q,
+                origin_y + math.sqrt(3) * size * (r + q / 2))
+
+    def _draw_hex(self, x, y, size, item):
+        """Один гекс: подложка по виду места, рамка, короткая подпись.
+
+        Ключ раскладки попаданий — центр и размер: попадание считается по расстоянию до
+        центра, а не по многоугольнику. Разница видна только в углах гекса, и цена ошибки
+        там — подсказка о соседнем месте, тогда как честная проверка вхождения в
+        шестиугольник стоила бы двадцати строк геометрии в клиенте.
+        """
+        points = []
+        for corner in range(6):
+            # Плосковерхий гекс: первый угол смотрит вправо (угол 0), а не вверх.
+            angle = math.radians(60 * corner)
+            points.extend((x + size * math.cos(angle), y + size * math.sin(angle)))
+        fill = MAP_KIND_COLORS.get(item.get("kind"), MAP_KIND_COLORS[""])
+        outline = "#d5a85b" if item.get("here") else "#3a4354"
+        self.map_canvas.create_polygon(points, fill=fill, outline=outline,
+                                       width=3 if item.get("here") else 1)
+        if size >= 18:
+            # Подпись — первое слово названия: в клетку не влезает больше, а полное имя
+            # покажет подсказка. Ниже 18 px не печатаем вовсе: буквы слились бы в кашу.
+            label = (item.get("name") or "").split(",")[0].split()[:1]
+            if label:
+                self.map_canvas.create_text(x, y, text=label[0][:9], fill="#f4f1ea",
+                                            font=("Segoe UI", max(6, int(size / 4))))
+        self.map_cells[(item["cell"][0], item["cell"][1])] = (x, y, size, item)
+
+    def _world_at(self, x, y):
+        """Место под курсором или None. Ближайший центр в пределах своего радиуса."""
+        best, best_gap = None, None
+        for (x0, y0, size, item) in self.map_cells.values():
+            gap = math.hypot(x - x0, y - y0)
+            if gap <= size * 0.9 and (best_gap is None or gap < best_gap):
+                best, best_gap = item, gap
+        return best
+
+    def _on_world_motion(self, event):
+        """Подсказка о месте под курсором: название, описание, визит, дороги."""
+        item = self._world_at(event.x, event.y)
+        if item is None:
+            self._hide_world_tip()
+            return
+        key = (item["cell"][0], item["cell"][1])
+        if key == self.map_tip_key:
+            return
+        self._hide_world_tip()
+        lines = [item.get("name") or "место без названия"]
+        if item.get("desc"):
+            lines.append(item["desc"])
+        if item.get("kind"):
+            lines.append(f"вид: {item['kind']}")
+        if item.get("last"):
+            lines.append(f"последний раз здесь были в раунде {item['last']}")
+        roads = ", ".join(f"{name} — {steps} р." for name, steps
+                          in (item.get("roads") or {}).items() if name)
+        if roads:
+            lines.append(f"пути: {roads}")
+        self.map_tip_key = key
+        self.map_tip = tk.Toplevel(self.map_canvas)
+        self.map_tip.wm_overrideredirect(True)
+        tk.Label(self.map_tip, text="\n".join(lines), justify="left", bg="#11141a",
+                 fg="#f4f1ea", relief="solid", borderwidth=1, wraplength=260,
+                 padx=8, pady=5, font=("Segoe UI", 9)).pack()
+        self.map_tip.update_idletasks()
+        # Подсказка ставится ниже курсора, но не за краем экрана — та же логика, что
+        # у класса Tooltip. Своя реализация нужна потому, что Tooltip привязан к ВИДЖЕТУ,
+        # а здесь подсказка меняется от клетки под курсором внутри одного холста.
+        tip_w = self.map_tip.winfo_reqwidth()
+        tip_h = self.map_tip.winfo_reqheight()
+        px = self.map_canvas.winfo_rootx() + event.x + 14
+        py = self.map_canvas.winfo_rooty() + event.y + 16
+        screen_w = self.map_canvas.winfo_screenwidth()
+        screen_h = self.map_canvas.winfo_screenheight()
+        if py + tip_h > screen_h:
+            py = self.map_canvas.winfo_rooty() + event.y - tip_h - 8
+        self.map_tip.wm_geometry(f"+{max(0, min(px, screen_w - tip_w))}+{max(0, py)}")
+
+    def _hide_world_tip(self):
+        if self.map_tip is not None:
+            try:
+                self.map_tip.destroy()
+            except tk.TclError:
+                pass
+        self.map_tip = None
+        self.map_tip_key = None
+
+    def _on_world_click(self, event):
+        """Клик КЛАДЁТ заявку в поле ввода, но не отправляет её.
+
+        По знакомому месту — «идём к «Эль, рынок»». По пустой клетке — «идём на
+        северо-восток»: игрок вправе пойти в сторону, где ещё ничего нет, и это прямое
+        требование пользователя («при желании игрок смог бы пойти в ту сторону по карте
+        в которую хочет»).
+
+        Не команда и не телепорт — обычная заявка словами, как всё остальное в игре
+        («желательно чтобы всё работало без команд»). Отправку игрок делает сам: он должен
+        видеть, что именно уйдёт рассказчику, и вправе дописать «осторожно, вдоль ручья».
+        Дойдёт ли отряд — решает рассказчик: по дороге может случиться засада.
+        """
+        item = self._world_at(event.x, event.y)
+        if item is not None and item.get("here"):
+            return
+        if item is not None:
+            text = f"идём к «{item.get('name')}»"
+        else:
+            side = self._side_at(event.x, event.y)
+            if not side:
+                return
+            text = f"идём на {side}"
+        self.action.delete(0, "end")
+        self.action.insert(0, text)
+        self.action.focus_set()
+
+    def _side_at(self, x, y):
+        """Сторона гекса, в которую щёлкнули от клетки отряда. Пустая строка — некуда.
+
+        Считается по ЭКРАННОМУ направлению от центра карты, а не по клеткам: у пустой
+        клетки записи нет, а угол от центра известен всегда. Шаг стороны переводится в
+        экранные координаты тем же преобразованием, каким рисуются гексы, — иначе «вверх
+        и вправо» на экране назвалось бы не той стороной.
+        """
+        here = next((entry for entry in self.map_cells.values() if entry[3].get("here")),
+                    None)
+        if here is None:
+            return ""
+        x0, y0, size, _item = here
+        dx, dy = x - x0, y - y0
+        if math.hypot(dx, dy) < size * 0.9:
+            return ""
+        best, best_dot = "", None
+        for name, dq, dr in MAP_SIDE_STEPS:
+            sx = 1.5 * size * dq
+            sy = math.sqrt(3) * size * (dr + dq / 2)
+            length = math.hypot(sx, sy) or 1.0
+            dot = (dx * sx + dy * sy) / length
+            if best_dot is None or dot > best_dot:
+                best, best_dot = name, dot
+        return best
+
     def render_inventory(self):
         """Рисует вкладку «Инвентарь»: предметы квадратами 32×32, клик — меню.
 
@@ -3044,6 +3322,7 @@ class DndClient:
             self.render_knowledge(state.get("knowledge"))
             self.render_skills()
             self.render_inventory()
+            self.render_map(state.get("map"))
             self.update_hint()
             self.refresh_character()
         elif kind == "limits":
