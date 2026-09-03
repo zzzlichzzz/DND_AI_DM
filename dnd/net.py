@@ -15,6 +15,15 @@ import time
 import urllib.error
 import urllib.request
 
+try:
+    import diag
+except ImportError:
+    # Журнал необязателен: без него сеть работает молча, как до этапа 33.
+    class _NoDiag:
+        debug = info = warn = error = staticmethod(lambda *a: None)
+        count = staticmethod(lambda *a, **k: None)
+    diag = _NoDiag()
+
 # Дефолтный DoH-анлокер. Работает только в бинарном формате RFC 8484, JSON-API у него нет.
 DEFAULT_DOH = "https://xbox-dns.ru/dns-query"
 CACHE_MIN_TTL = 60
@@ -88,17 +97,25 @@ def resolve(host, doh_endpoint=DEFAULT_DOH, timeout=15):
                     raise NetError("эндпоинт вернул не DNS-ответ (проверь адрес DoH)")
                 ips, ttl = _parse_answer(response.read())
             _cache[host] = (ips, time.time() + max(CACHE_MIN_TTL, min(ttl, CACHE_MAX_TTL)))
+            diag.debug(f"DoH {doh_endpoint}: {host} → {', '.join(ips)} (ttl {ttl})")
             return ips
         except (urllib.error.URLError, NetError, OSError, struct.error, IndexError) as error:
             errors.append(f"DoH {doh_endpoint}: {error}")
+            # WARN, а не DEBUG: отказ анлокера — самая частая причина «рассказчик
+            # недоступен» у хоста из РФ, и в журнале это должно быть видно сразу.
+            diag.warn(f"DoH {doh_endpoint} не ответил ({error}); пробую системный DNS")
+            diag.count("отказов DoH")
 
     try:
         ips = sorted({info[4][0] for info in socket.getaddrinfo(host, 443, socket.AF_INET)})
         _cache[host] = (ips, time.time() + CACHE_MIN_TTL)
+        diag.debug(f"системный DNS: {host} → {', '.join(ips)}")
         return ips
     except OSError as error:
         errors.append(f"системный DNS: {error}")
 
+    diag.error(f"адрес {host} не определён: " + "; ".join(errors))
+    diag.count("провалов резолвинга")
     raise NetError("не удалось определить адрес " + host + " — " + "; ".join(errors))
 
 
@@ -144,6 +161,9 @@ def request_json(host, path, payload=None, timeout=90, doh_endpoint=DEFAULT_DOH,
     if body is not None:
         headers["Content-Type"] = "application/json"
     context = ssl.create_default_context()
+    # В журнал уходит путь БЕЗ строки запроса: в ней лежит ключ Google. Вырезание
+    # есть и в самом журнале, но полагаться на один заслон в таком месте нельзя.
+    route = path.split("?")[0]
 
     failures = []
     for attempt in range(attempts):
@@ -153,9 +173,13 @@ def request_json(host, path, payload=None, timeout=90, doh_endpoint=DEFAULT_DOH,
             left = timeout if deadline is None else min(timeout, deadline - time.monotonic())
             if left <= 0:
                 failures.append("вышло время ожидания")
+                diag.error(f"{route}: срок раунда вышел, попыток сделано "
+                           f"{attempt + 1}; {'; '.join(failures[-3:])}")
+                diag.count("сорванных по сроку запросов")
                 raise NetError(f"{host} не ответил за отведённое время "
                                f"({'; '.join(failures[-3:])})")
             connection = _PinnedHTTPSConnection(host, ip, port=443, timeout=left, context=context)
+            started = time.monotonic()
             try:
                 connection.request("POST" if body is not None else "GET", path, body=body, headers=headers)
                 response = connection.getresponse()
@@ -163,13 +187,24 @@ def request_json(host, path, payload=None, timeout=90, doh_endpoint=DEFAULT_DOH,
                 text = response.read().decode("utf-8", "replace")
             except (OSError, ssl.SSLError, http.client.HTTPException, UnicodeError) as error:
                 failures.append(f"{ip}: {type(error).__name__}: {error}")
+                # Ровно этих строк не хватало при разборе живых зависаний: какой адрес
+                # отвалился, на какой секунде и почему. Раньше список failures обрезался
+                # до трёх последних записей и умирал вместе с исключением.
+                diag.warn(f"{ip} не ответил за {time.monotonic() - started:.1f} с "
+                          f"({attempt + 1}-я попытка): {type(error).__name__}: {error}")
+                diag.count("сетевых отказов")
                 continue
             finally:
                 connection.close()
 
+            spent = time.monotonic() - started
             if status in retry_statuses and attempt < attempts - 1:
                 failures.append(f"{ip}: HTTP {status}")
+                diag.warn(f"{route}: HTTP {status} от {ip} за {spent:.1f} с, повтор")
+                diag.count(f"повторов по HTTP {status}")
                 break
+            diag.debug(f"{route}: HTTP {status} от {ip} за {spent:.1f} с, "
+                       f"{len(text)} байт ответа")
             try:
                 data = json.loads(text) if text.strip() else {}
             except ValueError:
@@ -183,4 +218,7 @@ def request_json(host, path, payload=None, timeout=90, doh_endpoint=DEFAULT_DOH,
                 break
             time.sleep(retry_pause)
 
+    diag.error(f"{route}: {host} недоступен, попыток {attempts} на {len(ips)} адресов; "
+               + "; ".join(failures[-3:]))
+    diag.count("недоступностей хоста")
     raise NetError(f"{host} недоступен ({'; '.join(failures[-3:])})")

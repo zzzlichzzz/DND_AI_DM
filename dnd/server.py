@@ -5,6 +5,7 @@ import os
 import random
 import socket
 import sys
+import time
 
 try:
     import diag
@@ -12,9 +13,20 @@ except ImportError:
     class _NoDiag:
         setup = staticmethod(lambda *a, **k: None)
         path = staticmethod(lambda: None)
-        info = warn = error = staticmethod(lambda *a: None)
+        info = warn = error = debug = staticmethod(lambda *a: None)
         exception = staticmethod(lambda *a: None)
         install_hooks = staticmethod(lambda *a: None)
+        # Всё, что добавил этап 33: без журнала вызовы должны молча проходить,
+        # иначе отсутствие необязательного модуля роняло бы раунд на AttributeError.
+        mark = staticmethod(lambda *a: "")
+        block = staticmethod(lambda *a, **k: None)
+        count = staticmethod(lambda *a, **k: None)
+        summary = staticmethod(lambda *a, **k: None)
+        secret = staticmethod(lambda *a: 0)
+        report = staticmethod(lambda *a, **k: None)
+        session = staticmethod(lambda: "")
+        set_level = staticmethod(lambda *a: "INFO")
+        prompts = staticmethod(lambda: False)
     diag = _NoDiag()
 
 try:
@@ -533,7 +545,14 @@ class GameServer:
         self.map_attempts = 0
 
     async def send(self, writer, message):
-        writer.write((json.dumps(message, ensure_ascii=False) + "\n").encode())
+        line = (json.dumps(message, ensure_ascii=False) + "\n").encode()
+        # Тип и размер, а не содержимое: снимок состояния уезжает каждому игроку
+        # каждый раунд и весит килобайты, а восстановить его можно из сейва. На DEBUG
+        # этих строк хватает, чтобы увидеть, ЧТО и КОМУ ушло, когда «у друга пусто».
+        diag.debug(f"→ {self.clients.get(writer) or '?'}: "
+                   f"{message.get('type') if isinstance(message, dict) else '?'}, "
+                   f"{len(line)} байт")
+        writer.write(line)
         await writer.drain()
 
     async def broadcast(self, message):
@@ -906,14 +925,25 @@ class GameServer:
 
     async def add_client(self, reader, writer):
         name = None
+        # Адрес нужен в журнале: при игре по Radmin друзья приходят с виртуальных
+        # 26.x.x.x, и «кто из двоих отвалился» иначе видно только по имени, которое
+        # игрок может сменить между попытками входа.
+        try:
+            peer = writer.get_extra_info("peername")
+            address = f"{peer[0]}:{peer[1]}" if peer else "?"
+        except Exception:
+            address = "?"
         try:
             await self.send(writer, {"type": "hello", "message": "Введите имя персонажа:"})
             line = await reader.readline()
             if not line:
+                diag.debug(f"{address} отключился до рукопожатия")
                 return
             greeting = json.loads(line)
             raw_name = greeting.get("name") if isinstance(greeting, dict) else None
             name = (str(raw_name)[:32].strip() if raw_name else "") or "Игрок"
+            diag.info(f"вошёл {name} с {address}, протокол сервера {PROTO_VERSION}")
+            diag.count("подключений")
             async with self.lock:
                 # Одно имя — одно соединение. Иначе self.actions[name] у двух тёзок
                 # затирается: игрок видит «записал действие», а в раунд уходит текст соседа.
@@ -979,17 +1009,27 @@ class GameServer:
                     except Exception as error:
                         # Баг в обработчике не должен выкидывать игрока из игры.
                         print(f"ошибка обработки команды от {name}: {type(error).__name__}: {error}")
+                        # С трассировкой в файл: до этапа 33 здесь был только print, и
+                        # у собранного сервера он уходил в консоль, которая закрывается
+                        # вместе с окном. Строка «Внутренняя ошибка сервера» у игрока
+                        # оставалась единственным следом, а по ней не найти ничего.
+                        diag.exception(f"обработке команды «{message.get('command')}» от {name}")
+                        diag.count("ошибок обработки команд")
                         await self.send(writer, {"type": "error",
                                                  "message": "Внутренняя ошибка сервера, команда не выполнена."})
         except (ConnectionError, OSError):
             pass
         except Exception as error:
             print(f"ошибка в соединении {name or '?'}: {type(error).__name__}: {error}")
+            diag.exception(f"соединении {name or '?'}")
+            diag.count("ошибок соединения")
         finally:
             self.clients.pop(writer, None)
             # Вытесненное соединение молчит: игрок под этим именем уже в игре,
             # объявлять его отключение значит врать остальным.
             displaced = writer in self.displaced
+            diag.info(f"вышел {name or '?'} ({address})"
+                      + (", вытеснен новым подключением" if displaced else ""))
             if name and not displaced:
                 await self.system(f"{name} отключился.")
             self.displaced.discard(writer)
@@ -1039,6 +1079,11 @@ class GameServer:
         command = str(message.get("command", "")).strip()
         if not command:
             return
+        # Каждая команда игрока — в журнал. Это половина разбора живой партии: заявка,
+        # на которой раунд повёл себя не так, восстанавливается только отсюда (в сейв
+        # уходит текст заявки, но не отбитые команды и не их порядок). Обрезка на 300
+        # символов: клиент пределы соблюдает, но верить чужому вводу на слово незачем.
+        diag.info(f"← {name}: {command[:300]}")
         if not await self.allowed(writer, name, command):
             return
         if command == "/go":
@@ -5109,6 +5154,7 @@ class GameServer:
         Список заполняется под той же блокировкой, под которой флаг и поднимается.
         """
         acquired = []
+        started = time.monotonic()
         try:
             await self._resolve_round(auto=auto, acquired=acquired)
         except Exception:
@@ -5117,6 +5163,21 @@ class GameServer:
             diag.exception(f"разрешения раунда {self.state.get('round')}")
             raise
         finally:
+            if acquired:
+                # Длительность раунда — главный признак «игра встала»: у зависшей партии
+                # в журнале остаётся начало раунда без конца, и по последней записи видно,
+                # на какой фазе она замерла. Считается только для раундов, которые
+                # действительно шли: отбитый вызов («раунд уже обрабатывается») времени
+                # не занимает и в статистике был бы шумом.
+                spent = time.monotonic() - started
+                diag.info(f"раунд отработан за {spent:.1f} с")
+                diag.count("раундов")
+                limit = getattr(self.settings, "round_timeout", None) or 75
+                if spent > limit:
+                    diag.warn(f"раунд шёл дольше срока одного запроса ({spent:.1f} с "
+                              f"против {limit} с): игроки видели это как задержку")
+                    diag.count("затянувшихся раундов")
+                diag.mark("")
             if acquired and self.resolving:
                 self.resolving = False
                 diag.error("раунд оборван, блокировка снята принудительно — "
@@ -5197,6 +5258,14 @@ class GameServer:
                 # только по ней. Ставится под той же блокировкой, что и сам флаг.
                 acquired.append(True)
             round_number = self.state["round"]
+            # Метка раунда приписывается КАЖДОЙ следующей строке журнала, включая записи
+            # сетевого слоя и разбора ответа: они про раунды не знают и знать не должны,
+            # а «в каком раунде это случилось» — первый вопрос при разборе партии.
+            diag.mark(f"р{round_number}")
+            diag.info("раунд начат: "
+                      + ("; ".join(f"{who} — {text}" + (" (тайно)" if who in secret else "")
+                                   for who, text in actions.items())
+                         or "заявок нет, только спасброски"))
             saves = self.roll_death_saves()
             # Манна за раунд (этап 26). Здесь, вместе со снятием ограничителей: «новый ход —
             # новые возможности» касается и ресурса. Один раз за раунд по построению —
@@ -5345,6 +5414,15 @@ class GameServer:
             for warning in scene.get("warnings") or []:
                 print(f"разметка раунда {round_number}: {warning}")
                 diag.warn(f"разметка раунда {round_number}: {warning}")
+                diag.count("предупреждений разметки")
+            # Отброшенные блоки прежнего формата — отдельно от предупреждений: они не
+            # ошибка разбора, а признак того, что модель пишет по старой инструкции.
+            # До этапа 33 этот список парсер собирал, а не читал никто.
+            dropped = scene.get("dropped") or []
+            if dropped:
+                diag.warn(f"модель прислала блоки прежнего формата, отброшены: "
+                          f"{', '.join(str(item) for item in dropped)}")
+                diag.count("блоков прежнего формата")
             # Обращение через get, а не по индексу: KeyError здесь лежит вне try выше
             # и оставил бы resolving=True навсегда, то есть сервер перестал бы вести раунды.
             public = scene.get("public") or ""
@@ -5405,6 +5483,10 @@ class GameServer:
                 self.secret |= secret
                 message = f"Рассказчик недоступен: {error}. Действия сохранены, попробуй /go ещё раз."
                 print("ошибка генерации:", error)
+                # В файл тоже: до этапа 33 у самого частого отказа партии не было ни
+                # одной записи в журнале, только строка в консоли и фраза игрокам.
+                diag.error(f"раунд {round_number} не состоялся: {error}")
+                diag.count("раундов без сцены")
             else:
                 self.state["story"] = public
                 self.state["private"] = private
@@ -5968,6 +6050,7 @@ class GameServer:
             if error or not event or not folded:
                 if error:
                     print("сжатие контекста не удалось:", error)
+                    diag.warn(f"сжатие контекста не удалось: {error}")
                 return error or "сжатие не дало результата"
             events, dropped = trim_events((self.state.get("events") or []) + [event],
                                           self.settings.digest_max_chars)
@@ -6093,6 +6176,35 @@ def run_check(settings):
     return 0
 
 
+def save_summary():
+    """Короткая выжимка из сейва для отчёта: чем партия кончилась.
+
+    Собирается здесь, а не в diag: журналу запрещено импортировать dnd, а при разборе
+    присланного отчёта первый вопрос — на каком раунде, в каком месте и с каким
+    здоровьем всё остановилось. Читаем копию сейва и ничего не меняем.
+    """
+    try:
+        state = load_state()
+    except Exception as error:
+        return f"сейв не прочитан: {type(error).__name__}: {error}"
+    players = state.get("players") or {}
+    battle = state.get("battle") or {}
+    place = state.get("place")
+    return "\n".join([
+        f"файл: {config_module.STATE_FILE}",
+        f"раунд: {state.get('round')}, тип сцены: {state.get('scene_type')}",
+        f"место: {place if isinstance(place, str) and place else '—'}",
+        f"хост: {state.get('host') or '—'}",
+        "игроки: " + (", ".join(f"{name} {player.get('hp')}/{player.get('max_hp')} хп"
+                                for name, player in players.items()) or "нет"),
+        f"бой: активен={bool(battle.get('active'))}, поле готово={bool(battle.get('ready'))}, "
+        f"противников {len(enemy_units(battle))}",
+        f"ходов в истории: {len(state.get('history') or [])}, "
+        f"событий: {len(state.get('events') or [])}, "
+        f"мест в реестре: {len(state.get('places') or {})}",
+    ])
+
+
 def main():
     # В собранном exe вывод при перенаправлении буферизуется блоками, и лог кажется пустым,
     # а кодировка берётся не консольная. В терминале оставляем как есть, в файл пишем UTF-8.
@@ -6108,6 +6220,8 @@ def main():
     parser.add_argument("--model", help="имя модели Google")
     parser.add_argument("--list-models", action="store_true", help="показать доступные модели")
     parser.add_argument("--check", action="store_true", help="проверить сеть, ключ и модель")
+    parser.add_argument("--report", action="store_true",
+                        help="собрать один файл журналов для разбора и выйти")
     args = parser.parse_args()
 
     # Журнал в файл вдобавок к консоли: у сервера консоль есть, но она закрывается
@@ -6120,6 +6234,22 @@ def main():
     settings = load_config()
     if args.model:
         settings = settings._replace(model=args.model)
+    # Ключ — в список запрещённых строк ДО первого запроса: он едет в строке запроса к
+    # Gemini, то есть попадает в любое сообщение об ошибке, где эта строка упомянута.
+    # Журнал теперь собирают и отправляют на разбор, и утечка здесь стоит дорого.
+    diag.secret(settings.api_key)
+
+    if args.report:
+        # Сборка отчёта — отдельный запуск, а не действие внутри партии: собирать его
+        # надо ПОСЛЕ игры, когда сервер уже закрыт, и вручную ничего искать не придётся.
+        target = diag.report(extra=[("состояние партии", save_summary())])
+        if not target:
+            print("отчёт собрать не удалось: папка журналов недоступна для записи.")
+            raise SystemExit(1)
+        print(f"отчёт собран: {target}")
+        print(f"размер: {os.path.getsize(target)} байт. Ключ Google в файл не попадает — "
+              f"его можно отправлять на разбор.")
+        return
 
     if args.check:
         raise SystemExit(run_check(settings))
@@ -6139,6 +6269,19 @@ def main():
           f"fallback={','.join(model_chain(settings)[1:]) or '-'}, "
           f"API={'on' if settings.api_key else 'off'}, "
           f"DoH={settings.doh_endpoint or 'off'}")
+    # То же самое — в журнал. При разборе присланного отчёта это первые строки, по
+    # которым видно, чем игра вообще располагала: есть ли ключ, какая модель основной,
+    # какие сроки ожидания. Половина «нейросеть отвечает не так» объясняется здесь.
+    diag.info(f"настройки: порт {PORT}, модель {settings.model}, "
+              f"боевая {settings.battle_model or settings.model}, "
+              f"резерв {','.join(model_chain(settings)[1:]) or 'нет'}, "
+              f"ключ {'есть' if settings.api_key else 'НЕТ (локальный режим)'}, "
+              f"DoH {settings.doh_endpoint or 'выключен'}, "
+              f"бюджет контекста {settings.context_budget_tokens}, "
+              f"лимит вывода {settings.max_output_tokens}, "
+              f"срок запроса {settings.request_timeout} с, раунда {settings.round_timeout} с, "
+              f"протокол {PROTO_VERSION}")
+    diag.info(f"сейв: {config_module.STATE_FILE}")
     # Где лежит партия — печатаем всегда (этап 28). Раньше путь не назывался нигде, и
     # «я удалил сохранение» у игрока означало не то же самое, что у игры: сейв лежал
     # рядом с exe, а журналы в %LOCALAPPDATA%. Теперь оба в save/, и путь виден сразу.
@@ -6154,6 +6297,12 @@ def main():
         asyncio.run(run())
     except KeyboardInterrupt:
         print("\nСервер остановлен.")
+    finally:
+        # Сводка счётчиков последней строкой журнала. Первые вопросы по присланному
+        # отчёту короткие — сколько было раундов, сколько запросов сорвалось, сколько
+        # раз разметка приехала битой, — и отвечать на них чтением всего файла глупо.
+        diag.summary()
+        diag.info("сервер остановлен")
 
 
 if __name__ == "__main__":

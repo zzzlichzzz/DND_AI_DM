@@ -25,7 +25,7 @@ except ImportError:
         def info(*_a):
             pass
 
-        warn = error = info
+        warn = error = debug = info
 
         @staticmethod
         def exception(*_a):
@@ -34,6 +34,20 @@ except ImportError:
         @staticmethod
         def install_hooks(*_a):
             pass
+
+        # Добавлено этапом 33 вместе с уровнями и счётчиками: без этих имён
+        # отсутствие журнала роняло бы клиент на AttributeError.
+        @staticmethod
+        def count(*_a, **_k):
+            return None
+
+        @staticmethod
+        def block(*_a, **_k):
+            return None
+
+        @staticmethod
+        def session():
+            return ""
 
     diag = _NoDiag()
 
@@ -1246,6 +1260,12 @@ class DndClient:
         try:
             sock = socket.create_connection((host, int(port)), timeout=8)
         except (OSError, ValueError) as error:
+            # В журнал, а не только в окно с ошибкой: у собранного клиента консоли нет,
+            # а «не подключается» — самая частая жалоба при игре по Radmin. Текст ошибки
+            # различает «сервер не запущен» и «адрес закрыт файрволом».
+            diag.warn(f"подключение к {host}:{port} не удалось: "
+                      f"{type(error).__name__}: {error}")
+            diag.count("неудачных подключений")
             messagebox.showerror("Ошибка подключения", str(error))
             return
         sock.settimeout(None)
@@ -2285,6 +2305,12 @@ class DndClient:
                 f"({server_proto} против {CLIENT_PROTO}): часть интерфейса может "
                 f"отображаться неправильно. Обнови "
                 f"{'DND-client.exe' if newer else 'DND-server.exe'} у обеих сторон.")
+            # И в журнал (этап 33). Комментарий у CLIENT_PROTO обещал это с самого
+            # появления версии, но запись шла только в окно журнала игрока: в
+            # присланном файле разъехавшиеся сборки не опознавались никак, хотя это
+            # и есть причина «у друга всё видно, а у меня пусто».
+            diag.warn(f"протокол разъехался: сервер {server_proto}, клиент {CLIENT_PROTO}")
+            diag.count("расхождений протокола")
 
     def send_json(self, message):
         self.sock.sendall((json.dumps(message, ensure_ascii=False) + "\n").encode())
@@ -2295,6 +2321,10 @@ class DndClient:
             diag.warn(f"команда «{command}» не отправлена: нет подключения")
             return
         try:
+            # Каждая отправка — в журнал. Со стороны сервера видно только то, что
+            # ДОШЛО; когда игрок говорит «я нажал, а ничего не произошло», сверять
+            # приходится два файла, и у клиента должна быть своя половина записи.
+            diag.info(f"→ серверу: {command[:300]}")
             self.send_json({"command": command})
         except OSError:
             diag.exception(f"отправке команды «{command}»")
@@ -2330,15 +2360,23 @@ class DndClient:
                 if kind == "__hello__":
                     self.connect_button.configure(text="Подключено")
                     self.status.configure(text=f"Подключено к {self.host.get()}:{self.port.get()} как {self.name}")
+                    diag.info(f"рукопожатие принято от {self.host.get()}:{self.port.get()}, "
+                              f"имя {self.name}, протокол клиента {CLIENT_PROTO}")
                     self.remember()
                     # Рукопожатие принято — прячем поля входа: адрес рабочий, место
                     # под правой панелью и вкладками важнее. Вернутся при разрыве.
                     self.show_conn_fields(False)
                     self.add_log(str(payload.get("message", "")) if isinstance(payload, dict) else "")
                 elif kind == "__lost__":
+                    # WARN, а не info: обрыв — это конец партии для игрока, и в
+                    # присланном журнале он должен находиться поиском по уровню.
+                    diag.warn(f"соединение потеряно: {payload}")
+                    diag.count("обрывов связи")
                     self.disconnect(f"Соединение с сервером потеряно: {payload}")
                 else:
                     try:
+                        diag.debug("← сервер: "
+                                   + str(payload.get("type") if isinstance(payload, dict) else "?"))
                         self.handle(payload)
                     except Exception as error:
                         # Ошибка отрисовки одного сообщения не должна ни молча ломать

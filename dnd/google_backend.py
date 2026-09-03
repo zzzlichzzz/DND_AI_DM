@@ -6,6 +6,18 @@ import time
 from urllib.parse import quote
 
 try:
+    import diag
+except ImportError:
+    # Журнал необязателен: без него генерация работает молча, как до этапа 33.
+    class _NoDiag:
+        debug = info = warn = error = staticmethod(lambda *a: None)
+        count = staticmethod(lambda *a, **k: None)
+        block = staticmethod(lambda *a, **k: None)
+        exception = staticmethod(lambda *a: None)
+        prompts = staticmethod(lambda: False)
+    diag = _NoDiag()
+
+try:
     from . import net
     from . import prompt as prompt_builder
     from . import config
@@ -112,6 +124,34 @@ def output_limit(settings, thinking_budget=0):
     return max(base, need)
 
 
+def _log_answer(model, thinking, status, data, spent, limit):
+    """Одна строка про ответ модели: чем он стоил и чем кончился.
+
+    Токены берутся из usageMetadata. Google присылает их в каждом ответе, а игра
+    их выбрасывала: своя оценка (prompt.estimate_tokens) считает символы промпта и
+    про мысли модели не знает вовсе. При разборе живой партии это главный ответ на
+    «почему разметка приехала оборванной»: MAX_TOKENS видно только здесь, а по
+    самому тексту оборванный ответ отличается от полного разве что на глаз.
+    """
+    usage = (data or {}).get("usageMetadata") or {}
+    candidates = (data or {}).get("candidates") or []
+    finish = (candidates[0].get("finishReason") if candidates else None) or "-"
+    blocked = ((data or {}).get("promptFeedback") or {}).get("blockReason")
+    diag.info(f"ответ {model}: HTTP {status} за {spent:.1f} с, "
+              f"токены промпта {usage.get('promptTokenCount', '?')}, "
+              f"ответа {usage.get('candidatesTokenCount', '?')}, "
+              f"мыслей {usage.get('thoughtsTokenCount', 0)} из {thinking or 0}, "
+              f"лимит вывода {limit}, finish={finish}")
+    if blocked:
+        diag.warn(f"{model}: запрос отклонён фильтром безопасности ({blocked})")
+        diag.count("блокировок фильтром")
+    if finish not in ("STOP", "-"):
+        # MAX_TOKENS — это ответ, оборванный на середине: разметка приезжает битой,
+        # и виноват тут лимит вывода, а не парсер. Отличить одно от другого больше нечем.
+        diag.warn(f"{model}: ответ не доведён до конца, finishReason={finish}")
+        diag.count(f"ответов с finishReason={finish}")
+
+
 def _request_one(settings, model, prompt, thinking_budget=0, deadline=None):
     payload = {"contents": [{"parts": [{"text": prompt}]}]}
     path = f"/v1beta/models/{quote(model, safe='')}:generateContent?key={quote(settings.api_key, safe='')}"
@@ -119,22 +159,31 @@ def _request_one(settings, model, prompt, thinking_budget=0, deadline=None):
     # больше 0 = модель думает перед ответом (нужно для тактики на карте).
     # Часть моделей отвергает thinkingConfig безликим 400 — повторяем без него.
     for thinking in (True, False):
+        limit = output_limit(settings, thinking_budget if thinking else 0)
         payload["generationConfig"] = {
             "temperature": settings.temperature,
-            "maxOutputTokens": output_limit(settings, thinking_budget if thinking else 0),
+            "maxOutputTokens": limit,
         }
         if thinking:
             payload["generationConfig"]["thinkingConfig"] = {
                 "thinkingBudget": int(thinking_budget)}
+        diag.debug(f"запрос к {model}: промпт {len(prompt)} симв., "
+                   f"мысли до {thinking_budget if thinking else 0}, лимит вывода {limit}")
+        started = time.monotonic()
         status, data, raw = net.request_json(HOST, path, payload,
                                              timeout=_request_timeout(settings),
                                              doh_endpoint=settings.doh_endpoint,
                                              deadline=deadline)
+        _log_answer(model, thinking_budget if thinking else 0, status, data,
+                    time.monotonic() - started, limit)
         if status == 400 and thinking:
+            diag.warn(f"{model} не принял thinkingConfig (400), повтор без размышлений")
+            diag.count("отказов от thinkingConfig")
             continue
         if status != 200:
             message, retryable = _classify(status, data, raw)
             raise SceneError(message, retryable)
+        diag.count(f"запросов: {model}")
         return _extract_text(data)
     raise SceneError("модель не приняла ни один вариант параметров генерации", retryable=True)
 
@@ -210,6 +259,10 @@ def request_text(settings, prompt, thinking_budget=0):
                                 deadline=deadline), model
         except SceneError as error:
             problems.append(f"{model}: {error}")
+            # Переключение моделей в журнал: «рассказчик недоступен» у игроков и
+            # «квота основной модели кончилась» — разные события, а выглядели одинаково.
+            diag.warn(f"модель {model} отказала ({index + 1}-я в цепочке): {error}")
+            diag.count("отказов модели")
             if not error.retryable or index == len(chain) - 1:
                 if len(problems) == 1:
                     raise
@@ -302,18 +355,39 @@ async def generate_scene(state, actions, rolls, model_override=None, secret=(),
         settings = settings._replace(model=model_override)
     names = list((state.get("players") or {}).keys())
     if not settings.api_key:
+        # Строкой в журнал, потому что снаружи это выглядит как «нейросеть отвечает
+        # чепухой»: без ключа сцену собирает заглушка, и первый вопрос при разборе —
+        # дошёл ли до сервера ключ вообще.
+        diag.info("ключа Google нет: сцену собирает локальная заглушка")
+        diag.count("раундов без ключа")
         return parse_scene(local_scene(actions, rolls, state), names), None, "локальный режим"
     text, _overflow = prompt_builder.build(state, actions, rolls,
                                            budget=settings.context_budget_tokens,
                                            max_turns=settings.history_turns, secret=secret,
                                            roll_details=roll_details, role=role)
+    if diag.prompts():
+        # Промпт целиком — только по просьбе (DND_LOG_PROMPTS=1): он восстановим из
+        # сейва, а места занимает больше, чем всё остальное в журнале вместе.
+        diag.block(f"промпт ({role or 'рассказчик'}, {len(text)} симв.)", text)
+    started = time.monotonic()
     try:
         raw, model = await asyncio.to_thread(
             request_text, settings, text, thinking_budget)
+        # Сырой ответ — единственное, что нельзя восстановить постфактум: состояние
+        # лежит в сейве, промпт собирается кодом заново, а это живёт один раунд. Без
+        # него вопрос «модель ошиблась или её ответ неправильно разобрали» не решается.
+        diag.block(f"сырой ответ {model} ({role or 'рассказчик'}, {len(raw)} симв., "
+                   f"{time.monotonic() - started:.1f} с)", raw)
         return parse_scene(raw, names), None, model
     except (SceneError, net.NetError) as error:
+        diag.warn(f"генерация ({role or 'рассказчик'}) не удалась за "
+                  f"{time.monotonic() - started:.1f} с: {error}")
+        diag.count("неудачных генераций")
         return None, str(error), None
     except Exception as error:  # раунд не должен падать из-за неожиданного ответа API
+        # С трассировкой: раньше от такой ошибки оставалась одна строка в чате
+        # игрокам, и по ней нельзя было понять, в каком месте она случилась.
+        diag.exception("генерации сцены")
         return None, f"неожиданная ошибка генерации ({type(error).__name__}): {error}", None
 
 
@@ -341,15 +415,22 @@ async def fold_event(settings, turns, title=""):
     if not settings.api_key:
         return None, 0, "нет ключа Google, сжатие недоступно"
     text = prompt_builder.event_prompt(turns, EVENT_ASK_CHARS)
+    diag.info(f"сжатие истории: {len(turns)} ходов в одно событие")
     try:
         raw, _model = await asyncio.to_thread(request_text, settings, text)
     except (SceneError, net.NetError) as error:
+        diag.warn(f"сжатие не удалось: {error}")
+        diag.count("неудачных сжатий")
         return None, 0, str(error)
     except Exception as error:
+        diag.exception("сжатия истории")
         return None, 0, f"неожиданная ошибка сжатия ({type(error).__name__}): {error}"
+    diag.block(f"сырой ответ сжатия ({len(raw)} симв.)", raw, level="DEBUG")
     guessed, outcome = parse_event(raw)
     if not outcome:
         # Пустой ответ — отказ. Ходы остаются дословными, попробуем в следующий раз.
+        diag.warn("сжатие вернуло ответ без блока ИТОГ: ходы остались дословными")
+        diag.count("неудачных сжатий")
         return None, 0, "сжатие вернуло пустой ответ"
     rounds = [turn.get("round") for turn in turns if isinstance(turn.get("round"), int)]
     event = {"title": " ".join((title or guessed).split())[:EVENT_TITLE_CHARS],

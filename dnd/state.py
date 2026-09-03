@@ -5,6 +5,15 @@ import random
 import re
 
 try:
+    import diag
+except ImportError:
+    # Журнал необязателен: без него сейв ведёт себя как до этапа 33.
+    class _NoDiag:
+        debug = info = warn = error = staticmethod(lambda *a: None)
+        count = staticmethod(lambda *a, **k: None)
+    diag = _NoDiag()
+
+try:
     from . import config
     from . import rules
 except ImportError:
@@ -8050,6 +8059,12 @@ def load_state():
     except (ValueError, OSError) as error:
         backup = path.with_suffix(".broken.json")
         print(f"save.json не прочитан ({error}); старый файл сохранён как {backup.name}, начинаю с чистого состояния")
+        # В журнал тоже, и уровнем ERROR: для игрока это самая тяжёлая потеря из
+        # возможных — партия начинается заново, — а следом до этапа 33 была одна строка
+        # в консоли сервера, которая закрывается вместе с окном.
+        diag.error(f"сейв {path} не прочитан ({error}); отложен как {backup.name}, "
+                   f"партия начинается с чистого состояния")
+        diag.count("нечитаемых сейвов")
         try:
             os.replace(path, backup)
         except OSError:
@@ -8069,3 +8084,8 @@ def save_state(state):
         os.replace(temporary, path)
     except OSError as error:
         print(f"не удалось сохранить состояние: {error}")
+        # Молчащая неудача записи означает, что партия идёт «в воздухе»: игроки
+        # играют, а после закрытия сервера не останется ничего. Такое обязано быть
+        # в журнале, иначе потеря обнаружится только в следующий вечер.
+        diag.error(f"состояние не сохранено в {path}: {error}")
+        diag.count("неудачных сохранений")
