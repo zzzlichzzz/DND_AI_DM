@@ -24,7 +24,7 @@ REQUIRED = {"round": 1, "story": "Приключение начинается.",
             "events": [], "premise": "", "private": {}, "knowledge": [],
             "mechanics": [], "battle_log": [], "difficulty": rules.DEFAULT_DIFFICULTY,
             "scene_type": "покой", "place": "", "town": "", "thinking_budget": 0,
-            "traders": {}, "places": {}, "host": "",
+            "traders": {}, "places": {}, "host": "", "trader_now": "",
             "battle": {"active": False, "width": 20, "height": 20,
                        "walls": [], "terrain": {}, "units": {}}}
 # description, traits и skills задаёт игрок, mood тоже: рассказчику запрещено решать,
@@ -138,7 +138,7 @@ def default_state():
             "events": [], "premise": "", "private": {}, "knowledge": [],
             "mechanics": [], "battle_log": [], "difficulty": rules.DEFAULT_DIFFICULTY,
             "scene_type": "покой", "place": "", "town": "", "thinking_budget": 0,
-            "traders": {}, "places": {}, "host": "",
+            "traders": {}, "places": {}, "host": "", "trader_now": "",
             "battle": {"active": False, "width": 20, "height": 20,
                        "walls": [], "terrain": {}, "units": {}}}
 
@@ -5690,13 +5690,26 @@ def traders_in(traders, city):
     return found
 
 
-def find_trader(traders, place, name=""):
+def find_trader(traders, place, name="", current=""):
     """Торговец по месту сцены и, если названо, по имени. None — не найден.
 
     Имя опускается, когда в месте ровно один торговец: игрок в лавке говорит «/buy зелье»,
     а не «/buy Борис зелье», и требовать имя там, где выбора нет, значило бы наказывать
-    за очевидное. Если торговцев в месте несколько, а имя не названо, возвращается None —
-    сервер попросит уточнить, а не выберет за игрока.
+    за очевидное.
+
+    current — имя лавки, к которой отряд подошёл В ЭТОЙ СЦЕНЕ (state["trader_now"],
+    этап 34). Оно решает спор, когда в месте несколько лавок, а имя не названо. Это
+    правка по живой партии, жалоба дословно: «Не открылся магазин с украшениями».
+    В журнале видно, как это вышло: раунд 1 завёл на «торговой площади» лавочника Гримма,
+    раунд 3 — ювелира Элвина в ТОМ ЖЕ месте, и с этой секунды витрина погасла у обоих.
+    Полки целы, но торговец в месте перестал быть единственным, и код честно отвечал
+    «не знаю кто» — на площади лавок и должно быть много, так что случай не редкий, а
+    обычный.
+
+    Спрашивать игрока было нечестно вдвойне: сцена ПРЯМО СЕЙЧАС описывает прилавок
+    Элвина, то есть ответ известен, и переспрашивать значит требовать у человека то,
+    что уже сказано. Двусмысленность остаётся двусмысленностью только если сцена молчит
+    или называет лавку, которой в этом месте нет.
     """
     city, spot = place_city(place), place_spot(place)
     here = [record for record in traders_in(traders, city)
@@ -5710,7 +5723,16 @@ def find_trader(traders, place, name=""):
         # как в match_name: двусмысленность отдаётся человеку, а не решается наугад.
         partial = [record for record in here if target in _yo(record["name"])]
         return partial[0] if len(partial) == 1 else None
-    return here[0] if len(here) == 1 else None
+    if len(here) == 1:
+        return here[0]
+    if current and len(here) > 1:
+        # Только ТОЧНОЕ имя: частичное совпадение тут решало бы спор наугад, а спор
+        # ровно в том, кого из нескольких имел в виду игрок.
+        target = _yo(" ".join(str(current).split()))
+        named = [record for record in here if _yo(record["name"]) == target]
+        if len(named) == 1:
+            return named[0]
+    return None
 
 
 def trader_price(record, name):
@@ -8026,6 +8048,14 @@ def normalize(state):
     # пересобираются из полей, поэтому правка сейва руками не может развести ключ
     # и запись.
     state["traders"] = clean_traders(state.get("traders"))
+    # Лавка, к которой отряд подошёл ПРЯМО СЕЙЧАС (этап 34) — имя из блока ТОРГОВЕЦ
+    # последней сцены. Нужна затем, что в одном месте лавок бывает несколько, а витрина
+    # одна: см. find_trader. Хранится ИМЕНЕМ, а не ключом, потому что ключ пересобирается
+    # из полей записи, и второй его источник в сейве разошёлся бы с первым при переезде
+    # лавки в другую точку места.
+    current = state.get("trader_now")
+    state["trader_now"] = " ".join(current.split())[:TRADER_NAME_CHARS] \
+        if isinstance(current, str) else ""
     # Память мест (этап 31). Потолка у реестра нет намеренно: построенный мир не должен
     # начинать создаваться заново, а цена промпта ограничена ВЫБОРКОЙ (ближние подробно,
     # дальние строкой), а не размером реестра. Старый сейв получает пустой словарь: восстановить

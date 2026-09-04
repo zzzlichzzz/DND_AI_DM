@@ -141,7 +141,11 @@ async def main():
         print("== короткая история: сжатие не запускается ==")
         EVENTS.clear()
         got = await play("иду вперёд")
-        check("раунд прошёл", kinds(got)[:3] == ["rolls", "scene", "state"], kinds(got))
+        # Первый снимок — «раунд пошёл» (этап 34): сервер рассылает состояние с
+        # resolving=True до первого запроса к модели, чтобы клиент показал ожидание.
+        # Раньше игрок 3-22 секунды смотрел на неизменившийся экран.
+        check("раунд прошёл", kinds(got)[:4] == ["state", "rolls", "scene", "state"],
+              kinds(got))
         check("сжатие не вызывалось", "compress:start" not in EVENTS, EVENTS)
         check("шкала событий пуста", game.state["events"] == [], game.state["events"])
 

@@ -5,6 +5,7 @@ import queue
 import socket
 import sys
 import threading
+import time
 import tkinter as tk
 from tkinter import messagebox, scrolledtext, ttk
 
@@ -1249,6 +1250,14 @@ class DndClient:
 
         self.status = tk.Label(self.root, text="Не подключено", anchor="w", bg="#11141a", fg="#aeb6c5", padx=12, pady=6)
         self.status.pack(fill="x")
+        # Ожидание раунда (этап 34). Строка состояния — не единственное место, где это
+        # видно: бейдж у номера раунда стоит там, куда игрок смотрит, читая сцену. Обе
+        # надписи восстанавливаются из этих полей, поэтому «пишет» не может остаться
+        # висеть после конца раунда: снимок с resolving=False приходит обязательно —
+        # и по нормальному пути, и по ветке ошибки генерации.
+        self.status_base = "Не подключено"
+        self.badge_base = ""
+        self.waiting_since = None
         # Заглушка с самого старта, как и подсказка: пустой ящик без объяснения хуже.
         self.render_knowledge([])
         self.render_skills()
@@ -1290,6 +1299,10 @@ class DndClient:
         self.sock = None
         self.reader = None
         self.connect_button.configure(state="normal", text="Подключиться")
+        # Сначала гасим ожидание, потом пишем причину: иначе тикающий счётчик раунда
+        # затёр бы её через полсекунды, и игрок не узнал бы, из-за чего вылетел.
+        self.waiting_since = None
+        self.status_base = reason
         self.status.configure(text=reason)
         self.show_conn_fields(True)
         self.update_hint()
@@ -2352,6 +2365,38 @@ class DndClient:
         except (OSError, ConnectionError, ValueError) as error:
             self.inbox.put(("__lost__", str(error) or type(error).__name__))
 
+    def set_waiting(self, active):
+        """Включает и выключает надпись «рассказчик пишет». Идемпотентна.
+
+        Правка по живой партии (этап 34), жалоба дословно: «не хватает информации о том
+        что идет загрузка». Раунд занимал от 3 до 22 секунд, и всё это время экран не
+        менялся ничем — игрок не знал, ушла ли заявка и ждать ли ему.
+
+        Секунды показываются намеренно: неподвижная надпись «ждите» через двадцать секунд
+        сама выглядит зависанием, а растущее число говорит, что сервер жив. Кнопку заявки
+        при этом НЕ блокируем: заявку во время генерации подать можно, она уйдёт в
+        следующий раунд, и сервер об этом честно пишет.
+        """
+        if active:
+            if self.waiting_since is None:
+                self.waiting_since = time.monotonic()
+                self.tick_waiting()
+            return
+        self.waiting_since = None
+        self.status.configure(text=self.status_base)
+        if self.badge_base:
+            self.round_label.configure(text=self.badge_base)
+
+    def tick_waiting(self):
+        """Обновляет счётчик ожидания раз в полсекунды, пока раунд не кончится."""
+        if self.waiting_since is None:
+            return
+        spent = int(time.monotonic() - self.waiting_since)
+        self.status.configure(text=f"Рассказчик описывает раунд… {spent} с")
+        if self.badge_base:
+            self.round_label.configure(text=f"{self.badge_base} · пишет…")
+        self.root.after(500, self.tick_waiting)
+
     def pump(self):
         """Разбирает очередь в главном потоке Tk."""
         try:
@@ -2359,7 +2404,9 @@ class DndClient:
                 kind, payload = self.inbox.get_nowait()
                 if kind == "__hello__":
                     self.connect_button.configure(text="Подключено")
-                    self.status.configure(text=f"Подключено к {self.host.get()}:{self.port.get()} как {self.name}")
+                    self.status_base = (f"Подключено к {self.host.get()}:{self.port.get()} "
+                                        f"как {self.name}")
+                    self.status.configure(text=self.status_base)
                     diag.info(f"рукопожатие принято от {self.host.get()}:{self.port.get()}, "
                               f"имя {self.name}, протокол клиента {CLIENT_PROTO}")
                     self.remember()
@@ -3328,7 +3375,11 @@ class DndClient:
             # это фон, а не режим.
             scene = str(state.get("scene_type") or "покой")
             badge = f"Раунд {state.get('round', 1)}" + (f" · {scene}" if scene != "покой" else "")
+            self.badge_base = badge
             self.round_label.configure(text=badge)
+            # Ожидание раунда: сервер прислал снимок с поднятым флагом ещё до первого
+            # запроса к модели, и снимет его в конце — по любому из путей.
+            self.set_waiting(bool(state.get("resolving")))
             # Подсветка активной сложности в окне настроек: сервер прислал слово — красим
             # его кнопку. Окно может быть закрыто — метод просто не найдёт кнопок.
             self.refresh_diff_buttons()

@@ -452,8 +452,11 @@ async def scenario():
     anya = srv.state["players"]["Аня"]
     check("с паука не досталось ничего", bag_of(anya) == [] and anya["gold"] == 0,
           (bag_of(anya), anya["gold"]))
-    check("и лишней строки рассказчику не уехало",
-          len(srv.state["mechanics"]) == 1, srv.state["mechanics"])
+    # Пустая добыча зверя объявляется фактом с этапа 34 (см. разбор в stage23_test):
+    # молчание кода модель заполняла выдуманными находками.
+    check("зверь даёт факт о пустых карманах",
+          len(srv.state["mechanics"]) == 2
+          and "не нашлось НИЧЕГО" in srv.state["mechanics"][1], srv.state["mechanics"])
 
     print("\n=== L. /enemy хостом: незнакомый враг остаётся зверем")
     # Хост третьего слова не называет, и умолчание работает тут так же, как при забытом

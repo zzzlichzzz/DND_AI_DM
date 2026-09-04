@@ -108,7 +108,10 @@ async def main():
         got = await a.drain(2.5)
         types = [m.get("type") for m in got if not (
             m.get("type") == "system" and "записал действие" in m.get("message", ""))]
-        check("rolls -> scene -> state", types == ["rolls", "scene", "state"], types)
+        # Первый снимок — «раунд пошёл» (этап 34): состояние с resolving=True уезжает
+        # игрокам до первого запроса к модели, иначе экран 3-22 секунды не меняется ничем.
+        check("state -> rolls -> scene -> state",
+              types == ["state", "rolls", "scene", "state"], types)
         final = got[-1]["state"]
         check("раунд продвинулся", final["round"] == 2, final["round"])
         check("история записана", final["history_rounds"] == 1, final["history_rounds"])
@@ -148,7 +151,7 @@ async def main():
         await a.cmd("/go")
         got = await a.drain(2.5)
         types = [m.get("type") for m in got]
-        check("раунд доигран", types == ["rolls", "scene", "state"], types)
+        check("раунд доигран", types == ["state", "rolls", "scene", "state"], types)
         check("действие не потерялось", "Аня" in CALLS[-1]["actions"], CALLS[-1]["actions"])
         check("раунд продвинулся теперь", game.state["round"] == round_before + 1, game.state["round"])
         await b.drain(2.0)
