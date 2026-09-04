@@ -20,7 +20,6 @@
 
 Ни одного сетевого запроса: генерация подменяется целиком.
 """
-import ast
 import asyncio
 import json
 import math
@@ -37,6 +36,7 @@ os.environ["DND_SECRETS"] = os.path.join(TMP, "no-key.json")
 from dnd import parse as PA, prompt as P, state as S  # noqa: E402
 import dnd.server as SRV  # noqa: E402
 from dnd.server import GameServer  # noqa: E402
+from _sources import SRC  # noqa: E402
 
 bad = []
 
@@ -509,8 +509,8 @@ check("порядок мест задан клеткой, а не словарё
 
 
 print("\n=== L. структурные инварианты этапа")
-with open(os.path.join(ROOT, "dnd", "state.py"), encoding="utf-8") as handle:
-    state_source = handle.read()
+# Область поиска — весь пакет dnd (обход каталога в tests/_sources.py), а не файл state.py:
+# с этапа 35 сетка живёт в dnd/world/hexmap.py, реестр мест — в dnd/world/places.py.
 with open(os.path.join(ROOT, "ui", "client.py"), encoding="utf-8") as handle:
     client_source = handle.read()
 with open(os.path.join(ROOT, "dnd", "server.py"), encoding="utf-8") as handle:
@@ -519,27 +519,17 @@ with open(os.path.join(ROOT, "dnd", "server.py"), encoding="utf-8") as handle:
 # (ставит пройденное насквозь по геометрии) и clean_places (чистит сейв). Четвёртый путь
 # означал бы, что правило «координата — константа» надо соблюдать в каждом вызове
 # отдельно, — тот же довод, по которому визит в реестр идёт одной дверью.
-tree = ast.parse(state_source)
-writers_of_cell = set()
-for node in ast.walk(tree):
-    if not isinstance(node, ast.FunctionDef):
-        continue
-    for inner in ast.walk(node):
-        if not isinstance(inner, ast.Assign):
-            continue
-        for target in inner.targets:
-            if isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant) \
-                    and target.slice.value == "cell":
-                writers_of_cell.add(node.name)
 check("клетку пишут только visit_place, fill_map_gaps и clean_places",
-      writers_of_cell == {"visit_place", "fill_map_gaps", "clean_places"},
-      sorted(writers_of_cell))
-check("заполнение дыр объявлено один раз", state_source.count("def fill_map_gaps(") == 1)
-check("и вызывается из visit_place",
-      "fill_map_gaps(places)" in state_source.split("def visit_place(")[1][:5200])
-check("укладка объявлена один раз", state_source.count("def lay_place(") == 1)
+      SRC.writers_of("cell") == {"visit_place", "fill_map_gaps", "clean_places"},
+      sorted(SRC.writers_of("cell")))
+check("заполнение дыр объявлено один раз", SRC.defs("fill_map_gaps") == 1)
+# Вызов ищется в дереве функции, а не срезом исходника: срез «первые 5200 символов после
+# def visit_place» держался за длину тела и рвался от любой правки рядом.
+check("и вызывается из visit_place", "fill_map_gaps" in SRC.calls_in("visit_place"),
+      sorted(SRC.calls_in("visit_place")))
+check("укладка объявлена один раз", SRC.defs("lay_place") == 1)
 check("гекс-арифметика объявлена один раз",
-      state_source.count("def hex_step(") == 1 and state_source.count("def hex_distance(") == 1)
+      SRC.defs("hex_step") == 1 and SRC.defs("hex_distance") == 1)
 # Инвариант 2: клиент не импортирует dnd. Копии в клиенте должны быть названы копиями.
 check("клиент по-прежнему не импортирует dnd",
       "import dnd" not in client_source and "from dnd" not in client_source)

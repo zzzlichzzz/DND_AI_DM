@@ -39,12 +39,19 @@ TARGETS = [
          # отрисовки исчезает бесследно — именно так NameError в анимации карты
          # прожил незамеченным целую сессию.
          present=["ui.client", "diag"],
-         absent=["dnd.config", "dnd.server", "dnd.google_backend", "secrets.json"]),
+         # dnd.world в списке с этапа 35: исключение "dnd" убирает и вложенные пакеты,
+         # но проверка перечисляет имена, а не пакеты, — новый подпакет механик мог бы
+         # просочиться мимо старого списка и остаться незамеченным.
+         absent=["dnd.config", "dnd.server", "dnd.google_backend", "dnd.world",
+                 "secrets.json"]),
     # Серверу не нужен tkinter, зато нужны ssl и http.client для Google API.
     dict(name="DND-server", script="server.py", console=True,
          excludes=["tkinter", "unittest", "pydoc", "doctest", "pdb",
                    "lib2to3", "distutils", "setuptools", "pip"],
-          present=["dnd.google_backend", "diag"],
+          # dnd.world.places — позитивный контроль подпакета механик (этап 35):
+          # импорты PyInstaller ищет сам, и если он однажды не увидит вложенный пакет,
+          # сервер соберётся молча, а упадёт уже у хоста на первом визите места.
+          present=["dnd.google_backend", "dnd.world.places", "diag"],
          absent=["secrets.json"]),
 ]
 

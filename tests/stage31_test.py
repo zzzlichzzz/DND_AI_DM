@@ -34,6 +34,7 @@ os.environ["DND_SECRETS"] = os.path.join(TMP, "no-key.json")
 from dnd import config as CFG, parse as PA, prompt as P, state as S  # noqa: E402
 import dnd.server as SRV  # noqa: E402
 from dnd.server import GameServer, PROTO_VERSION  # noqa: E402
+from _sources import SRC  # noqa: E402
 
 bad = []
 
@@ -565,8 +566,9 @@ check("предел ходов по умолчанию тоже из config",
 
 
 print("\n=== K. структурные инварианты этапа")
-with open(os.path.join(ROOT, "dnd", "state.py"), encoding="utf-8") as handle:
-    state_source = handle.read()
+# Область поиска — весь пакет dnd (обход каталога в tests/_sources.py), а не файл state.py:
+# с этапа 35 память мест живёт в dnd/world/places.py, а сторож, читающий один файл, охранял
+# бы файл, а не правило — при переносе он не краснеет, а слепнет.
 with open(os.path.join(ROOT, "dnd", "prompt.py"), encoding="utf-8") as handle:
     prompt_source = handle.read()
 with open(os.path.join(ROOT, "dnd", "server.py"), encoding="utf-8") as handle:
@@ -578,23 +580,23 @@ client_tree = ast.parse(client_source, filename="client.py")
 # Единственный путь в реестр мест. Второй означал бы, что «путь измеряется минимумом» и
 # «визит отличается от пребывания» надо соблюдать в каждом вызове по отдельности.
 check("visit_place объявлен один раз",
-      state_source.count("def visit_place(") == 1)
+      SRC.defs("visit_place") == 1, SRC.module_of("visit_place"))
 check("и зовётся из сервера ровно один раз",
       server_source.count("visit_place(") == 1, server_source.count("visit_place("))
 check("state[\"places\"] в сервере напрямую не пишется",
       'self.state["places"] =' not in server_source)
-check("ключ места считает одна функция", state_source.count("def place_key(") == 1)
-check("и ведро подбирает одна", state_source.count("def place_bucket(") == 1)
+check("ключ места считает одна функция", SRC.defs("place_key") == 1)
+check("и ведро подбирает одна", SRC.defs("place_bucket") == 1)
 # Само СРАВНЕНИЕ живёт в одном месте (_bucket_of), а place_bucket только приводит название
 # к ключу. Два правила подбора рядом однажды разъехались бы, и ребро дороги доехало бы до
 # ведра, которого никто не спрашивает.
-check("сравнение вёдер объявлено один раз",
-      state_source.count("def _bucket_of(") == 1)
+check("сравнение вёдер объявлено один раз", SRC.defs("_bucket_of") == 1)
+# Вызов ищется в дереве функции, а не подстрокой в исходнике: подстрока «return _bucket_of(
+# places, key) or key» держалась за форму записи, а проверить надо сам факт вызова.
 check("и place_bucket зовёт его, а не повторяет",
-      "return _bucket_of(places, key) or key" in state_source)
-check("описание пишет одна функция", state_source.count("def describe_place(") == 1)
-check("архив пополняет одна функция",
-      state_source.count("def remember_place_event(") == 1)
+      "_bucket_of" in SRC.calls_in("place_bucket"), sorted(SRC.calls_in("place_bucket")))
+check("описание пишет одна функция", SRC.defs("describe_place") == 1)
+check("архив пополняет одна функция", SRC.defs("remember_place_event") == 1)
 check("и зовётся она только из сворачивания",
       server_source.count("remember_place_event(") == 1,
       server_source.count("remember_place_event("))

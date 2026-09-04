@@ -50,6 +50,7 @@ from dnd import config as C, net as NET, parse as PA, prompt as P, state as S  #
 import dnd.google_backend as GB  # noqa: E402
 import dnd.server as SRV  # noqa: E402
 from dnd.server import GameServer  # noqa: E402
+from _sources import SRC  # noqa: E402
 
 bad = []
 
@@ -470,10 +471,12 @@ check("доля запаса — одна константа", "PEACE_DAMAGE_SHA
 check("apply_scene_hp зовётся из одного места",
       server_source.count("self.apply_scene_hp(") == 1,
       server_source.count("self.apply_scene_hp("))
-# Слова-схемы места проверяются в одном месте — внутри clean_place.
+# Слова-схемы места проверяются в одном месте — внутри clean_place. Ищется во всём пакете
+# dnd (реестр tests/_sources.py), а не в state.py: с этапа 35 имя места живёт в
+# dnd/world/naming.py, и сторож по одному файлу перестал бы что-либо охранять.
 check("clean_place — единственный сторож слов-схем",
-      state_source.count("_is_schema_word(") == 2,
-      state_source.count("_is_schema_word("))
+      SRC.count("_is_schema_word(") == 2,
+      SRC.count("_is_schema_word("))
 # Инвариант 2 не тронут: клиент по-прежнему не знает правил.
 with open(os.path.join(ROOT, "ui", "client.py"), encoding="utf-8") as handle:
     client_source = handle.read()
