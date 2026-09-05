@@ -38,6 +38,7 @@ os.environ["DND_SECRETS"] = os.path.join(TMP, "no-key.json")
 
 from dnd import prompt as P, state as S  # noqa: E402
 from dnd.server import GameServer  # noqa: E402
+from _sources import SRC  # noqa: E402
 
 bad = []
 
@@ -581,10 +582,11 @@ async def scenario():
 asyncio.run(scenario())
 
 print("\n=== M. структурные инварианты добычи")
-sources = {}
-for module in ("state.py", "server.py"):
-    with open(os.path.join(ROOT, "dnd", module), encoding="utf-8") as handle:
-        sources[module] = handle.read()
+# Область поиска — ВЕСЬ пакет через реестр (tests/_sources.py), а не кортеж двух имён
+# файлов. Правило здесь про пакет: «список павших пишут только свои функции» перестало бы
+# что-либо значить, если бы новый модуль механики оказался вне области поиска. Этим
+# переносом сторож не ослеп (сами функции остались в state.py), но их адрес правилом
+# не является — как показал этап 35, кортеж имён файлов молчит вместо того, чтобы краснеть.
 # Список павших ведёт ТОЛЬКО apply_unit_hp и чистка. Иначе пятое место, где врагу
 # наносят урон, однажды появилось бы без записи, и добыча с него пропала бы молча.
 # _resolve_round — то же разрешение раунда: с этапа 27 у него есть обёртка resolve_round,
@@ -592,8 +594,7 @@ for module in ("state.py", "server.py"):
 ALLOWED_FALLEN = {"apply_unit_hp", "clean_fallen", "clean_battle", "default_battle",
                   "close_battle", "battle_cmd", "resolve_round", "_resolve_round"}
 offenders = []
-for module, source in sources.items():
-    tree = ast.parse(source, filename=module)
+for module, tree in SRC.trees():
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
@@ -618,8 +619,7 @@ check("сама проверка работоспособна",
 # в список, потому что обе — законные единственные пути, а не потому, что их две.
 ALLOWED_GOLD = {"grant_gold", "spend_gold", "clean_money", "normalize", "new_player"}
 gold_writers = []
-for module, source in sources.items():
-    tree = ast.parse(source, filename=module)
+for module, tree in SRC.trees():
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
@@ -636,7 +636,7 @@ for module, source in sources.items():
 check("кошелёк пополняет только grant_gold", gold_writers == [], gold_writers)
 # Добыча обязана ходить через apply_items: свой append в сумку обошёл бы и заряды,
 # и предел. Проверяется, что award_loot зовёт именно его и ничего не добавляет сам.
-tree = ast.parse(sources["server.py"], filename="server.py")
+tree = SRC.tree("dnd/server.py")
 award = next((node for node in ast.walk(tree)
               if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
               and node.name == "award_loot"), None)

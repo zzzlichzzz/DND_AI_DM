@@ -37,6 +37,7 @@ os.environ["DND_SECRETS"] = os.path.join(TMP, "no-key.json")
 
 from dnd import parse as PA, prompt as P, state as S  # noqa: E402
 from dnd.server import GameServer  # noqa: E402
+from _sources import SRC  # noqa: E402
 
 bad = []
 
@@ -487,10 +488,10 @@ async def scenario():
 asyncio.run(scenario())
 
 print("\n=== M. структурные инварианты шага")
-sources = {}
-for module in ("state.py", "server.py", "prompt.py"):
-    with open(os.path.join(ROOT, "dnd", module), encoding="utf-8") as handle:
-        sources[module] = handle.read()
+# Область поиска — ВЕСЬ пакет через реестр, а не кортеж («state.py», «server.py»,
+# «prompt.py»): этап 37 увёз бестиарий в dnd/content/bestiary.py, и сторож на трёх именах
+# файлов после переезда не покраснел бы, а ослеп — второй источник снаряжения мог бы
+# завестись в новом модуле, которого в кортеже нет.
 
 # Снаряжение врага считается в ОДНОМ месте. Второй источник — это ровно та болезнь,
 # которую шаг лечит: проза брала снаряжение из воздуха, а добыча из таблицы.
@@ -499,8 +500,7 @@ for module in ("state.py", "server.py", "prompt.py"):
 # слот игрока («worn» занят карточкой игрока с шага 1), и это разделение само по себе
 # полезно — сторож слотов не путается со сторожем бестиария.
 kit_readers = []
-for module, source in sources.items():
-    tree = ast.parse(source, filename=module)
+for module, tree in SRC.trees():
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
@@ -517,8 +517,7 @@ check("сама проверка работоспособна",
 # Природа отвечается одной функцией: иначе «карточка сильнее слова» пришлось бы
 # повторять в промпте, в добыче и в постройке поля, и однажды они разошлись бы.
 nature_readers = []
-for module, source in sources.items():
-    tree = ast.parse(source, filename=module)
+for module, tree in SRC.trees():
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
@@ -531,33 +530,23 @@ for module, source in sources.items():
                 nature_readers.append(f"{module}:{inner.lineno} в {node.name}")
 check("поле природы читают только свои функции", nature_readers == [], nature_readers)
 
-tree = ast.parse(sources["state.py"], filename="state.py")
-by_name = {node.name: node for node in ast.walk(tree)
-           if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
-
-
-def calls_of(func_name):
-    node = by_name.get(func_name)
-    return {inner.func.id for inner in ast.walk(node)
-            if isinstance(inner, ast.Call) and isinstance(inner.func, ast.Name)} \
-        if node else set()
-
-
+# Вызовы ищутся по всему пакету (SRC.calls_in), а не в дереве одного state.py: сами
+# функции остались здесь, но их адрес больше не является частью правила.
 check("добыча берёт снаряжение тем же creature_kit, что и промпт",
-      "creature_kit" in calls_of("roll_loot"), sorted(calls_of("roll_loot")))
+      "creature_kit" in SRC.calls_in("roll_loot"), sorted(SRC.calls_in("roll_loot")))
 check("и природу спрашивает у creature_nature, а не у поля напрямую",
-      "creature_nature" in calls_of("roll_loot"), sorted(calls_of("roll_loot")))
+      "creature_nature" in SRC.calls_in("roll_loot"), sorted(SRC.calls_in("roll_loot")))
 check("постройка поля тоже: одно правило природы на всех",
-      "creature_nature" in calls_of("enemy_stats"), sorted(calls_of("enemy_stats")))
+      "creature_nature" in SRC.calls_in("enemy_stats"), sorted(SRC.calls_in("enemy_stats")))
 # Ни одного нового пути в сумку и к деньгам: добыча по-прежнему идёт apply_items
 # и grant_gold. Сторожа этапа 23 при этом остались на месте — проверяется, что они
 # не ослаблены новым кодом.
 check("сторож сумки этапа 23 не ослаблен",
-      "apply_items" in sources["server.py"] and "grant_gold" in sources["server.py"])
+      "apply_items" in SRC.source("dnd/server.py")
+      and "grant_gold" in SRC.source("dnd/server.py"))
 
 print("\n=== N. клиент правил снаряжения врага не знает")
-with open(os.path.join(ROOT, "ui", "client.py"), encoding="utf-8") as handle:
-    client_source = handle.read()
+client_source = SRC.source("ui/client.py")
 for token in ("BESTIARY", "creature_kit", "LOOT_KIT_CHANCE", "разумный", "зверь"):
     check(f"копии «{token}» в клиенте нет", token not in client_source, token)
 
