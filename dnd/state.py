@@ -63,7 +63,7 @@ item_key = words.item_key
 match_item = words.match_item
 _match_word = words._match_word
 
-# номиналы монет
+# номиналы монет и арифметика суммы
 COPPER = money.COPPER
 SILVER = money.SILVER
 ELECTRUM = money.ELECTRUM
@@ -71,6 +71,10 @@ GOLD = money.GOLD
 PLATINUM = money.PLATINUM
 MONEY_MAX = money.MONEY_MAX
 MONEY_VERSION = money.MONEY_VERSION
+clean_money = money.clean_money
+money_parts = money.money_parts
+money_line = money.money_line
+parse_money = money.parse_money
 
 # каталог предметов
 INVENTORY_LIMIT = catalog.INVENTORY_LIMIT
@@ -259,15 +263,20 @@ REQUIRED = {"round": 1, "story": "Приключение начинается.",
 # ВНИМАНИЕ: dict(PLAYER_DEFAULTS) больше не годится для нового игрока — список inventory
 # оказался бы общим для всех. Заводить игрока только через new_player().
 # ---------------------------------------------------------------------------
-# ДЕНЬГИ (этап 24) переехали в dnd/money.py этапом 36 — там же записано, почему кошелёк
-# хранится целыми медяками и почему поле зовётся gold. Номиналы уехали потому, что от них
-# считаются цены каталога предметов, а каталог уехал в dnd/content/items.py: единицы
-# измерения не могут тянуть за собой файл на семь тысяч строк.
+# ДЕНЬГИ (этап 24) переехали в dnd/money.py: этап 36 увёз номиналы, этап 39 — арифметику
+# суммы (clean_money, money_parts, money_line, parse_money). Там же записано, почему
+# кошелёк хранится целыми медяками и почему поле зовётся gold. Номиналы уехали первыми
+# потому, что от них считаются цены каталога предметов, а каталог уехал в
+# dnd/content/items.py: единицы измерения не могут тянуть за собой файл на семь тысяч
+# строк. Читатели суммы поехали за ними вторым заходом — они отвечают на вопрос «что
+# такое сумма» и ни одной карточки не касаются.
 #
-# Здесь остались ФУНКЦИИ кошелька (clean_money, clean_count, money_parts, money_line,
-# parse_money, а ниже grant_gold и spend_gold): они правят карточку игрока, а карточка
-# живёт здесь. Сами номиналы видны в фасаде наверху файла — то есть по-прежнему ВЫШЕ
-# PLAYER_DEFAULTS, куда MONEY_VERSION входит частью схемы карточки.
+# Здесь остался кошелёк КАРТОЧКИ: split_gold, grant_gold и spend_gold ниже — они правят
+# поле gold живого игрока. Рядом остался clean_count: тело у него близнец clean_money,
+# но чистит он ОПЫТ, а опыт не деньги — миграция единиц (×100 по money_version) его не
+# касается, и уехать вместе с суммой он не может. Сами номиналы видны в фасаде наверху
+# файла — то есть по-прежнему ВЫШЕ PLAYER_DEFAULTS, куда MONEY_VERSION входит частью
+# схемы карточки.
 
 PLAYER_DEFAULTS = {"description": "", "traits": "", "skills": "", "conditions": [], "mood": "",
                    "class_name": "",
@@ -330,74 +339,11 @@ def default_state():
                        "walls": [], "terrain": {}, "units": {}}}
 
 
-def clean_money(value):
-    """Кошелёк игрока: целое число МЕДЯКОВ, не отрицательное. Мусор честно даёт ноль:
-    подсовывать чужую «случайную» сумму из опечатки хуже, чем обнулить."""
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        return 0
-    return min(value, MONEY_MAX)
-
-
 def clean_count(value):
     """Неотрицательное целое с тем же потолком. Для опыта: он не деньги, но чистится так же."""
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         return 0
     return min(value, MONEY_MAX)
-
-
-def money_parts(amount):
-    """Раскладывает медяки на (золотые, серебряные, медные). Без электрума и платины.
-
-    Электрум в 5e существует, но книга сама называет его редким и необязательным, а
-    четыре разряда в строке кошелька читаются хуже трёх. Платина не нужна, пока в игре
-    нет цен в тысячи золотых.
-    """
-    amount = clean_money(amount)
-    gold, rest = divmod(amount, GOLD)
-    silver, copper = divmod(rest, SILVER)
-    return gold, silver, copper
-
-
-def money_line(amount):
-    """Кошелёк словами: «12 зм 5 см». Ноль — «пусто», а не «0 зм».
-
-    Нулевые разряды пропускаются: «12 зм 0 см 3 мм» читается хуже, чем «12 зм 3 мм».
-    Полный ноль называется словом, потому что «0» в интерфейсе выглядит как сбой.
-    """
-    gold, silver, copper = money_parts(amount)
-    parts = [f"{gold} зм" for _ in (1,) if gold]
-    if silver:
-        parts.append(f"{silver} см")
-    if copper:
-        parts.append(f"{copper} мм")
-    return " ".join(parts) if parts else "пусто"
-
-
-def parse_money(text):
-    """Разбирает «5зм», «2 зм 5 см», «50» в медяки. None — не сумма.
-
-    Число без единицы считается ЗОЛОТЫМИ: игрок думает в золоте («хочу продать за 50»),
-    и трактовать это как полсеребряного значило бы удивлять его на первой же сделке.
-    Внутренние медяки — деталь хранения, и в интерфейс она протекать не должна.
-    """
-    raw = _yo(str(text or "")).replace(",", " ").strip()
-    if not raw:
-        return None
-    units = {"зм": GOLD, "gp": GOLD, "з": GOLD, "g": GOLD,
-             "см": SILVER, "sp": SILVER, "с": SILVER, "s": SILVER,
-             "мм": COPPER, "cp": COPPER, "м": COPPER, "c": COPPER,
-             "эм": ELECTRUM, "ep": ELECTRUM, "пм": PLATINUM, "pp": PLATINUM}
-    total = 0
-    found = False
-    for number, unit in re.findall(r"(\d+)\s*([а-яa-z]*)", raw):
-        unit = unit.strip()
-        if unit and unit not in units:
-            return None
-        total += int(number) * units.get(unit, GOLD)
-        found = True
-    if not found:
-        return None
-    return clean_money(total)
 
 
 # Типы событий (этап 14). Слова нарочно непохожие друг на друга: опечатка в «бой» не

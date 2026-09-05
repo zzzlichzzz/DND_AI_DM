@@ -736,62 +736,63 @@ check("надстройка торговли требует объявлять �
       "ТОРГОВЕЦ" in addon and "не сможет ничего" in addon, addon)
 
 print("\n=== T. структурные инварианты денег и склада")
-sources = {}
-for module in ("state.py", "server.py"):
-    with open(os.path.join(ROOT, "dnd", module), encoding="utf-8") as handle:
-        sources[module] = handle.read()
+# Область поиска — РЕЕСТР (обход каталога dnd), а не пара имён файлов. До этапа 39 здесь
+# стоял кортеж ("state.py", "server.py"), и он был безопасен ровно пока кошелёк целиком
+# лежал в state.py. Этап 39 увёз clean_money в dnd/money.py — имя в списке разрешённых
+# ниже стало указывать в файл, которого проверка не читает вовсе, а этап 40 увезёт склад,
+# и «правят только take_stock и add_stock» проверялось бы в двух файлах из двадцати двух.
+# Сторож, читающий один файл, охраняет файл, а не правило (MEASUREMENTS 5.1).
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+from _sources import SRC  # noqa: E402
+
+
+def writers_outside(key, allowed):
+    """Функции всего пакета, которые пишут запись[key] мимо разрешённых. С адресом."""
+    found = []
+    for module, tree in SRC.trees():
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            if node.name in allowed:
+                continue
+            for inner in ast.walk(node):
+                targets = list(inner.targets) if isinstance(inner, ast.Assign) else (
+                    [inner.target] if isinstance(inner, (ast.AugAssign, ast.AnnAssign))
+                    else [])
+                for target in targets:
+                    if isinstance(target, ast.Subscript) \
+                            and isinstance(target.slice, ast.Constant) \
+                            and target.slice.value == key:
+                        found.append(f"{module}:{inner.lineno} в {node.name}")
+    return found
+
 
 # Кошелёк правят только свои функции. Пополнение и списание РАЗДЕЛЕНЫ намеренно:
 # проверка «хватает ли» есть только в spend_gold, и одна функция со знаком позволила бы
 # обойти её отрицательным начислением.
-ALLOWED_GOLD = {"grant_gold", "spend_gold", "clean_money", "normalize", "new_player"}
-offenders = []
-for module, source in sources.items():
-    tree = ast.parse(source, filename=module)
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        if node.name in ALLOWED_GOLD:
-            continue
-        for inner in ast.walk(node):
-            targets = list(inner.targets) if isinstance(inner, ast.Assign) else (
-                [inner.target] if isinstance(inner, (ast.AugAssign, ast.AnnAssign)) else [])
-            for target in targets:
-                if isinstance(target, ast.Subscript) \
-                        and isinstance(target.slice, ast.Constant) \
-                        and target.slice.value == "gold":
-                    offenders.append(f"{module}:{inner.lineno} в {node.name}")
+ALLOWED_GOLD = {"grant_gold", "spend_gold", "normalize", "new_player"}
+offenders = writers_outside("gold", ALLOWED_GOLD)
 check("кошелёк меняют только grant_gold и spend_gold", offenders == [], offenders)
 probe = ast.parse('def f(p):\n    p["gold"] = 1\n')
 check("сама проверка кошелька работоспособна",
       any(isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Subscript)
           and n.targets[0].slice.value == "gold" for n in ast.walk(probe)))
+check("область поиска — весь пакет, а не пара файлов", len(SRC.files()) >= 20,
+      len(SRC.files()))
 
 # Склад меняют только take_stock и add_stock. Иначе очередная команда однажды правила бы
 # count напрямую, и «кончилось» разошлось бы с тем, что видит игрок.
 ALLOWED_STOCK = {"take_stock", "add_stock", "clean_stock", "clean_trader"}
-stock_offenders = []
-for module, source in sources.items():
-    tree = ast.parse(source, filename=module)
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        if node.name in ALLOWED_STOCK:
-            continue
-        for inner in ast.walk(node):
-            targets = list(inner.targets) if isinstance(inner, ast.Assign) else (
-                [inner.target] if isinstance(inner, (ast.AugAssign, ast.AnnAssign)) else [])
-            for target in targets:
-                if isinstance(target, ast.Subscript) \
-                        and isinstance(target.slice, ast.Constant) \
-                        and target.slice.value in ("stock", "count"):
-                    stock_offenders.append(f"{module}:{inner.lineno} в {node.name}")
+stock_offenders = writers_outside("stock", ALLOWED_STOCK) \
+    + writers_outside("count", ALLOWED_STOCK)
 check("склад правят только take_stock и add_stock", stock_offenders == [], stock_offenders)
 
 # Сделки обязаны ходить через единственные пути сумки и кошелька. Если завтра кто-то
 # впишет вещь присваиванием, проверка это назовёт — так уже случилось в этапе 24,
 # когда купленный предмет писался копией probe (поймал stage12).
-tree = ast.parse(sources["server.py"], filename="server.py")
+with open(os.path.join(ROOT, "dnd", "server.py"), encoding="utf-8") as handle:
+    server_source = handle.read()
+tree = ast.parse(server_source, filename="server.py")
 by_name = {node.name: node for node in ast.walk(tree)
            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
 

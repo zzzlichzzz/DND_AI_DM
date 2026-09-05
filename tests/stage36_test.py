@@ -128,8 +128,12 @@ for path, module in MOVED.items():
           len(same) == len(names), sorted(set(names) - set(same)))
 check("каталог отдал ровно 53 имени", len(top_names("dnd/content/items.py")) == 53,
       len(top_names("dnd/content/items.py")))
-check("деньги отдали ровно 7 номиналов", len(top_names("dnd/money.py")) == 7,
-      len(top_names("dnd/money.py")))
+# Одиннадцать, а не семь: этап 36 увёз сюда 7 номиналов, этап 39 добавил 4 читателя суммы
+# (clean_money, money_parts, money_line, parse_money). Число считается ПО ФАКТУ обходом
+# модуля, поэтому проверка краснеет, когда имя пропадает, и требует явного решения, когда
+# прибавляется, — так она и покраснела на этапе 39, что и было её работой.
+check("деньги отдали ровно 11 имён: 7 номиналов и 4 читателя суммы",
+      len(top_names("dnd/money.py")) == 11, len(top_names("dnd/money.py")))
 # Поимённо: список из плана переноса обязан быть видим целиком. Проверка счётом пропустила
 # бы подмену одного имени другим.
 missing = [name for name in CATALOG_NAMES if not hasattr(S, name)]
@@ -191,7 +195,17 @@ def imports_of(path):
 INSIDE = ("state", "config", "rules", "world", "naming", "hexmap", "places", "dnd",
           "content", "items", "server", "prompt", "parse", "net", "google_backend")
 money_imports = imports_of("dnd/money.py")
-check("money.py не зависит ни от одного модуля dnd",
+# ЯВНОЕ множество, а не «нет ничего из INSIDE»: этап 39 привёз в money.py разбор строки
+# игрока (parse_money), а он зовёт _yo из dnd/text.py. Слова «text» в INSIDE не было — на
+# этапе 36 text.py и был самым низом, — и проверка «ни от чего не зависит» прошла бы,
+# ослепнув. Разрешён РОВНО слой буквы, обеими ветками try/except; всё прочее краснеет.
+# Стандартная библиотека из сравнения выбрасывается по sys.stdlib_module_names: «re» —
+# не слой проекта, и перечислять её именами значило бы держать второй список рядом.
+inside_only = {name for name in money_imports
+               if name.split(".")[0] not in sys.stdlib_module_names}
+check("money.py зависит только от слоя слова",
+      inside_only == {".text", "text"}, sorted(money_imports))
+check("money.py не зависит ни от одного модуля dnd выше слоя слова",
       not any(name.strip(".").split(".")[0] in INSIDE for name in money_imports),
       sorted(money_imports))
 text_imports = imports_of("dnd/text.py")

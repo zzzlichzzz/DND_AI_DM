@@ -43,17 +43,19 @@ TARGETS = [
          # вложенные пакеты, но проверка перечисляет имена, а не пакеты, — новый подпакет
          # механик мог бы просочиться мимо старого списка и остаться незамеченным.
          absent=["dnd.config", "dnd.server", "dnd.google_backend", "dnd.world",
-                 "dnd.content", "secrets.json"]),
+                 "dnd.content", "dnd.money", "secrets.json"]),
     # Серверу не нужен tkinter, зато нужны ssl и http.client для Google API.
     dict(name="DND-server", script="server.py", console=True,
          excludes=["tkinter", "unittest", "pydoc", "doctest", "pdb",
                    "lib2to3", "distutils", "setuptools", "pip"],
-          # dnd.world.places, dnd.content.items, dnd.content.bestiary и dnd.content.spells.book
-          # — позитивный контроль подпакетов механик (этапы 35-38): импорты PyInstaller ищет
-          # сам, и если он однажды не увидит вложенный пакет, сервер соберётся молча, а
-          # упадёт уже у хоста — на первом визите места, предмете, враге или заклинании.
+          # dnd.world.places, dnd.content.items, dnd.content.bestiary, dnd.content.spells.book
+          # и dnd.money — позитивный контроль подпакетов и модулей механик (этапы 35-39):
+          # импорты PyInstaller ищет сам, и если он однажды не увидит вложенный пакет,
+          # сервер соберётся молча, а упадёт уже у хоста — на первом визите места,
+          # предмете, враге, заклинании или первой же сумме в кошельке.
           present=["dnd.google_backend", "dnd.world.places", "dnd.content.items",
-                   "dnd.content.bestiary", "dnd.content.spells.book", "diag"],
+                   "dnd.content.bestiary", "dnd.content.spells.book", "dnd.money",
+                   "diag"],
          absent=["secrets.json"]),
 ]
 
