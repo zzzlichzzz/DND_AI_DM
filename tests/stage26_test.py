@@ -60,6 +60,7 @@ os.environ["DND_SECRETS"] = os.path.join(TMP, "no-key.json")
 from dnd import parse as PA, prompt as P, rules as R, state as S  # noqa: E402
 import dnd.server as SRV  # noqa: E402
 from dnd.server import GameServer, enemy_unit_name  # noqa: E402
+from _sources import SRC  # noqa: E402
 
 bad = []
 
@@ -679,16 +680,18 @@ _hit = R.attack_check(player(), 30, ranged=True, rng=type("Rng", (), {
     "randint": staticmethod(lambda low, high: 2)})())
 check("в результате броска есть modifier и нет bonus",
       "modifier" in _hit and "bonus" not in _hit, sorted(_hit))
-with open(os.path.join(ROOT, "dnd", "server.py"), encoding="utf-8") as handle:
-    server_source = handle.read()
+server_source = SRC.source("dnd/server.py")
 check("сервер нигде не читает несуществующий ключ bonus у броска",
       "attack']['bonus'" not in server_source and 'attack"]["bonus"' not in server_source)
 
 
 print("\n=== S. структурные инварианты этапа")
-server_tree = ast.parse(server_source, filename="server.py")
-with open(os.path.join(ROOT, "dnd", "state.py"), encoding="utf-8") as handle:
-    state_source = handle.read()
+# Область поиска — весь пакет через реестр (tests/_sources.py). Раньше здесь читались два
+# файла по именам, и проверка «regen_mana объявлен в состоянии» после переезда манны в
+# dnd/content/spells/mana.py не покраснела бы, а ослепла: объявления в state.py больше нет
+# по другой причине, и подстановка нового имени файла превратила бы правило про весь пакет
+# в правило про один модуль.
+server_tree = SRC.tree("dnd/server.py")
 
 # Единственный путь в state["traders"]: обе дороги (команда хоста и блок рассказчика)
 # идут через open_trader. Второй путь раскладывал бы полку по своим законам.
@@ -714,9 +717,12 @@ _guard_line = next(index for index, line in enumerate(server_source.splitlines()
 check("и он стоит ПОД проверкой боя, а не рядом с ней",
       _guard_line < _roll_line < _guard_line + 6, (_guard_line, _roll_line))
 
-# Манна пополняется единственной функцией: потолок пула живёт в одном месте.
-check("regen_mana объявлен в состоянии, а не в сервере",
-      "def regen_mana" in state_source and "def regen_mana" not in server_source)
+# Манна пополняется единственной функцией: потолок пула живёт в одном месте. Где именно
+# объявлена функция — не часть правила, поэтому спрашиваем реестр, а не файл: манна с
+# этапа 38 живёт в dnd/content/spells/mana.py, и правило от этого не изменилось.
+check("возврат манны объявлен в пакете ровно один раз, и не в сервере",
+      SRC.defs("regen_mana") == 1 and "def regen_mana" not in server_source,
+      SRC.module_of("regen_mana"))
 check("и зовётся из сервера один раз", server_source.count("regen_mana(") == 1,
       server_source.count("regen_mana("))
 
@@ -752,9 +758,8 @@ check("снимок снят до обнуления round_origin", 0 < _snap < 
 
 
 print("\n=== T. клиент: кошелёк на виду всегда")
-with open(os.path.join(ROOT, "ui", "client.py"), encoding="utf-8") as handle:
-    client_source = handle.read()
-client_tree = ast.parse(client_source, filename="client.py")
+client_source = SRC.source("ui/client.py")
+client_tree = SRC.tree("ui/client.py")
 check("строка кошелька печатается без условия на «пусто»",
       'purse != "пусто"' not in client_source and "кошель:" in client_source)
 check("умолчание — слово «пусто» от клиента, а не пустая строка",

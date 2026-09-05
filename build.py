@@ -48,12 +48,12 @@ TARGETS = [
     dict(name="DND-server", script="server.py", console=True,
          excludes=["tkinter", "unittest", "pydoc", "doctest", "pdb",
                    "lib2to3", "distutils", "setuptools", "pip"],
-          # dnd.world.places, dnd.content.items и dnd.content.bestiary — позитивный контроль
-          # подпакетов механик (этапы 35-37): импорты PyInstaller ищет сам, и если он однажды
-          # не увидит вложенный пакет, сервер соберётся молча, а упадёт уже у хоста — на
-          # первом визите места, на первом предмете или на первом враге, то есть сразу.
+          # dnd.world.places, dnd.content.items, dnd.content.bestiary и dnd.content.spells.book
+          # — позитивный контроль подпакетов механик (этапы 35-38): импорты PyInstaller ищет
+          # сам, и если он однажды не увидит вложенный пакет, сервер соберётся молча, а
+          # упадёт уже у хоста — на первом визите места, предмете, враге или заклинании.
           present=["dnd.google_backend", "dnd.world.places", "dnd.content.items",
-                   "dnd.content.bestiary", "diag"],
+                   "dnd.content.bestiary", "dnd.content.spells.book", "diag"],
          absent=["secrets.json"]),
 ]
 

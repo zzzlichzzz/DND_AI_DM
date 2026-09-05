@@ -271,10 +271,23 @@ async def scenario():
         # остальное обязано быть собрано игрой.
         check("ремесло опознано таблицей, а не оставлено словом модели",
               record["trade"] in S.TRADES, record["trade"])
-        check("полка собрана кодом по ремеслу",
-              [line["name"] for line in record["stock"]]
-              == [name for name, _count in S.TRADE_STOCK[record["trade"]]],
-              [line["name"] for line in record["stock"]])
+        # Здесь стояла неверная мерка, а не дефект кода: полка сравнивалась с одним
+        # базовым списком TRADE_STOCK, а этап 30 добавил добор из TRADE_EXTRA до потолка
+        # по размеру поселения (town_stock_limit), и у кузнеца в безымянном поселении на
+        # полке 12 позиций, а не три. Проверку писал живой замер этапа 26, добор пришёл
+        # позже — этапом 30, и с тех пор она краснела зря. Смысл сохранён: полку
+        # собирает КОД по ремеслу, а модель называет только два слова.
+        shelf = [line["name"] for line in record["stock"]]
+        base = [name for name, _count in S.TRADE_STOCK[record["trade"]]]
+        extra = {name for name, _count in S.TRADE_EXTRA.get(record["trade"]) or ()}
+        stray = [name for name in shelf if name not in set(base) | extra]
+        check("полка начинается с обязательного набора ремесла",
+              shelf[:len(base)] == base, shelf)
+        check("полка собрана кодом по ремеслу: ни одной вещи мимо таблиц",
+              bool(shelf) and not stray, stray or shelf)
+        check("полка не выше потолка поселения",
+              len(shelf) <= S.town_stock_limit(srv.state.get("town")),
+              (len(shelf), S.town_stock_limit(srv.state.get("town"))))
         check("город и место взяты из МЕСТО сцены, а не из блока",
               record["city"] == S.place_city(srv.state["place"]), record["city"])
         check("лавка записана в журнал отряда: потерять торговца нельзя",
