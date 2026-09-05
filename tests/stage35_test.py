@@ -102,7 +102,10 @@ for path, module in MOVED.items():
             if hasattr(S, name) and getattr(S, name) is getattr(module, name)]
     check(f"{path}: все имена видны в state тем же объектом",
           len(same) == len(names), sorted(set(names) - set(same)))
-check("перенесено 58 имён", len(moved_names) == 58, len(moved_names))
+check("перенесено 60 имён", len(moved_names) == 60, len(moved_names))
+# Было 58: этап 36 опустил в слой слова ещё два имени — match_item и _match_word. Число
+# здесь считается по ФАКТУ (имена верхнего уровня четырёх модулей), а не по списку, и
+# растёт вместе с ними: важно, чтобы имена не ПРОПАДАЛИ незамеченными.
 # Фасад — присваивание, а не второе объявление. Реэкспорт не второй путь, а та же дверь
 # под старой вывеской, и SRC.defs обязан считать его нулём.
 for name in ("visit_place", "clean_place", "hex_step", "item_key"):

@@ -39,6 +39,7 @@ os.environ["DND_SECRETS"] = os.path.join(TMP, "no-key.json")
 
 from dnd import prompt as P, rules as R, state as S  # noqa: E402
 from dnd.server import GameServer, PROTO_VERSION  # noqa: E402
+from _sources import SRC  # noqa: E402
 
 bad = []
 
@@ -619,16 +620,14 @@ asyncio.run(scenario())
 print("\n=== I. структурные инварианты одного хранилища")
 # Второго пути в сумку нет: и заряды, и пределы живут в apply_items. Проверяются
 # ИСХОДНИКИ через ast, потому что поведение здесь молчит до первой полной сумки.
-sources = {}
-for module in ("state.py", "server.py", "prompt.py", "google_backend.py"):
-    path = os.path.join(ROOT, "dnd", module)
-    with open(path, encoding="utf-8") as handle:
-        sources[module] = handle.read()
+# Область — ВЕСЬ пакет через реестр tests/_sources.py: до этапа 36 здесь стоял кортеж
+# четырёх имён файлов, и переезд каталога в dnd/content/items.py такую проверку не
+# уронил бы, а ослепил.
 # Слово gear должно остаться ТОЛЬКО в комментариях миграции и истории. Живого кода,
 # читающего второе хранилище, быть не может: иначе оно вернётся через чёрный ход.
 alive_gear = []
-for module, source in sources.items():
-    tree = ast.parse(source, filename=module)
+for module, tree in SRC.trees():
+    source = SRC.source(module)
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and node.value == "gear":
             # Единственное законное упоминание — снос поля при миграции (pop/get в
@@ -640,12 +639,12 @@ for module, source in sources.items():
             alive_gear.append(f"{module}:{node.lineno}")
 check("живого кода про поле gear не осталось", alive_gear == [], alive_gear)
 check("миграция gear при этом НА МЕСТЕ: старый сейв ещё существует",
-      'player.pop("gear", None)' in sources["state.py"])
+      SRC.count('player.pop("gear", None)') == 1,
+      SRC.count('player.pop("gear", None)'))
 # Заряды тратит только spend_item: две копии «уменьшить и, если ноль, удалить» однажды
 # разошлись бы, и склянка стала бы бесконечной.
 uses_writers = []
-for module, source in sources.items():
-    tree = ast.parse(source, filename=module)
+for module, tree in SRC.trees():
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue

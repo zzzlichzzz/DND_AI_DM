@@ -17,6 +17,7 @@ state.py, это работало. Но стоит вынести функцию
     SRC.defs("visit_place") == 1          # объявлений во всём пакете dnd
     SRC.count("_is_schema_word(") == 2    # вхождений подстроки во всём пакете
     "fill_map_gaps" in SRC.calls_in("visit_place")
+    SRC.callers_of("size_fits") == {"equip_item"}
     SRC.writers_of("cell") == {...}
     SRC.module_of("visit_place") == "dnd/world/places.py"
     SRC.source("ui/client.py")            # отдельный файл вне пакета
@@ -131,6 +132,26 @@ class _Sources(object):
                     elif isinstance(target, ast.Attribute):
                         called.add(target.attr)
         return called
+
+    def callers_of(self, name):
+        """Функции, которые зовут name где-нибудь в области поиска. Обратная сторона
+        calls_in: там «кого зовёт эта функция», здесь «кто зовёт эту». Нужна правилам
+        вида «мерку проверяет ровно одно место»: имя файла в такой проверке лишнее —
+        правило про единственность вызова во всём пакете, а не в одном модуле."""
+        callers = set()
+        for _, tree in self.trees():
+            for node in ast.walk(tree):
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                for inner in ast.walk(node):
+                    if not isinstance(inner, ast.Call):
+                        continue
+                    target = inner.func
+                    if isinstance(target, ast.Name) and target.id == name:
+                        callers.add(node.name)
+                    elif isinstance(target, ast.Attribute) and target.attr == name:
+                        callers.add(node.name)
+        return callers
 
     def writers_of(self, key):
         """Функции, которые пишут запись[key] = ... где-нибудь в области поиска."""

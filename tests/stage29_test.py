@@ -41,6 +41,7 @@ os.environ["DND_SECRETS"] = os.path.join(TMP, "no-key.json")
 
 from dnd import rules as R, state as S  # noqa: E402
 from dnd.server import COMMAND_META, GameServer, HELP_TEXT, PROTO_VERSION  # noqa: E402
+from _sources import SRC  # noqa: E402
 
 bad = []
 
@@ -326,18 +327,17 @@ asyncio.run(punch_scenarios())
 
 
 print("\n=== F. структурные инварианты")
-with open(os.path.join(ROOT, "dnd", "state.py"), encoding="utf-8") as handle:
-    state_source = handle.read()
-with open(os.path.join(ROOT, "dnd", "server.py"), encoding="utf-8") as handle:
-    server_source = handle.read()
-with open(os.path.join(ROOT, "ui", "client.py"), encoding="utf-8") as handle:
-    client_source = handle.read()
+# Исходники берём из реестра, а не открываем по имени: перенос механики в подпакет
+# (этапы 35-36) не должен превращать проверку «путь один» в проверку одного файла.
+state_source = SRC.source("dnd/state.py")
+server_source = SRC.source("dnd/server.py")
+client_source = SRC.source("ui/client.py")
 
 # Удар остаётся ОДНИМ путём. Вторая реализация «удара кулаком» рядом с обычным ударом —
 # ровно тот дефект, из-за которого реакция не работала четыре этапа (MEASUREMENTS, 26).
 check("resolve_attack по-прежнему единственный расчёт удара",
-      state_source.count("def resolve_attack") == 1
-      and "def resolve_unarmed" not in state_source)
+      SRC.defs("resolve_attack") == 1 and SRC.count("def resolve_unarmed") == 0,
+      SRC.defs("resolve_attack"))
 check("attack_cmd один, и /punch зовёт его же",
       server_source.count("async def attack_cmd") == 1
       and "await self.attack_cmd(writer, name, argument, unarmed=True)" in server_source)
@@ -345,18 +345,20 @@ check("deal_attack тоже один",
       server_source.count("async def deal_attack") == 1)
 # Слот оружия читается через attack_weapon, а не четырьмя независимыми чтениями: иначе
 # признак «бью рукой» можно забыть в одном из них, и попадание посчитается мечом, а урон
-# кулаком.
-state_tree = ast.parse(state_source, filename="state.py")
+# кулаком. Ищем по ВСЕМУ пакету: SLOT_WEAPON с этапа 36 живёт в dnd/content/items.py, и
+# новое чтение слота могло бы появиться рядом с ним, а не в state.py.
+state_tree = SRC.tree("dnd/state.py")
 weapon_readers = set()
-for node in ast.walk(state_tree):
-    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        continue
-    for inner in ast.walk(node):
-        if isinstance(inner, ast.Call) and isinstance(inner.func, ast.Name) \
-                and inner.func.id == "worn_info" and len(inner.args) >= 2 \
-                and isinstance(inner.args[1], ast.Name) \
-                and inner.args[1].id == "SLOT_WEAPON":
-            weapon_readers.add(node.name)
+for _path, _tree in SRC.trees():
+    for node in ast.walk(_tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for inner in ast.walk(node):
+            if isinstance(inner, ast.Call) and isinstance(inner.func, ast.Name) \
+                    and inner.func.id == "worn_info" and len(inner.args) >= 2 \
+                    and isinstance(inner.args[1], ast.Name) \
+                    and inner.args[1].id == "SLOT_WEAPON":
+                weapon_readers.add(node.name)
 check("слот оружия для БОЕВЫХ чисел читает только attack_weapon",
       weapon_readers == {"attack_weapon", "player_ranged", "weapon_ammo", "attacks_view"},
       sorted(weapon_readers))

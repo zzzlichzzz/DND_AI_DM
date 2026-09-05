@@ -54,3 +54,48 @@ def item_key(text):
     """
     letters = "".join(char if char.isalnum() or char.isspace() else " " for char in _yo(text))
     return tuple(_item_stem(word) for word in letters.split())
+
+
+# Наведение по слову ниже — тоже работа со словом, а не с сумкой и не с каталогом
+# (этап 36). match_item получает СПИСОК названий и возвращает индекс: чей это список —
+# сумка игрока, витрина торговца или ключи каталога, — ему неизвестно и неважно.
+# _match_word таким же образом выбирает слово из таблицы синонимов. Пока они лежали
+# в state.py, каталогу предметов пришлось бы звать состояние партии наверх ради двух
+# функций, которые о партии ничего не знают.
+def match_item(raw, items):
+    """Индекс предмета в сумке или None. Лестница: точно, по основам, по началу названия.
+
+    На каждой ступени нужен единственный кандидат — как в match_name. Но однозначность
+    считается по РАЗНЫМ ключам, а не по числу совпадений: два одинаковых факела это один
+    предмет в двух экземплярах, а «зелье» при «зелье лечения» и «зелье силы» — настоящая
+    двусмысленность, и угадывать её нельзя.
+    """
+    items = [text for text in items if isinstance(text, str)]
+    target = " ".join(str(raw).split()).casefold()
+    if not target or not items:
+        return None
+    exact = [index for index, text in enumerate(items) if text.casefold() == target]
+    if exact:
+        return exact[0]
+    key = item_key(target)
+    if not key:
+        return None
+    same = [index for index, text in enumerate(items) if item_key(text) == key]
+    if same:
+        return same[0]
+    starts = [index for index, text in enumerate(items) if item_key(text)[:len(key)] == key]
+    if len({item_key(items[index]) for index in starts}) == 1:
+        return starts[0]
+    return None
+
+
+def _match_word(text, table, default):
+    """Слово из таблицы синонимов по свободному тексту. Неизвестное — default."""
+    folded = _yo(str(text or "")).lower()
+    if not folded.strip():
+        return default
+    for key, synonyms in table.items():
+        for word in synonyms:
+            if _yo(word) in folded:
+                return key
+    return default

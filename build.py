@@ -39,19 +39,20 @@ TARGETS = [
          # отрисовки исчезает бесследно — именно так NameError в анимации карты
          # прожил незамеченным целую сессию.
          present=["ui.client", "diag"],
-         # dnd.world в списке с этапа 35: исключение "dnd" убирает и вложенные пакеты,
-         # но проверка перечисляет имена, а не пакеты, — новый подпакет механик мог бы
-         # просочиться мимо старого списка и остаться незамеченным.
+         # dnd.world и dnd.content в списке с этапов 35-36: исключение "dnd" убирает и
+         # вложенные пакеты, но проверка перечисляет имена, а не пакеты, — новый подпакет
+         # механик мог бы просочиться мимо старого списка и остаться незамеченным.
          absent=["dnd.config", "dnd.server", "dnd.google_backend", "dnd.world",
-                 "secrets.json"]),
+                 "dnd.content", "secrets.json"]),
     # Серверу не нужен tkinter, зато нужны ssl и http.client для Google API.
     dict(name="DND-server", script="server.py", console=True,
          excludes=["tkinter", "unittest", "pydoc", "doctest", "pdb",
                    "lib2to3", "distutils", "setuptools", "pip"],
-          # dnd.world.places — позитивный контроль подпакета механик (этап 35):
-          # импорты PyInstaller ищет сам, и если он однажды не увидит вложенный пакет,
-          # сервер соберётся молча, а упадёт уже у хоста на первом визите места.
-          present=["dnd.google_backend", "dnd.world.places", "diag"],
+          # dnd.world.places и dnd.content.items — позитивный контроль подпакетов механик
+          # (этапы 35-36): импорты PyInstaller ищет сам, и если он однажды не увидит
+          # вложенный пакет, сервер соберётся молча, а упадёт уже у хоста — на первом
+          # визите места или на первом же предмете, то есть сразу.
+          present=["dnd.google_backend", "dnd.world.places", "dnd.content.items", "diag"],
          absent=["secrets.json"]),
 ]
 

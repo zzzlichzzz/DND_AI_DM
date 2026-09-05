@@ -42,6 +42,7 @@ os.environ["DND_SECRETS"] = os.path.join(TMP, "no-key.json")
 
 from dnd import prompt as P, state as S  # noqa: E402
 from dnd.server import COMMAND_META, GameServer, HELP_TEXT, PROTO_VERSION  # noqa: E402
+from _sources import SRC  # noqa: E402
 
 bad = []
 
@@ -190,22 +191,13 @@ check("свой доспех человеку по-прежнему по мер�
       S.equip_item(human, "кольчуга")["ok"] and S.worn_name(human, S.SLOT_ARMOR) == "кольчуга")
 # Проверка стоит в equip_item, а не в командах: иначе доспех великана однажды надели бы
 # стартовым набором в normalize, минуя все фразы отказа.
-sources = {}
-for module in ("state.py", "server.py"):
-    with open(os.path.join(ROOT, "dnd", module), encoding="utf-8") as handle:
-        sources[module] = handle.read()
-size_checkers = []
-for module, source in sources.items():
-    tree = ast.parse(source, filename=module)
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        for inner in ast.walk(node):
-            if isinstance(inner, ast.Call) and isinstance(inner.func, ast.Name) \
-                    and inner.func.id == "size_fits":
-                size_checkers.append(f"{module}:{node.name}")
+# Ищем по ВСЕМУ пакету через реестр: этап 36 увёз size_fits в dnd/content/items.py, и
+# проверка, привязанная к имени файла, охраняла бы файл, а не правило.
+size_checkers = SRC.callers_of("size_fits")
 check("мерку проверяет ровно одно место — путь надевания",
-      size_checkers == ["state.py:equip_item"], size_checkers)
+      size_checkers == {"equip_item"}, sorted(size_checkers))
+check("и объявление мерки в пакете одно",
+      SRC.defs("size_fits") == 1, SRC.defs("size_fits"))
 
 print("\n=== D. смена мерки снимает то, что стало не по размеру")
 grown = hero("доспех великана", size="великан")
@@ -256,7 +248,7 @@ check("а у великана тот же сейв остаётся надеты
           S.SLOT_ARMOR) == "доспех великана")
 # Порядок обязателен: по неубранному полю размера великан в своём доспехе разоблачался
 # бы как человек. Проверяется тем же способом, что «слоты после сумки».
-body = ast.parse(sources["state.py"], filename="state.py")
+body = SRC.tree("dnd/state.py")
 normalize_node = next(node for node in ast.walk(body)
                       if isinstance(node, ast.FunctionDef) and node.name == "normalize")
 order = []
@@ -490,7 +482,7 @@ check("завоз ремесло не пересматривает: склад �
 check("stock_trade устойчив к мусору вместо записи", S.stock_trade(None) == [])
 # Полки собирает ТОТ ЖЕ add_stock, что продажа игрока: второй путь пополнения разошёлся
 # бы с первым в потолках TRADER_STOCK_MAX и TRADER_COUNT_MAX.
-stock_node = next(node for node in ast.walk(ast.parse(sources["state.py"]))
+stock_node = next(node for node in ast.walk(SRC.tree("dnd/state.py"))
                   if isinstance(node, ast.FunctionDef) and node.name == "stock_trade")
 check("набор ремесла ложится через add_stock, а не пишет склад сам",
       "add_stock" in {inner.func.id for inner in ast.walk(stock_node)
@@ -561,7 +553,7 @@ async def scenario():
           torch is not None and torch["damaged"] is False, torch)
     # Порча идёт через apply_items признаком дельты: своей «положить трофей» нет,
     # иначе путь в сумку раздвоился бы.
-    hand_node = next(node for node in ast.walk(ast.parse(sources["server.py"]))
+    hand_node = next(node for node in ast.walk(SRC.tree("dnd/server.py"))
                      if isinstance(node, ast.FunctionDef) and node.name == "hand")
     check("трофей кладётся тем же apply_items, что покупка и передача",
           "apply_items" in {inner.func.id for inner in ast.walk(hand_node)

@@ -43,6 +43,7 @@ os.environ["DND_SECRETS"] = os.path.join(TMP, "no-key.json")
 
 from dnd import prompt as P, rules as R, state as S  # noqa: E402
 from dnd.server import COMMAND_META, GameServer, HELP_TEXT, PROTO_VERSION  # noqa: E402
+from _sources import SRC  # noqa: E402
 
 bad = []
 
@@ -695,10 +696,9 @@ check("скорость юнитов игроков синхронизирует
       ["battle"]["units"]["Аня"]["speed"] == 4)
 
 print("\n=== S. структурные инварианты: слот правят только свои функции")
-sources = {}
-for module in ("state.py", "server.py"):
-    with open(os.path.join(ROOT, "dnd", module), encoding="utf-8") as handle:
-        sources[module] = handle.read()
+# Область — ВЕСЬ пакет через реестр: этап 36 увёз слоты и каталог в dnd/content/items.py,
+# и проверка по кортежу («state.py», «server.py») с этого дня охраняла бы два файла
+# вместо правила.
 
 # Слот заполняется ТОЛЬКО через equip_item/unequip_item и чинится clean_equipped.
 # Иначе очередная команда однажды впишет вещь напрямую, и КД, урон и скорость разойдутся
@@ -710,8 +710,7 @@ for module in ("state.py", "server.py"):
 ALLOWED_EQUIP = {"equip_item", "unequip_item", "clean_equipped", "normalize",
                  "new_player", "set_size"}
 offenders = []
-for module, source in sources.items():
-    tree = ast.parse(source, filename=module)
+for module, tree in SRC.trees():
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
@@ -731,7 +730,7 @@ check("сама проверка слотов работоспособна",
       any(isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Subscript)
           and n.targets[0].slice.value == "equipped" for n in ast.walk(probe)))
 
-tree = ast.parse(sources["server.py"], filename="server.py")
+tree = SRC.tree("dnd/server.py")
 by_name = {node.name: node for node in ast.walk(tree)
            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
 
@@ -754,14 +753,24 @@ check("выстрел тратит боеприпас через spend_item, а 
       {"weapon_ammo", "spend_item"} <= calls_of("attack_cmd"),
       sorted(calls_of("attack_cmd")))
 # КД считается в ОДНОМ месте. Если второе появится, «10 +» всплывёт вне armor_class.
-extra_ac = [f"state.py:{node.lineno}"
-            for node in ast.walk(ast.parse(sources["state.py"], filename="state.py"))
+# Область поиска — весь пакет: с этапа 36 поле dex_max описано в dnd/content/items.py, и
+# новый счёт КД мог бы поселиться там же. Записи каталога под проверку не попадают: она
+# смотрит ВНУТРЬ функций, а ITEM_CATALOG — присваивание верхнего уровня.
+# armor_ac_text в сервере разрешён поимённо: он не считает КД, а печатает игроку словами
+# «ЛОВ не выше +2» из записи доспеха. Это вывод, а не арифметика, и обходить его через
+# armor_class нечем — тот возвращает одно число.
+AC_READERS = ("armor_class", "armor_ac_text")
+extra_ac = [f"{module}:{node.lineno}"
+            for module, tree in SRC.trees()
+            for node in ast.walk(tree)
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name not in ("armor_class",)
+            and node.name not in AC_READERS
             and any(isinstance(inner, ast.Constant) and inner.value == "dex_max"
                     for inner in ast.walk(node))]
 check("правило Ловкости в доспехе читается только в armor_class", extra_ac == [],
       extra_ac)
+check("и сам счёт КД в пакете один", SRC.defs("armor_class") == 1,
+      SRC.defs("armor_class"))
 
 print("\n=== T. клиент: подписи, протокол и никакого каталога")
 with open(os.path.join(ROOT, "ui", "client.py"), encoding="utf-8") as handle:
