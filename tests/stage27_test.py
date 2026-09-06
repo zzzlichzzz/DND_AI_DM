@@ -460,13 +460,19 @@ check("обёртка снимает флаг в finally, а не в удачн�
 check("снятие идёт по признаку владения, а не по чтению флага",
       "if acquired and self.resolving" in server_source)
 # Обрезка мирного урона живёт в состоянии, а не в сервере: правило — там же, где apply_hp.
+# С этапа 43 правило переехало в dnd/vitals.py вместе с apply_hp; сторож переведён
+# с чтения state.py текстом на реестр (MEASUREMENTS 5.1): держится за правило
+# «объявлено один раз и не в сервере», а не за конкретный файл.
 check("предел мирного урона объявлен в состоянии",
-      "def cap_peace_damage" in state_source
-      and "def cap_peace_damage" not in server_source)
+      SRC.defs("cap_peace_damage") == 1
+      and SRC.module_of("cap_peace_damage") != "dnd/server.py",
+      (SRC.defs("cap_peace_damage"), SRC.module_of("cap_peace_damage")))
 check("и зовётся из сервера один раз",
       server_source.count("cap_peace_damage(") == 1,
       server_source.count("cap_peace_damage("))
-check("доля запаса — одна константа", "PEACE_DAMAGE_SHARE" in state_source)
+check("доля запаса — одна константа",
+      SRC.module_of("PEACE_DAMAGE_SHARE") == "dnd/vitals.py",
+      SRC.module_of("PEACE_DAMAGE_SHARE"))
 # Единственный путь применения дельт рассказчика остался единственным.
 check("apply_scene_hp зовётся из одного места",
       server_source.count("self.apply_scene_hp(") == 1,
