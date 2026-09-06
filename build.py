@@ -39,28 +39,31 @@ TARGETS = [
          # отрисовки исчезает бесследно — именно так NameError в анимации карты
          # прожил незамеченным целую сессию.
          present=["ui.client", "diag"],
-          # dnd.world и dnd.content в списке с этапов 35-36: исключение "dnd" убирает и
-          # вложенные пакеты, но проверка перечисляет имена, а не пакеты, — новый подпакет
-          # механик мог бы просочиться мимо старого списка и остаться незамеченным. То же
-           # и с модулями механик верхнего уровня: dnd.money (этап 39), dnd.trade (этап 40),
-           # dnd.journal (этап 41), dnd.effects (этап 42), dnd.vitals (этап 43).
-           absent=["dnd.config", "dnd.server", "dnd.google_backend", "dnd.world",
-                   "dnd.content", "dnd.money", "dnd.trade", "dnd.journal", "dnd.effects",
-                   "dnd.vitals", "secrets.json"]),
+           # dnd.world и dnd.content в списке с этапов 35-36: исключение "dnd" убирает и
+           # вложенные пакеты, но проверка перечисляет имена, а не пакеты, — новый подпакет
+           # механик мог бы просочиться мимо старого списка и остаться незамеченным. То же
+            # и с модулями механик верхнего уровня: dnd.money (этап 39), dnd.trade (этап 40),
+            # dnd.journal (этап 41), dnd.effects (этап 42), dnd.vitals (этап 43),
+            # dnd.battle (этап 44).
+            absent=["dnd.config", "dnd.server", "dnd.google_backend", "dnd.world",
+                    "dnd.content", "dnd.money", "dnd.trade", "dnd.journal", "dnd.effects",
+                    "dnd.vitals", "dnd.battle", "secrets.json"]),
     # Серверу не нужен tkinter, зато нужны ssl и http.client для Google API.
     dict(name="DND-server", script="server.py", console=True,
          excludes=["tkinter", "unittest", "pydoc", "doctest", "pdb",
                    "lib2to3", "distutils", "setuptools", "pip"],
-           # dnd.world.places, dnd.content.items, dnd.content.bestiary, dnd.content.spells.book,
-           # dnd.money, dnd.trade, dnd.journal, dnd.effects и dnd.vitals — позитивный контроль
-           # подпакетов и модулей механик (этапы 35-43): импорты PyInstaller ищет сам, и если он
-           # однажды не увидит вложенный пакет, сервер соберётся молча, а упадёт уже у хоста — на
-           # первом визите места, предмете, враге, заклинании, первой сумме в кошельке,
-           # первой лавке, первой записи в журнале отряда, первом наложенном эффекте
-           # или первом спасброске смерти.
-           present=["dnd.google_backend", "dnd.world.places", "dnd.content.items",
-                    "dnd.content.bestiary", "dnd.content.spells.book", "dnd.money",
-                    "dnd.trade", "dnd.journal", "dnd.effects", "dnd.vitals", "diag"],
+            # dnd.world.places, dnd.content.items, dnd.content.bestiary, dnd.content.spells.book,
+            # dnd.money, dnd.trade, dnd.journal, dnd.effects, dnd.vitals и dnd.battle —
+            # позитивный контроль подпакетов и модулей механик (этапы 35-44): импорты
+            # PyInstaller ищет сам, и если он однажды не увидит вложенный пакет, сервер
+            # соберётся молча, а упадёт уже у хоста — на первом визите места, предмете,
+            # враге, заклинании, первой сумме в кошельке, первой лавке, первой записи
+            # в журнале отряда, первом наложенном эффекте, первом спасброске смерти
+            # или первом построении поля боя.
+            present=["dnd.google_backend", "dnd.world.places", "dnd.content.items",
+                     "dnd.content.bestiary", "dnd.content.spells.book", "dnd.money",
+                     "dnd.trade", "dnd.journal", "dnd.effects", "dnd.vitals",
+                     "dnd.battle", "diag"],
          absent=["secrets.json"]),
 ]
 

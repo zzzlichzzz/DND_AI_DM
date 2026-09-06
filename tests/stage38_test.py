@@ -111,7 +111,7 @@ MOVED = {
 # нет не случайно: этап 42 увёз его в dnd/effects.py вместе с остальными правилами записи
 # эффектов, и проверка ниже подтверждает новый дом, а не молчит о нём.
 STAYED = ["cast_spell", "sync_derived", "roll_damage", "area_cells",
-          "units_in_area", "action_budget", "suggest_grid", "attacks_view"]
+          "units_in_area", "action_budget", "attacks_view"]
 
 
 print("=== A. фасад state.py ведёт к пакету заклинаний")
@@ -252,6 +252,9 @@ for name in STAYED:
 # охранял форму записи, а не правило (урок MEASUREMENTS 5.1): переведён на новый дом.
 check("add_condition живёт в dnd/effects.py (перенос этапа 42)",
       SRC.module_of("add_condition") == "dnd/effects.py", SRC.module_of("add_condition"))
+# Этап 44: suggest_grid переехал в dnd/battle/field.py — тот же случай, что и add_condition.
+check("suggest_grid живёт в dnd/battle/field.py (перенос этапа 44)",
+      SRC.module_of("suggest_grid") == "dnd/battle/field.py", SRC.module_of("suggest_grid"))
 # cast_spell правит карточку, поэтому и остался: он зовёт снятие манны, бросок и состояние.
 casting = SRC.calls_in("cast_spell")
 check("применение зовёт проверку права, бросок урона и состояние",

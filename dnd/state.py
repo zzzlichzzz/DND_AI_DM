@@ -26,6 +26,7 @@ try:
     from . import journal
     from . import effects
     from . import vitals
+    from .battle import field, geometry
 except ImportError:
     import config
     import rules
@@ -39,6 +40,7 @@ except ImportError:
     import journal
     import effects
     import vitals
+    import battle.field as field, battle.geometry as geometry
 
 # ---------------------------------------------------------------------------
 # ФАСАД ПЕРЕНЕСЁННЫХ МЕХАНИК (этапы 35-42). Карта края и память мест живут в dnd/world,
@@ -342,6 +344,33 @@ apply_death_save = vitals.apply_death_save
 _raise_from_dying = vitals._raise_from_dying
 stabilize = vitals.stabilize
 set_hp = vitals.set_hp
+
+# поле боя: геометрия клеток и построение арены (этап 44)
+_cell_key = geometry._cell_key
+is_wall = geometry.is_wall
+cell_distance = geometry.cell_distance
+line_cells = geometry.line_cells
+has_line_of_sight = geometry.has_line_of_sight
+BATTLE_DEFAULT_SPEED = field.BATTLE_DEFAULT_SPEED
+BATTLE_MAX_SIZE = field.BATTLE_MAX_SIZE
+MOVE_CELL_TAKEN = field.MOVE_CELL_TAKEN
+BATTLE_START_X = field.BATTLE_START_X
+BATTLE_MIN_ENEMY_GAP = field.BATTLE_MIN_ENEMY_GAP
+BATTLE_MAX_ENEMY_GAP = field.BATTLE_MAX_ENEMY_GAP
+BATTLE_GRID_MIN = field.BATTLE_GRID_MIN
+BATTLE_GRID_MAX = field.BATTLE_GRID_MAX
+MAP_WALL_SHARE_MAX = field.MAP_WALL_SHARE_MAX
+MAP_UNIT_FREE_CELLS = field.MAP_UNIT_FREE_CELLS
+MAP_BUILD_ATTEMPTS = field.MAP_BUILD_ATTEMPTS
+_regions = field._regions
+carve_paths = field.carve_paths
+free_neighbours = field.free_neighbours
+clear_breathing_room = field.clear_breathing_room
+units_connected = field.units_connected
+player_start_cells = field.player_start_cells
+suggest_grid = field.suggest_grid
+_free_cell_away = field._free_cell_away
+default_battle = field.default_battle
 
 # журнал знаний: запись, склейка пересказов и приватность
 KNOWLEDGE_LIMIT = journal.KNOWLEDGE_LIMIT
@@ -1197,391 +1226,6 @@ def armor_class(player):
                        for entry in clean_conditions((player or {}).get("conditions")))
     return base + (2 if spell_shield else 0)
 
-
-# Тактическая карта (этап 18). Координаты [x, y], начало [0, 0].
-BATTLE_DEFAULT_SPEED = 6
-BATTLE_MAX_SIZE = 50
-# Отказ «клетка занята» — КОД, а не фраза: сервер по нему решает, стоит ли повторить
-# ход после того, как сдвинулся сосед. Остальные отказы (стена, далеко) окончательны,
-# и различать их по тексту незачем. Слово при этом человекочитаемое: оно уходит хосту
-# в журнал как есть.
-MOVE_CELL_TAKEN = "клетка занята"
-# Столбец, в котором встаёт отряд. Тот же, что в player_start_cells: нулевой край
-# упирал фигуру в две стены и отрезал половину радиуса хода.
-BATTLE_START_X = 1
-# Ближе этого врагов не ставим при построении поля: модель охотно кладёт их вплотную
-# к игрокам, и первый раунд боя превращается в свалку без единого хода. Дистанция
-# в 4 клетки при скорости 6 оставляет выбор: сближаться или бить издалека.
-BATTLE_MIN_ENEMY_GAP = 4
-# И дальше этого тоже не ставим. Замер форматов карты: инструкцию «5-10 клеток» модель
-# выполнила в 3 случаях из 6, промахиваясь в ОБЕ стороны — разбойников по углам сетки
-# (18 клеток от игрока) она считала честной расстановкой. Такой бой начинается тремя
-# ходами по пустому полю. Дистанцию теперь держит код, а не просьба в промпте.
-BATTLE_MAX_ENEMY_GAP = 10
-# Пределы сетки для ПРОВЕРОК, а не для игры: размер поля фиксирован (BATTLE_FIXED_SIZE
-# лежит в dnd/rules.py вместе с дальностями и виден здесь через фасад), и suggest_grid эти
-# два числа не читает. Оставлены затем, что `stage18_test` меряет
-# ими «размер в разумных пределах» — если фиксацию однажды снимут, границы уже названы.
-# История: размер просили у модели «15-25 под сцену», и замер дал 20×20 во всех шести
-# ответах, потому что ровно это число она видела в снимке карты выше.
-BATTLE_GRID_MIN = 15
-BATTLE_GRID_MAX = 25
-# Размер поля для ВСЕХ боёв (15×15) переехал в dnd/rules.py этапом 38: то же число режет
-# радиус заклинания, а справочник заклинаний не должен тянуться за ним в состояние партии.
-# Имя видно здесь через фасад наверху файла, и area_cells с suggest_grid берут его как
-# раньше. Пределы выше (BATTLE_GRID_MIN, BATTLE_GRID_MAX) остались: ими меряют проверки,
-# игра их не читает.
-# Доля сетки, которую разрешено занять стенами.
-#
-# Было 0.18 — и это оказалось главной причиной, по которой все бои шли на пустом поле
-# с двумя-тремя стенками. Замер форм на сетке 15×15 (внутренняя площадь 169 клеток):
-# зал с колоннами 3%, коридор ширины три 15%, две камеры с проходом 18% — впритык,
-# решётка колонн через клетку 21%, плотный лабиринт 43%, извилистая пещера с неровными
-# краями 54%. Всё, что интереснее коридора, отбрасывалось целиком. Модель не «ленилась»:
-# открытое пространство было единственным, что проходило валидацию.
-#
-# Теперь 0.6 (решение пользователя: «потолок стен не важен, главное чтобы локация
-# выглядела интересной, а не просто пустой — пещеры, лабиринты, комнаты с противниками»).
-# Пещера проходит, лабиринт проходит, а полностью залитое поле — нет.
-#
-# Смысл потолка изменился. Раньше он был ЕДИНСТВЕННОЙ защитой от непроходимой карты,
-# и потому был строгим. Теперь геометрию правит алгоритм: carve_paths прорубает дороги
-# между отрезанными областями, clear_breathing_room освобождает клетки вокруг
-# замурованных фигурок. Доля осталась только против вырождения — набора, в котором
-# свободных клеток меньше, чем нужно для боя.
-#
-# Доля считается от ВНУТРЕННЕЙ площади и без стен на внешнем ободе — см. apply_map_block.
-MAP_WALL_SHARE_MAX = 0.6
-# Сколько свободных соседних клеток обязано быть у каждой фигурки.
-#
-# Двойка — это НЕ «побольше воздуха», а ровно случай коридора: войти и выйти. Фигурка
-# в проходе шириной в клетку имеет двух соседей и признаётся законной, поэтому узкие горла
-# (то, что мы сами же просим строить) остаются нетронутыми. Правится только настоящая
-# поломка: замурованный юнит с одним выходом или вовсе без выхода.
-#
-# Порог 3 пробовался и отвергнут: при нём код расширял коридор шириной в клетку, то есть
-# ломал именно ту геометрию, ради которой поднимался потолок стен.
-MAP_UNIT_FREE_CELLS = 2
-# Сколько раундов подряд просить у модели карту, если она присылает пустой блок.
-# Без предела промпт просил бы построение вечно, съедая ~190 токенов каждый раунд.
-MAP_BUILD_ATTEMPTS = 3
-
-
-def _regions(battle, walls=None):
-    """Связные области проходимых клеток. Список множеств, самая большая первой.
-
-    Диагональ считается проходом, как и в units_connected: один аппарат геометрии
-    на обе задачи, иначе «связно» для проверки и «связно» для прокладки дорог
-    разошлись бы, и carve_paths рубил бы проходы там, где они уже есть.
-    """
-    width, height = battle.get("width", 20), battle.get("height", 20)
-    blocked = walls if walls is not None else {(w[0], w[1]) for w in battle.get("walls") or []}
-    seen = set()
-    found = []
-    for y in range(height):
-        for x in range(width):
-            if (x, y) in blocked or (x, y) in seen:
-                continue
-            area = {(x, y)}
-            stack = [(x, y)]
-            seen.add((x, y))
-            while stack:
-                cx, cy = stack.pop()
-                for dx in (-1, 0, 1):
-                    for dy in (-1, 0, 1):
-                        if dx == 0 and dy == 0:
-                            continue
-                        cell = (cx + dx, cy + dy)
-                        if cell in seen or cell in blocked:
-                            continue
-                        if not (0 <= cell[0] < width and 0 <= cell[1] < height):
-                            continue
-                        seen.add(cell)
-                        area.add(cell)
-                        stack.append(cell)
-            found.append(area)
-    found.sort(key=len, reverse=True)
-    return found
-
-
-def carve_paths(battle):
-    """Прорубает проходы между отрезанными частями карты. Возвращает снятые клетки.
-
-    Решение пользователя: запертый отряд — не повод сносить всю геометрию, «это можно
-    решить алгоритмом который будет прокладывать дороги между закрытыми частями карт».
-    Раньше при недостижимости стены удалялись ЦЕЛИКОМ, и одна неудачная перегородка
-    превращала пещеру в пустое поле — то есть наказывала за интересную карту.
-
-    Как это работает: области проходимых клеток считаются флуд-филом, и каждая, где
-    кто-то стоит, соединяется с САМОЙ БОЛЬШОЙ областью. Проход рубится по прямой между
-    ближайшей парой клеток двух областей — коротчайшая дорога портит меньше всего стен.
-    Соединяются только области С ЮНИТАМИ: пустая ниша за стеной никому не мешает и
-    остаётся частью декорации.
-
-    Снятые клетки возвращаются списком, чтобы хост видел в отчёте, что код правил карту.
-    """
-    if not isinstance(battle, dict):
-        return []
-    walls = {(w[0], w[1]) for w in battle.get("walls") or []}
-    if not walls:
-        return []
-    spots = [(u["pos"][0], u["pos"][1]) for u in (battle.get("units") or {}).values()
-             if isinstance(u.get("pos"), (list, tuple)) and len(u["pos"]) >= 2]
-    if len(spots) < 2:
-        return []
-    removed = []
-    # Предел проходов страховочный: каждый проход соединяет одну область, а их не больше,
-    # чем юнитов. Цикл конечен по построению — после соединения областей становится меньше.
-    for _attempt in range(len(spots) + 1):
-        areas = _regions(battle, walls)
-        if not areas:
-            break
-        main = areas[0]
-        # Область с юнитом, оторванная от главной. Юнит В СТЕНЕ (после перестройки поля)
-        # своей области не имеет вовсе — его пропускаем: он и так стоит где стоит.
-        stranded = None
-        for area in areas[1:]:
-            if any(spot in area for spot in spots):
-                stranded = area
-                break
-        if stranded is None:
-            # Либо всё соединено, либо оставшиеся юниты стоят внутри стен.
-            if all(spot in main or spot in walls for spot in spots):
-                break
-            # Юнит в стене — единственный оставшийся случай, чинить нечего.
-            break
-        # Ближайшая пара клеток двух областей: коротчайший проход портит меньше стен.
-        best = None
-        for cell in stranded:
-            for target in main:
-                distance = max(abs(cell[0] - target[0]), abs(cell[1] - target[1]))
-                if best is None or distance < best[0]:
-                    best = (distance, cell, target)
-        if best is None:
-            break
-        _distance, start, finish = best
-        for cell in line_cells(list(start), list(finish)):
-            key = (cell[0], cell[1])
-            if key in walls:
-                walls.discard(key)
-                removed.append([cell[0], cell[1]])
-        battle["walls"] = [[x, y] for x, y in walls]
-    # Порядок стен восстанавливаем детерминированным: множество перемешивает, а снимок
-    # карты обязан выглядеть одинаково при одинаковом входе — иначе кэш префикса промпта
-    # ломался бы на ровном месте и тесты плавали бы.
-    battle["walls"] = sorted([x, y] for x, y in walls)
-    return removed
-
-
-def free_neighbours(battle, pos, walls=None):
-    """Сколько проходимых клеток вокруг этой. Занятые юнитами считаются свободными.
-
-    Юниты не учитываются намеренно: фигурки двигаются, стены нет. Вопрос здесь про
-    геометрию, а не про сиюминутную расстановку.
-    """
-    if not (isinstance(pos, (list, tuple)) and len(pos) >= 2):
-        return 0
-    width, height = battle.get("width", 20), battle.get("height", 20)
-    blocked = walls if walls is not None else {(w[0], w[1]) for w in battle.get("walls") or []}
-    count = 0
-    for dx in (-1, 0, 1):
-        for dy in (-1, 0, 1):
-            if dx == 0 and dy == 0:
-                continue
-            cell = (pos[0] + dx, pos[1] + dy)
-            if 0 <= cell[0] < width and 0 <= cell[1] < height and cell not in blocked:
-                count += 1
-    return count
-
-
-def clear_breathing_room(battle):
-    """Освобождает клетки вокруг ЗАМУРОВАННЫХ фигурок. Возвращает снятые стены.
-
-    Связность и играбельность — разные вещи: юнит в тупике на одну клетку формально
-    достижим, но ходить ему некуда, и раунд сводится к «стою и бью того, кто подошёл».
-
-    Порог намеренно низкий (MAP_UNIT_FREE_CELLS = 2, то есть войти и выйти): узкие горла
-    и коридоры шириной в клетку — законная геометрия, которую мы сами просим строить,
-    и расширять её код не имеет права. Правится только настоящая поломка.
-    """
-    if not isinstance(battle, dict):
-        return []
-    walls = {(w[0], w[1]) for w in battle.get("walls") or []}
-    if not walls:
-        return []
-    width, height = battle.get("width", 20), battle.get("height", 20)
-    centre = ((width - 1) / 2, (height - 1) / 2)
-    removed = []
-    for unit in (battle.get("units") or {}).values():
-        pos = unit.get("pos")
-        if not (isinstance(pos, (list, tuple)) and len(pos) >= 2):
-            continue
-        need = MAP_UNIT_FREE_CELLS - free_neighbours(battle, pos, walls)
-        if need <= 0:
-            continue
-        around = []
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                if dx == 0 and dy == 0:
-                    continue
-                cell = (pos[0] + dx, pos[1] + dy)
-                if cell in walls:
-                    around.append(cell)
-        # Ближе к центру — раньше: открываем дорогу внутрь карты, а не в угол.
-        around.sort(key=lambda cell: (cell[0] - centre[0]) ** 2 + (cell[1] - centre[1]) ** 2)
-        for cell in around[:need]:
-            walls.discard(cell)
-            removed.append([cell[0], cell[1]])
-    if removed:
-        battle["walls"] = sorted([x, y] for x, y in walls)
-    return removed
-
-
-def units_connected(battle, units=None):
-    """Все юниты в одной связной области? Флуд-фил по проходимым клеткам.
-
-    В игровом пути НЕ ВЫЗЫВАЕТСЯ, и это осознанно. Функция появилась как отбраковка:
-    модель рисует стены поперёк карты, и поле, где до противника не дойти, отвергалось
-    целиком. Позже решение сменилось на противоположное по духу — вместо отказа код ПРАВИТ
-    геометрию (`carve_paths` прорубает проходы, `clear_breathing_room` освобождает клетки
-    вокруг фигур), потому что стеснённое место законно, а глухой мешок нет.
-
-    Оставлена как ПРОВЕРКА для наборов: `stage18_test` и `stage20_test` спрашивают ею
-    «после правки геометрии все ли достижимы» — то есть она мерит результат `carve_paths`,
-    а не участвует в нём. Держать её здесь дешевле, чем повторять флуд-фил в двух наборах.
-
-    Занятые клетки проходимы — иначе своя же фигурка считалась бы преградой.
-    """
-    units = units if units is not None else (battle.get("units") or {})
-    spots = [(u["pos"][0], u["pos"][1]) for u in units.values()
-             if isinstance(u.get("pos"), (list, tuple)) and len(u["pos"]) >= 2]
-    if len(spots) < 2:
-        return True
-    width, height = battle.get("width", 20), battle.get("height", 20)
-    walls = {(w[0], w[1]) for w in battle.get("walls") or []}
-    start = spots[0]
-    seen = {start}
-    stack = [start]
-    while stack:
-        cx, cy = stack.pop()
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                if dx == 0 and dy == 0:
-                    continue
-                cell = (cx + dx, cy + dy)
-                if cell in seen or cell in walls:
-                    continue
-                if not (0 <= cell[0] < width and 0 <= cell[1] < height):
-                    continue
-                seen.add(cell)
-                stack.append(cell)
-    return all(spot in seen for spot in spots)
-
-
-def player_start_cells(battle, count):
-    """Стартовые клетки отряда: столбец у левого края, по центру высоты.
-
-    Угол [0,0] выглядел как «меня забыли на карте» и упирал игрока в две стены,
-    отрезая половину радиуса хода. Центр по вертикали даёт полный круг движения.
-    """
-    height = battle.get("height", 20)
-    middle = height // 2
-    cells = []
-    for index in range(max(0, count)):
-        # Раскладываем от центра вверх-вниз: 0, +1, -1, +2, -2…
-        step = (index + 1) // 2
-        offset = step if index % 2 == 0 else -step
-        y = max(0, min(height - 1, middle + offset))
-        cells.append([BATTLE_START_X if battle.get("width", 20) > 2 else 0, y])
-    return cells
-
-
-def suggest_grid(players, speed=BATTLE_DEFAULT_SPEED):
-    """Размер сетки боя: считает СЕРВЕР, а не модель. Сейчас — фиксированные 15×15.
-
-    Замер форматов карты (MEASUREMENTS): на просьбу «разумный размер 15-25, выбери под
-    сцену» модель ответила 20×20 во всех шести случаях — узкий склеп получил то же поле,
-    что рыночная площадь. Причина видна в промпте: там одновременно стоят снимок
-    «Тактическая карта 20×20» и просьба выбрать размер, и модель повторяет то, что видит.
-    Просить решение, которое заведомо не принимается, — шум в инструкции.
-
-    Поэтому размер выбирает код. РАНЬШЕ он выводился из состояния (столбец отряда +
-    предельная дистанция до врага + ход на манёвр, высота от размера отряда), и сетка
-    гуляла в пределах 15..25. Теперь размер ОДИН на все бои — BATTLE_FIXED_SIZE (решение
-    пользователя по итогам живой игры): поле 15×15 читается целиком, клетка не мельчает,
-    и бои перестают отличаться «крупностью» без причины.
-
-    Аргументы (отряд, скорость) сохранены НАМЕРЕННО: вызывающий код в server.py их уже
-    передаёт, а вернуть переменный размер — вопрос одной строки, если 15×15 окажется мало.
-
-    Сцену модель по-прежнему выражает СТЕНАМИ, и это не потеря: узкий коридор — это стены
-    по бокам на поле любого размера.
-    """
-    return BATTLE_FIXED_SIZE, BATTLE_FIXED_SIZE
-
-
-def _free_cell_away(battle, wanted, blocked, min_gap, players, max_gap=None):
-    """Ближайшая к wanted свободная клетка на законной дистанции от игроков.
-
-    Возвращает None, если такой не нашлось: тогда врага честно не ставим, а не
-    впихиваем вплотную. Спираль по расстоянию — чтобы враг остался примерно там,
-    куда его задумала модель.
-
-    max_gap задаёт и верхнюю границу: враг за пределом дальности подтягивается ближе.
-    Замер показал, что модель промахивается дистанцией в обе стороны, а бой, начинающийся
-    тремя ходами по пустому полю, ничем не лучше свалки вплотную.
-    """
-    width, height = battle.get("width", 20), battle.get("height", 20)
-
-    def far_enough(cell):
-        gaps = [max(abs(cell[0] - p[0]), abs(cell[1] - p[1])) for p in players]
-        if not gaps:
-            return True
-        if min(gaps) < min_gap:
-            return False
-        # Верхняя граница считается по БЛИЖАЙШЕМУ игроку: враг обязан быть в пределах
-        # дальности хотя бы от кого-то из отряда, иначе на растянутой партии он всегда
-        # оказывался бы «слишком далеко» от дальнего края строя.
-        return max_gap is None or min(gaps) <= max_gap
-
-    if wanted not in blocked and far_enough(wanted) and \
-            0 <= wanted[0] < width and 0 <= wanted[1] < height:
-        return wanted
-    for radius in range(1, max(width, height)):
-        for dx in range(-radius, radius + 1):
-            for dy in range(-radius, radius + 1):
-                if max(abs(dx), abs(dy)) != radius:
-                    continue
-                cell = (wanted[0] + dx, wanted[1] + dy)
-                if not (0 <= cell[0] < width and 0 <= cell[1] < height):
-                    continue
-                if cell in blocked or not far_enough(cell):
-                    continue
-                return cell
-    return None
-
-
-def default_battle():
-    """Пустая карта боя. Активируется типом события «бой».
-
-    ready — построена ли сетка. Пока False, промпт просит модель выдать блок КАРТА;
-    как только она это сделала, инструкция построения уходит из промпта навсегда
-    (до следующего боя), и остаётся только чтение снимка.
-
-    initiative — групповая инициатива стороны (см. roll_initiative). Пустой словарь
-    значит «ещё не кидали»: бой без инициативы играется как до этапа 19г, и это важно
-    для старых сейвов, где поля просто нет.
-
-    fallen — павшие в ЭТОМ бою: [{"name", "source"}]. Список ведёт apply_unit_hp, читает
-    добыча в конце схватки (этап 23). Живёт в сейве, а не в памяти сервера, в отличие от
-    battle_had_foes: перезапуск посреди боя не должен отбирать у отряда добычу с тех,
-    кого он уже уложил.
-    """
-    return {"active": False, "ready": False, "width": 20, "height": 20,
-            "walls": [], "terrain": {},
-            "units": {}, "initiative": {}, "fallen": []}
-
-
 # Кто действует первым. Строки, а не флаг: в промпт и в объявление уходит слово, и третья
 # сторона (нейтралы, звери) когда-нибудь встанет рядом без правки схемы.
 SIDE_PLAYERS = "players"
@@ -1999,89 +1643,6 @@ def apply_map_block(battle, proposal, keep_players=True, allow_resize=False, lev
     battle["ready"] = bool(has_enemies)
     report["ready"] = battle["ready"]
     return report
-
-
-def _cell_key(pos):
-    return f"{pos[0]},{pos[1]}"
-
-
-def is_wall(battle, pos):
-    """Стена ли эта клетка."""
-    return any(w[0] == pos[0] and w[1] == pos[1] for w in battle.get("walls", []))
-
-
-def cell_distance(first, second):
-    """Расстояние в клетках по варианту «шахматного короля» (chebyshev).
-
-    Диагональ считается за один шаг, как и ортогональный ход, — иначе дальность атаки
-    расходилась бы с тем, что игрок видит на сетке: клетка «через угол» выглядит соседней,
-    и объяснять, почему до неё «две клетки», было бы нечем.
-
-    Это НЕ то же, что цена движения (там диагональ попеременно 1 и 2, вариант DMG):
-    движение — про потраченные силы, дальность — про геометрию. Смешивать их значило бы
-    сделать досягаемость меча зависящей от того, сколько диагоналей боец уже прошёл.
-    """
-    if not (isinstance(first, (list, tuple)) and len(first) >= 2):
-        return 999
-    if not (isinstance(second, (list, tuple)) and len(second) >= 2):
-        return 999
-    return max(abs(int(first[0]) - int(second[0])), abs(int(first[1]) - int(second[1])))
-
-
-def line_cells(start, end):
-    """Клетки на прямой между двумя точками, ВКЛЮЧАЯ обе. Алгоритм Брезенхэма.
-
-    Нужна прямой видимости: «стена рубит атаку насмерть» (решение пользователя), а значит
-    надо знать, что лежит на пути луча. Целочисленный Брезенхэм, а не вещественная
-    трассировка, потому что сетка целочисленная, и игрок должен видеть ровно те клетки,
-    по которым считает код.
-    """
-    if not (isinstance(start, (list, tuple)) and len(start) >= 2):
-        return []
-    if not (isinstance(end, (list, tuple)) and len(end) >= 2):
-        return []
-    x0, y0 = int(start[0]), int(start[1])
-    x1, y1 = int(end[0]), int(end[1])
-    dx, dy = abs(x1 - x0), abs(y1 - y0)
-    step_x = 1 if x1 >= x0 else -1
-    step_y = 1 if y1 >= y0 else -1
-    error = dx - dy
-    cells = []
-    # Предохранитель по числу шагов: на битых координатах цикл не должен стать вечным.
-    for _ in range(dx + dy + 2):
-        cells.append([x0, y0])
-        if (x0, y0) == (x1, y1):
-            break
-        doubled = error * 2
-        if doubled > -dy:
-            error -= dy
-            x0 += step_x
-        if doubled < dx:
-            error += dx
-            y0 += step_y
-    return cells
-
-
-def has_line_of_sight(battle, start, end):
-    """Видно ли из одной клетки другую: стена на прямой — нет.
-
-    Стена рубит атаку насмерть (решение пользователя): через камень не стреляют и не
-    рубят. Клетки самих участников не проверяются — иначе фигурка, оказавшаяся в стене
-    после перестройки поля, не могла бы ни ударить, ни быть ударенной.
-
-    Другие ЮНИТЫ обзор НЕ перекрывают. В 5e они дают только укрытие (+2 КД), а не запрет,
-    и делать союзника непроницаемым значило бы наказывать отряд за строй.
-
-    Этой же функцией потом обрежется площадь Огненного шара.
-    """
-    if not isinstance(battle, dict):
-        return True
-    walls = {(w[0], w[1]) for w in battle.get("walls") or []}
-    if not walls:
-        return True
-    path = line_cells(start, end)
-    return not any((cell[0], cell[1]) in walls for cell in path[1:-1] or [])
-
 
 # Слова дальнего оружия в сумке. С этапа 25 это ВТОРАЯ линия, а не единственная:
 # дальность задаёт НАДЕТОЕ оружие каталога, и слова нужны только там, где оружие не
