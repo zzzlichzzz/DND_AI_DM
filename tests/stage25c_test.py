@@ -482,11 +482,15 @@ check("завоз ремесло не пересматривает: склад �
 check("stock_trade устойчив к мусору вместо записи", S.stock_trade(None) == [])
 # Полки собирает ТОТ ЖЕ add_stock, что продажа игрока: второй путь пополнения разошёлся
 # бы с первым в потолках TRADER_STOCK_MAX и TRADER_COUNT_MAX.
-stock_node = next(node for node in ast.walk(SRC.tree("dnd/state.py"))
-                  if isinstance(node, ast.FunctionDef) and node.name == "stock_trade")
+#
+# Ищется РЕЕСТРОМ, а не в одном файле: до этапа 40 здесь стоял SRC.tree("dnd/state.py"),
+# и после переезда торговли в dnd/trade.py эта строка не покраснела, а упала StopIteration —
+# функции в указанном файле просто нет. SRC.calls_in знает границы тела по AST и находит
+# объявление в любом модуле пакета, то есть правило проверяется, а не файл.
 check("набор ремесла ложится через add_stock, а не пишет склад сам",
-      "add_stock" in {inner.func.id for inner in ast.walk(stock_node)
-                      if isinstance(inner, ast.Call) and isinstance(inner.func, ast.Name)})
+      "add_stock" in SRC.calls_in("stock_trade"), sorted(SRC.calls_in("stock_trade")))
+check("и объявлен он ровно один раз во всём пакете",
+      SRC.defs("stock_trade") == 1, (SRC.defs("stock_trade"), SRC.module_of("stock_trade")))
 
 
 async def scenario():

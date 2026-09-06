@@ -42,9 +42,10 @@ C. КНИГУ ТОЛЬКО ЧИТАЮТ. Ни одна строка пакета
    превратилось бы в «кто-то дописал заклинание на ходу и оно исчезло с перезапуском».
 
 D. ГРАНИЦА. cast_spell остался в state.py намеренно: он списывает манну и вешает состояние
-   «щит», то есть ПРАВИТ карточку. Вместе с ним остались roll_damage, add_condition,
-   sync_derived, area_cells. Отдельно проверяется ловушка: spell_save_dc объявлен ДВАЖДЫ
-   (арифметика в rules.py, обёртка про класс в state.py) — так было и до переноса.
+   «щит», то есть ПРАВИТ карточку. Вместе с ним остались roll_damage, sync_derived,
+   area_cells. (add_condition позже уехал этапом 42 в dnd/effects.py — правила записи
+   эффектов, тело не изменилось.) Отдельно проверяется ловушка: spell_save_dc объявлен
+   ДВАЖДЫ (арифметика в rules.py, обёртка про класс в state.py) — так было и до переноса.
 
 E. ДВЕ ВЕТКИ ИМПОРТА. Пакет лежит на два уровня глубже state.py, поэтому нижние слои он
    зовёт через «from ... import rules». Работоспособность плоского запуска проверяется
@@ -106,8 +107,10 @@ MOVED = {
     "dnd/content/spells/book.py": (book, BOOK_NAMES),
     "dnd/content/spells/reading.py": (reading, READING_NAMES),
 }
-# Осталось в state.py: всё, что ПРАВИТ карточку или считает поле боя.
-STAYED = ["cast_spell", "sync_derived", "roll_damage", "add_condition", "area_cells",
+# Осталось в state.py: всё, что ПРАВИТ карточку или считает поле боя. add_condition тут
+# нет не случайно: этап 42 увёз его в dnd/effects.py вместе с остальными правилами записи
+# эффектов, и проверка ниже подтверждает новый дом, а не молчит о нём.
+STAYED = ["cast_spell", "sync_derived", "roll_damage", "area_cells",
           "units_in_area", "action_budget", "suggest_grid", "attacks_view"]
 
 
@@ -245,6 +248,10 @@ print("\n=== D. граница механики: что осталось в со
 for name in STAYED:
     check(f"«{name}» остался в dnd/state.py", SRC.module_of(name) == "dnd/state.py",
           SRC.module_of(name))
+# Этап 42: add_condition переехал в dnd/effects.py. Сторож, державшийся за старый адрес,
+# охранял форму записи, а не правило (урок MEASUREMENTS 5.1): переведён на новый дом.
+check("add_condition живёт в dnd/effects.py (перенос этапа 42)",
+      SRC.module_of("add_condition") == "dnd/effects.py", SRC.module_of("add_condition"))
 # cast_spell правит карточку, поэтому и остался: он зовёт снятие манны, бросок и состояние.
 casting = SRC.calls_in("cast_spell")
 check("применение зовёт проверку права, бросок урона и состояние",

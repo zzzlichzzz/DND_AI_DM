@@ -486,8 +486,14 @@ asyncio.run(scenario())
 
 
 print("\n=== K. структурные инварианты этапа")
-with open(os.path.join(ROOT, "dnd", "state.py"), encoding="utf-8") as handle:
-    state_source = handle.read()
+# Область поиска — РЕЕСТР (обход каталога dnd), а не пара имён файлов. До этапа 40 здесь
+# читались state.py и server.py текстом, и это работало, пока торговля лежала в state.py.
+# После переезда в dnd/trade.py проверки «объявлен один раз» дали бы 0 == 1, а срез
+# state_source.split("def clean_trader") упал бы IndexError — то есть форма ломалась
+# раньше правила (MEASUREMENTS 5.1). Сторож, читающий один файл, охраняет файл.
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+from _sources import SRC  # noqa: E402
+
 with open(os.path.join(ROOT, "dnd", "server.py"), encoding="utf-8") as handle:
     server_source = handle.read()
 with open(os.path.join(ROOT, "ui", "client.py"), encoding="utf-8") as handle:
@@ -496,21 +502,25 @@ client_tree = ast.parse(client_source, filename="client.py")
 
 # Полка раскладывается ОДНИМ путём. Второй означал бы два закона у одной витрины —
 # ровно тот дефект, из-за которого на этапе 26 заводили open_trader.
-check("stock_trade объявлен один раз",
-      state_source.count("def stock_trade(") == 1,
-      state_source.count("def stock_trade("))
+check("stock_trade объявлен один раз во всём пакете",
+      SRC.defs("stock_trade") == 1, (SRC.defs("stock_trade"), SRC.module_of("stock_trade")))
 check("и зовётся из сервера ровно из open_trader",
       server_source.count("stock_trade(") == 1, server_source.count("stock_trade("))
 # Размер поселения читается из состояния, а не передаётся по цепочке вызовов: второй
-# источник правды о поселении разошёлся бы с меткой РАЗМЕР той же сцены.
+# источник правды о поселении разошёлся бы с меткой РАЗМЕР той же сцены. Ключ "size"
+# ищется по ДЕРЕВУ тела функции, а не срезом текста: срез держался за соседство «def».
 check("размер в записи лавки не хранится",
-      '"size"' not in state_source.split("def clean_trader")[1].split("def ")[0],
+      "size" not in {node.value for node in ast.walk(
+          next(node for _path, tree in SRC.trees() for node in ast.walk(tree)
+               if isinstance(node, ast.FunctionDef) and node.name == "clean_trader"))
+          if isinstance(node, ast.Constant) and isinstance(node.value, str)},
       "clean_trader")
-check("предел позиций считает одна функция",
-      state_source.count("def town_stock_limit(") == 1)
-check("и таблица чисел одна", state_source.count("TOWN_STOCK = {") == 1)
-check("слово размера канонизирует одна функция",
-      state_source.count("def town_size(") == 1)
+check("предел позиций считает одна функция", SRC.defs("town_stock_limit") == 1,
+      SRC.defs("town_stock_limit"))
+check("и таблица чисел одна", SRC.count("TOWN_STOCK = {") == 1,
+      SRC.count("TOWN_STOCK = {"))
+check("слово размера канонизирует одна функция", SRC.defs("town_size") == 1,
+      SRC.defs("town_size"))
 # Метка разбирается в parse, применяется в server, и оба места единственные.
 check("state[\"town\"] пишется только разбором сцены и командой хоста",
       server_source.count('self.state["town"] =') == 2,

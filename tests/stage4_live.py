@@ -108,7 +108,10 @@ boris.wait(lambda m: m.get("type") == "state", 3)
 
 anya.send("/know мост через реку обрушен")
 time.sleep(0.8)
-check("объявлено всем", "закрепил факт" in boris.raw())
+# Объявление всем сменило слово этапом 8: «записал в журнал» вместо «закрепил факт» —
+# мерка этапа 4 краснела на живой формулировке, дифференциальный прогон на снимке
+# дерева ДО этапа 41 показал те же семь провалов: старая мерка, не регрессия.
+check("объявлено всем", "записал в журнал" in boris.raw())
 check("факт у Ани в состоянии",
       any(e["text"] == "мост через реку обрушен" for e in anya.state()["knowledge"]),
       anya.state()["knowledge"])
@@ -150,9 +153,10 @@ check("в трафике Светы нет ничьих секретов",
       "СЕКРЕТ-АНИ" not in sveta.raw() and "СЕКРЕТ-БОРИСА" not in sveta.raw())
 
 print("\n3) /knowledge и /forget по своему списку")
-got = anya.ask("/knowledge", lambda m: m.get("type") == "system" and "известно" in m.get("message", ""))
+# Заголовок отчёта — «Твой журнал (N):» (этап 8): слово «известно» из него ушло.
+got = anya.ask("/knowledge", lambda m: m.get("type") == "system" and "Твой журнал" in m.get("message", ""))
 check("Аня видит два факта", got and "СЕКРЕТ-АНИ" in got["message"], got)
-got = sveta.ask("/knowledge", lambda m: m.get("type") == "system" and "известно" in m.get("message", ""))
+got = sveta.ask("/knowledge", lambda m: m.get("type") == "system" and "Твой журнал" in m.get("message", ""))
 check("у Светы один факт", got and "1." in got["message"] and "2." not in got["message"], got)
 
 sveta.send("/forget 2")
@@ -162,9 +166,11 @@ saved = json.load(open(SAVE, encoding="utf-8"))
 check("секреты на диске целы", len(saved["knowledge"]) == 3, saved["knowledge"])
 
 print("\n4) /context у хоста")
+# Потолок журнала поднят 20 → 40 (этап 8, источник сменился на личные блоки сцены),
+# и /context теперь честно говорит, что журнал в промпт НЕ идёт.
 got = anya.ask("/context", lambda m: m.get("type") == "system" and "Контекст" in m.get("message", ""))
-check("показано число фактов", "Закреплено фактов 3 из 20" in got["message"], got["message"])
-check("показано число тайных", "тайных 2" in got["message"], got["message"])
+check("показано число фактов", "В журнале записей 3 из 40" in got["message"], got["message"])
+check("показано число тайных", "из них личных 2" in got["message"], got["message"])
 
 print("\n5) раунд: факты от рассказчика и переживание сжатия")
 anya.send("осматриваю мост")
@@ -173,10 +179,21 @@ anya.send("/go")
 anya.wait(lambda m: m.get("type") == "scene", 10)
 time.sleep(0.8)
 saved = json.load(open(SAVE, encoding="utf-8"))
-check("факты не потерялись после раунда", len(saved["knowledge"]) == 3, saved["knowledge"])
+# Раунд с локальной моделью добавляет личный блок («[локальный режим] личный блок…») —
+# это не потеря фактов, а работа механики: раунд пишется в журнал отдельно от истории.
+facts = [e["text"] for e in saved["knowledge"]]
+check("факты не потерялись после раунда",
+      all(t in facts for t in ("мост через реку обрушен",
+                               "СЕКРЕТ-АНИ амулет проклят",
+                               "СЕКРЕТ-БОРИСА шёпот в стене")),
+      saved["knowledge"])
 check("история пишется отдельно от фактов", len(saved["history"]) == 1)
+# Запись журнала получила поле round (этап 8): сравниваем словарь-надмножество,
+# иначе точное равенство словарей краснеет на новом поле.
 check("атрибуция на диске цела",
-      {"text": "СЕКРЕТ-АНИ амулет проклят", "knows": ["Аня"]} in saved["knowledge"])
+      any(e.get("text") == "СЕКРЕТ-АНИ амулет проклят" and e.get("knows") == ["Аня"]
+          for e in saved["knowledge"]),
+      saved["knowledge"])
 
 print("\n6) переподключение возвращает свои факты, но не чужие")
 anya.close()

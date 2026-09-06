@@ -39,23 +39,27 @@ TARGETS = [
          # отрисовки исчезает бесследно — именно так NameError в анимации карты
          # прожил незамеченным целую сессию.
          present=["ui.client", "diag"],
-         # dnd.world и dnd.content в списке с этапов 35-36: исключение "dnd" убирает и
-         # вложенные пакеты, но проверка перечисляет имена, а не пакеты, — новый подпакет
-         # механик мог бы просочиться мимо старого списка и остаться незамеченным.
-         absent=["dnd.config", "dnd.server", "dnd.google_backend", "dnd.world",
-                 "dnd.content", "dnd.money", "secrets.json"]),
+          # dnd.world и dnd.content в списке с этапов 35-36: исключение "dnd" убирает и
+          # вложенные пакеты, но проверка перечисляет имена, а не пакеты, — новый подпакет
+          # механик мог бы просочиться мимо старого списка и остаться незамеченным. То же
+          # и с модулями механик верхнего уровня: dnd.money (этап 39), dnd.trade (этап 40),
+          # dnd.journal (этап 41), dnd.effects (этап 42).
+          absent=["dnd.config", "dnd.server", "dnd.google_backend", "dnd.world",
+                  "dnd.content", "dnd.money", "dnd.trade", "dnd.journal", "dnd.effects",
+                  "secrets.json"]),
     # Серверу не нужен tkinter, зато нужны ssl и http.client для Google API.
     dict(name="DND-server", script="server.py", console=True,
          excludes=["tkinter", "unittest", "pydoc", "doctest", "pdb",
                    "lib2to3", "distutils", "setuptools", "pip"],
-          # dnd.world.places, dnd.content.items, dnd.content.bestiary, dnd.content.spells.book
-          # и dnd.money — позитивный контроль подпакетов и модулей механик (этапы 35-39):
-          # импорты PyInstaller ищет сам, и если он однажды не увидит вложенный пакет,
-          # сервер соберётся молча, а упадёт уже у хоста — на первом визите места,
-          # предмете, враге, заклинании или первой же сумме в кошельке.
+          # dnd.world.places, dnd.content.items, dnd.content.bestiary, dnd.content.spells.book,
+          # dnd.money, dnd.trade, dnd.journal и dnd.effects — позитивный контроль подпакетов
+          # и модулей механик (этапы 35-42): импорты PyInstaller ищет сам, и если он однажды
+          # не увидит вложенный пакет, сервер соберётся молча, а упадёт уже у хоста — на
+          # первом визите места, предмете, враге, заклинании, первой сумме в кошельке,
+          # первой лавке, первой записи в журнале отряда или первом наложенном эффекте.
           present=["dnd.google_backend", "dnd.world.places", "dnd.content.items",
                    "dnd.content.bestiary", "dnd.content.spells.book", "dnd.money",
-                   "diag"],
+                   "dnd.trade", "dnd.journal", "dnd.effects", "diag"],
          absent=["secrets.json"]),
 ]
 

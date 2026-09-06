@@ -263,7 +263,17 @@ async def scenario():
     print("   объявления игрокам:", writer.texts()[:400])
 
     if traders:
-        record = list(traders.values())[0]
+        # Разбирается ТЕКУЩАЯ лавка, а не первая в реестре, и это тоже правка неверной
+        # мерки, а не кода. Модель вправе открыть в одном раунде НЕСКОЛЬКО лавок, и в
+        # живом прогоне так и вышло: Гром шёл в кузню, Мира — к навесу травницы, ответ
+        # принёс два блока ТОРГОВЕЦ (Торн, кузнец и Марта, травница → лавочник по
+        # синонимам). Витрину сервер показывает ТЕКУЩЕЙ лавке — последней открытой,
+        # trader_now, — а замер сравнивал её с первой записью реестра и краснел на верном
+        # поведении. Проверено дифференциальной пробой на том же ответе модели: дерево до
+        # переноса торговли и после дают один sha256, обе лавки в реестре, витрина у
+        # Марты в обоих.
+        record = S.find_trader(traders, srv.state["place"], "",
+                               srv.state.get("trader_now")) or list(traders.values())[0]
         print(f"   лавка: {record['name']}, ремесло {record['trade']}, "
               f"место {record['city']}, {record['place']}")
         print(f"   полка: {[line['name'] for line in record['stock']]}")
@@ -295,10 +305,16 @@ async def scenario():
               srv.state["knowledge"])
         check("игрокам объявлено, что витрина открыта",
               "Лавка открыта" in writer.texts(), writer.texts()[-200:])
+        # Открыла модель одну лавку или несколько — объявлена обязана быть КАЖДАЯ: игрок,
+        # чей герой шёл к другому прилавку, иначе про свою лавку не узнает.
+        announced = [rec["name"] for rec in traders.values()
+                     if f"Лавка открыта: {rec['name']}" in writer.texts()]
+        check("объявлена каждая открытая лавка, а не только последняя",
+              len(announced) == len(traders), (announced, list(traders)))
         view = srv.shop_view("Гром")
         check("витрина уехала клиенту тем же раундом",
               view.get("trader") == record["name"] and bool(view.get("goods")),
-              view.get("trader"))
+              (view.get("trader"), record["name"]))
         # И покупка работает СРАЗУ: это и есть проверка «отыгрыш открыл меню».
         writer.sent.clear()
         goods = [line["name"] for line in view.get("goods") or []]
