@@ -26,7 +26,7 @@ try:
     from . import journal
     from . import effects
     from . import vitals
-    from .battle import field, geometry
+    from .battle import field, geometry, intent
 except ImportError:
     import config
     import rules
@@ -41,6 +41,7 @@ except ImportError:
     import effects
     import vitals
     import battle.field as field, battle.geometry as geometry
+    import battle.intent as intent
 
 # ---------------------------------------------------------------------------
 # ФАСАД ПЕРЕНЕСЁННЫХ МЕХАНИК (этапы 35-42). Карта края и память мест живут в dnd/world,
@@ -369,6 +370,35 @@ clear_breathing_room = field.clear_breathing_room
 units_connected = field.units_connected
 player_start_cells = field.player_start_cells
 suggest_grid = field.suggest_grid
+
+# намерения врагов: слова, сверка с шагом и конец боя (этап 45)
+INTENT_CLOSE = intent.INTENT_CLOSE
+INTENT_ATTACK = intent.INTENT_ATTACK
+INTENT_RETREAT = intent.INTENT_RETREAT
+INTENT_COVER = intent.INTENT_COVER
+INTENT_FLANK = intent.INTENT_FLANK
+INTENT_HOLD = intent.INTENT_HOLD
+INTENT_FINISH = intent.INTENT_FINISH
+INTENT_CALL = intent.INTENT_CALL
+INTENT_WAIT = intent.INTENT_WAIT
+DEFAULT_INTENT = intent.DEFAULT_INTENT
+_INTENT_SYNONYMS = intent._INTENT_SYNONYMS
+MOOD_CALM = intent.MOOD_CALM
+MOOD_ANGRY = intent.MOOD_ANGRY
+MOOD_WARY = intent.MOOD_WARY
+MOOD_AFRAID = intent.MOOD_AFRAID
+MOOD_DESPERATE = intent.MOOD_DESPERATE
+MOOD_CONFIDENT = intent.MOOD_CONFIDENT
+DEFAULT_MOOD = intent.DEFAULT_MOOD
+_MOOD_SYNONYMS = intent._MOOD_SYNONYMS
+enemy_intent = intent.enemy_intent
+enemy_mood = intent.enemy_mood
+AWAY_INTENTS = intent.AWAY_INTENTS
+TOWARD_INTENTS = intent.TOWARD_INTENTS
+verify_intent = intent.verify_intent
+party_level = intent.party_level
+enemy_units = intent.enemy_units
+battle_over = intent.battle_over
 _free_cell_away = field._free_cell_away
 default_battle = field.default_battle
 
@@ -2994,174 +3024,6 @@ def spend_gold(player, amount):
     return {"ok": True, "paid": need, "left": player["gold"], "short": 0}
 
 
-# ---------------------------------------------------------------------------
-# Тактические намерения врагов (этап 20). Модель называет, ЗАЧЕМ противник идёт в клетку,
-# закрытым словом — и это ключ ко всему разделению обязанностей.
-#
-# Свободная формулировка не годится: она стала бы вторым рассказом об одном событии,
-# и проверить её нечем — ровно та болезнь, из-за которой проза расходилась с механикой.
-# Закрытый список работает как тиры врагов: слово от модели, смысл в коде. И главное,
-# он ПРОВЕРЯЕМ: «отступает» с шагом навстречу игроку — противоречие, которое код видит
-# и правит по факту движения, а не просит не допускать.
-INTENT_CLOSE = "сближается"
-INTENT_ATTACK = "атакует"
-INTENT_RETREAT = "отступает"
-INTENT_COVER = "в укрытие"
-INTENT_FLANK = "обходит"
-INTENT_HOLD = "держит дистанцию"
-INTENT_FINISH = "добивает"
-INTENT_CALL = "зовёт подмогу"
-INTENT_WAIT = "ждёт"
-DEFAULT_INTENT = INTENT_WAIT
-# Синонимы: модель говорит своими словами, а «бежит» и «отступает» — одно намерение.
-# Порядок проверки — порядок словаря, поэтому длинные и однозначные слова стоят раньше.
-_INTENT_SYNONYMS = {
-    INTENT_FINISH: ("добивает", "добить", "дожимает", "заканчивает раненого"),
-    INTENT_COVER: ("в укрытие", "укрытие", "прячется", "за стену", "за колонну",
-                   "укрывается", "спрятаться"),
-    INTENT_FLANK: ("обходит", "обход", "фланг", "во фланг", "с тыла", "за спину",
-                   "окружает"),
-    INTENT_HOLD: ("держит дистанцию", "дистанцию", "издалека", "стреляет",
-                  "не подпускает", "на расстоянии"),
-    INTENT_RETREAT: ("отступает", "отход", "отходит", "назад", "бежит", "убегает",
-                     "спасается", "выходит из боя"),
-    INTENT_CLOSE: ("сближается", "сближение", "подходит", "наступает", "бросается",
-                   "идёт на", "атакует в движении", "рвётся"),
-    INTENT_ATTACK: ("атакует", "нападает", "бьёт", "рубит", "стреляет в упор",
-                    "удар"),
-    INTENT_CALL: ("зовёт подмогу", "зовёт", "подмогу", "трубит", "кричит",
-                  "поднимает тревогу"),
-    INTENT_WAIT: ("ждёт", "стоит", "на месте", "выжидает", "не двигается"),
-}
-# Настроение: с каким лицом враг это делает. Нужно против расхождения, на которое прямо
-# указал пользователь: тактический отход не должен описываться как паническое бегство.
-MOOD_CALM = "спокоен"
-MOOD_ANGRY = "зол"
-MOOD_WARY = "осторожен"
-MOOD_AFRAID = "напуган"
-MOOD_DESPERATE = "в отчаянии"
-MOOD_CONFIDENT = "уверен"
-DEFAULT_MOOD = MOOD_CALM
-_MOOD_SYNONYMS = {
-    MOOD_DESPERATE: ("в отчаянии", "отчаян", "обречён", "терять нечего"),
-    MOOD_AFRAID: ("напуган", "страх", "боится", "в панике", "паника", "трусит"),
-    MOOD_WARY: ("осторожен", "осторожно", "настороже", "опасается", "сторожк"),
-    MOOD_CONFIDENT: ("уверен", "нагл", "самоуверен", "торжеству", "предвкуша"),
-    MOOD_ANGRY: ("зол", "ярост", "взбешён", "рычит", "в бешенстве", "разъярён"),
-    MOOD_CALM: ("спокоен", "спокойно", "холодно", "ровно", "невозмутим"),
-}
-
-
-def enemy_intent(text):
-    """Намерение врага по слову модели. Неизвестное — «ждёт», а не отказ.
-
-    Безопасное значение выбрано намеренно: «ждёт» ничего не обещает прозе. Если бы
-    неизвестное слово падало в «атакует», модель молчанием получала бы атаку, которой
-    не заявляла, — то есть код сочинял бы событие.
-    """
-    return _match_word(text, _INTENT_SYNONYMS, DEFAULT_INTENT)
-
-
-def enemy_mood(text):
-    """Настроение врага по слову модели. Неизвестное — «спокоен»."""
-    return _match_word(text, _MOOD_SYNONYMS, DEFAULT_MOOD)
-
-
-# Намерения, которые означают ОТДАЛЕНИЕ от врага. Ими проверяется, не разошлось ли слово
-# с движением: «отступает» ближе к игроку — противоречие.
-AWAY_INTENTS = (INTENT_RETREAT, INTENT_COVER, INTENT_HOLD)
-# Намерения, которые означают ПРИБЛИЖЕНИЕ.
-TOWARD_INTENTS = (INTENT_CLOSE, INTENT_ATTACK, INTENT_FINISH)
-
-
-def verify_intent(intent, before, after, targets):
-    """Согласует намерение с фактическим шагом. Возвращает слово, которое пойдёт в прозу.
-
-    Здесь весь смысл закрытого словаря. Пользователь описал болезнь прямо: «враг
-    тактически отступил, а нейросеть такая: враг в панике убегает от тебя». Раньше
-    поймать это было нечем — намерение жило только в прозе. Теперь намерение приходит
-    словом, шаг приходит координатами, и код СВЕРЯЕТ их: если слово говорит «отступает»,
-    а фигурка встала ближе к ближайшему игроку, врёт слово, потому что фигурку двигает код.
-
-    Правится, а не отбрасывается: враг всё равно куда-то пошёл, и рассказать об этом
-    надо верно. Приближение с «отступает» становится «сближается», отдаление с
-    «атакует» — «отступает».
-
-    ТРЕТЬЯ сверка (этап 26): «держит дистанцию» ВПЛОТНУЮ — тоже ложь, и она была дороже
-    остальных. Слово отдаления не только описывает, оно ЕДИНСТВЕННОЕ слово модели, которое
-    влияет на механику: ближний боец с таким намерением пропускает атаку (enemy_attacks).
-    Враг, стоящий в клетке от героя и назвавший «держит дистанцию», получал за это право
-    не бить — и живая партия увидела ровно то, на что пожаловалась: «они снова не нанесли
-    удар и даже не попытались атаковать». Дистанции он при этом не держит: он в рукопашной.
-    Поэтому слово отдаления, не подтверждённое РОСТОМ дистанции, вплотную становится
-    «атакует». Отход, который реально увеличил разрыв, остаётся отходом, даже если враг
-    всё ещё рядом, — тогда за него платят провоцированной атакой, а не безнаказанностью.
-    """
-    if not targets or not before or not after:
-        return intent
-    was = min(cell_distance(before, spot) for spot in targets)
-    now = min(cell_distance(after, spot) for spot in targets)
-    if now < was and intent in AWAY_INTENTS:
-        return INTENT_CLOSE
-    if now > was and intent in TOWARD_INTENTS:
-        return INTENT_RETREAT
-    if intent in AWAY_INTENTS and now <= rules.MELEE_REACH and now >= was:
-        return INTENT_ATTACK
-    return intent
-
-
-def party_level(players, names=None):
-    """Уровень отряда для масштаба тиров: НАИБОЛЬШИЙ уровень среди бойцов.
-
-    Наибольший, а не средний: смысл масштаба в том, чтобы бой не был тривиальным для
-    сильнейшего, а средний уровень в смешанном отряде занижал бы врагов ровно там, где
-    сильный персонаж и так решает бой один.
-    """
-    if not isinstance(players, dict):
-        return 1
-    levels = [max(1, int(player.get("level") or 1))
-              for name, player in players.items()
-              if isinstance(player, dict) and (names is None or name in names)]
-    return max(levels) if levels else 1
-
-
-def enemy_units(battle):
-    """Живые противники на поле: словарь имя → юнит. Мёртвых здесь нет по построению.
-
-    Живые, а не «все»: убитый враг снимается с поля тем же вызовом, который свёл его hp
-    к нулю (apply_unit_hp), поэтому присутствие на карте И ЕСТЬ жизнь. Отдельного поля
-    «мёртв» намеренно нет — иначе труп остался бы препятствием, а два признака смерти
-    однажды разъехались бы.
-
-    Признак противника — НЕ отсутствие is_player, а именно `is_player is False`
-    вместе с проверкой словаря: битый сейв с юнитом-строкой не должен считаться врагом
-    и держать бой открытым вечно.
-    """
-    units = (battle or {}).get("units") if isinstance(battle, dict) else None
-    if not isinstance(units, dict):
-        return {}
-    return {name: unit for name, unit in units.items()
-            if isinstance(unit, dict) and not unit.get("is_player")}
-
-
-def battle_over(battle):
-    """Бой кончился по факту: поле построено, а живых противников на нём не осталось.
-
-    Это ответ на вопрос «кто решает конец боя». До этапа 20 решала МОДЕЛЬ: сервер ждал
-    метки ТИП: покой, и пока рассказчик её не написал, бой продолжался с пустым полем —
-    а если он писал её раньше времени, бой обрывался при трёх живых гоблинах. Оба исхода
-    — та же болезнь, от которой лечится вся боевая база: числа и факты ведёт код, слова
-    остаются модели.
-
-    Требование `ready` обязательно. Поле строится отдельным запросом, и между активацией
-    боя и приходом блока КАРТА врагов на карте нет вовсе — без этой проверки бой
-    заканчивался бы в тот же миг, когда начался.
-    """
-    if not isinstance(battle, dict):
-        return False
-    if not (battle.get("active") and battle.get("ready")):
-        return False
-    return not enemy_units(battle)
 
 
 def unit_wound_word(unit):

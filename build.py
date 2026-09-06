@@ -53,13 +53,13 @@ TARGETS = [
          excludes=["tkinter", "unittest", "pydoc", "doctest", "pdb",
                    "lib2to3", "distutils", "setuptools", "pip"],
             # dnd.world.places, dnd.content.items, dnd.content.bestiary, dnd.content.spells.book,
-            # dnd.money, dnd.trade, dnd.journal, dnd.effects, dnd.vitals и dnd.battle —
-            # позитивный контроль подпакетов и модулей механик (этапы 35-44): импорты
-            # PyInstaller ищет сам, и если он однажды не увидит вложенный пакет, сервер
-            # соберётся молча, а упадёт уже у хоста — на первом визите места, предмете,
-            # враге, заклинании, первой сумме в кошельке, первой лавке, первой записи
-            # в журнале отряда, первом наложенном эффекте, первом спасброске смерти
-            # или первом построении поля боя.
+             # dnd.money, dnd.trade, dnd.journal, dnd.effects, dnd.vitals и dnd.battle —
+             # позитивный контроль подпакетов и модулей механик (этапы 35-45): импорты
+             # PyInstaller ищет сам, и если он однажды не увидит вложенный пакет, сервер
+             # соберётся молча, а упадёт уже у хоста — на первом визите места, предмете,
+             # враге, заклинании, первой сумме в кошельке, первой лавке, первой записи
+             # в журнале отряда, первом наложенном эффекте, первом спасброске смерти,
+             # первом построении поля боя или первом намерении врага.
             present=["dnd.google_backend", "dnd.world.places", "dnd.content.items",
                      "dnd.content.bestiary", "dnd.content.spells.book", "dnd.money",
                      "dnd.trade", "dnd.journal", "dnd.effects", "dnd.vitals",
