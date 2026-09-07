@@ -147,8 +147,10 @@ BAG_NAMES = ["clean_inventory", "inventory_names", "clean_equipped", "worn_slots
              "equip_item", "unequip_item", "set_size", "item_visible", "visible_items",
              "visible_line", "inventory_line"]
 ROSTER = BAG_NAMES + ["armor_class", "match_inventory"]
+# unit_ac уехал этапом 47 в dnd/battle/stats.py — сторож формы переведён на новый дом
+# по уроку MEASUREMENTS 5.1.
 STAYED = ["apply_items", "spend_item", "use_inventory", "normalize", "player_ranged",
-          "player_speed", "weapon_ammo", "unit_ac", "attacks_view"]
+          "player_speed", "weapon_ammo", "attacks_view"]
 
 SERVER_MODULE = "dnd/server.py"
 
@@ -180,11 +182,16 @@ for node in ast.walk(SRC.tree("dnd/state.py")):
 check("фасад присваиванием ровно для всех 23 имён", facade_names == set(ROSTER),
       sorted(set(ROSTER) - facade_names))
 importers = [f for f in SRC.files() if f != "dnd/gear.py" and
-             any(a in imports_of(f) for a in ("gear", ".gear")) and f != "dnd/state.py"]
-check("единственный импортёр gear — dnd/state.py", not importers, importers)
+             any(a in imports_of(f) for a in ("gear", ".gear"))
+             and f not in ("dnd/state.py", "dnd/battle/stats.py")]
+# Этап 47: боевые числа юнита (stats.py) читают снаряжение, как и state.py, — тот же
+# слой поверх gear. Дальше вниз снаряжение не уходит, список закрытый.
+check("импортёры gear — только state.py и боевые числа юнитов", not importers, importers)
 stay_home = {n: SRC.module_of(n) for n in STAYED}
 check("набор, трата и применение предмета остались в state.py",
       all(v == "dnd/state.py" for v in stay_home.values()), stay_home)
+check("числа юнита читают снаряжение с нового места",
+      SRC.module_of("unit_ac") == "dnd/battle/stats.py", SRC.module_of("unit_ac"))
 
 print("=== B. слой: вниз только каталог, слово, эффекты и карточка")
 deps = inside_only("dnd/gear.py")
@@ -237,7 +244,8 @@ check("gear.py не зовёт ни кошелёк, ни набор, ни тра
       not (called & forbidden), sorted(called & forbidden))
 outside = sorted((readers_of("armor_class") | readers_of("worn_info")) - set(ROSTER) - {"<модуль dnd/gear.py>"})
 check("вне gear.py снаряжение читают только state.py, server.py и их функции",
-      all(x in ("<модуль dnd/server.py>", "<модуль dnd/state.py>") or
+      all(x in ("<модуль dnd/server.py>", "<модуль dnd/state.py>",
+                "<модуль dnd/battle/stats.py>") or
           x in {"attack_weapon", "attacks_view", "player_ranged", "player_speed",
                 "unit_damage_formula", "weapon_ammo", "gear_report", "state_for", "unit_ac"}
           for x in outside), outside)

@@ -205,12 +205,16 @@ check("применение характеристик и сборка сейв�
       all(p == "dnd/state.py" for p in stayed_home.values()), stayed_home)
 importers = [p for p in SRC.files() if p != "dnd/vitals.py"
              and "vitals" in imports_of(p)]
-check("импортёры vitals — state.py и стоящий НАД ним gear (этап 46)",
-      importers == ["dnd/gear.py", "dnd/state.py"], importers)
+check("импортёры vitals — state.py, стоящий НАД ним gear и боевые числа юнитов (этап 47)",
+      importers == ["dnd/battle/stats.py", "dnd/gear.py", "dnd/state.py"], importers)
 below = [p for p in SRC.files()
-         if p not in ("dnd/state.py", "dnd/vitals.py", "dnd/gear.py")
+         if p not in ("dnd/state.py", "dnd/vitals.py", "dnd/gear.py",
+                      "dnd/battle/stats.py")
          and "vitals" in imports_of(p)]
-check("ни один модуль ниже не импортирует карточку", not below, below)
+# Этап 47: stats.py — единственное исключение: он ПЕРЕВОДИТ карточку в боевые числа
+# (КД через gear, модификатор через ability_mod) и потому законно читает карточку,
+# как и gear. Никто другой в пакет боя карточку не тянет — список закрытый.
+check("ни один другой модуль карточку не импортирует", not below, below)
 
 print("=== B. слой: вниз только rules, наверх никто")
 deps = inside_only("dnd/vitals.py")
@@ -287,8 +291,9 @@ state_readers = {owner_module(o) for n in ["ALIVE", "DYING", "DEAD", "effective_
                                            "can_act", "stats_line"]
                  for o in readers_of(n)}
 state_readers -= {"dnd/vitals.py"}
-check("вне vitals.py карточку читают только state.py, gear (этап 46) и server.py",
-      state_readers <= {"dnd/state.py", "dnd/gear.py", SERVER_MODULE}, state_readers)
+check("вне vitals.py карточку читают только state.py, gear, боевые числа юнитов и server.py",
+      state_readers <= {"dnd/state.py", "dnd/gear.py", "dnd/battle/stats.py",
+                        SERVER_MODULE}, state_readers)
 check("поле gold карточки по-прежнему пишут только grant_gold, spend_gold и normalize",
       SRC.writers_of("gold") == {"grant_gold", "spend_gold", "normalize"},
       SRC.writers_of("gold"))

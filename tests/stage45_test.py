@@ -140,7 +140,9 @@ ROSTER = [
     "enemy_intent", "enemy_mood", "AWAY_INTENTS", "TOWARD_INTENTS",
     "verify_intent", "party_level", "enemy_units", "battle_over",
 ]
-STAYED = ["enemy_stats", "apply_unit_hp", "resolve_attack", "roll_damage",
+# enemy_stats и roll_damage уехали этапом 47 в dnd/battle/stats.py — сторож формы
+# переведён на новый дом по уроку MEASUREMENTS 5.1.
+STAYED = ["apply_unit_hp", "resolve_attack",
           "attacks_view", "apply_map_block", "normalize", "clean_battle"]
 
 print("=== A. состав модуля и фасад")
@@ -204,6 +206,10 @@ check("соседние модули боя intent не импортируют",
       "dnd/battle/field.py" not in imp and "dnd/battle/geometry.py" not in imp)
 check("следующие слои остались в state.py",
       all(SRC.module_of(n) == "dnd/state.py" for n in STAYED))
+# Числа юнита с этапа 47 — отдельный боевой слой, его дом подтверждается проверкой.
+for name in ("enemy_stats", "roll_damage"):
+    check(f"«{name}» живёт в dnd/battle/stats.py (перенос этапа 47)",
+          SRC.module_of(name) == "dnd/battle/stats.py", SRC.module_of(name))
 
 print("=== B. слой")
 deps = inside_only("dnd/battle/intent.py")

@@ -347,7 +347,6 @@ check("deal_attack тоже один",
 # признак «бью рукой» можно забыть в одном из них, и попадание посчитается мечом, а урон
 # кулаком. Ищем по ВСЕМУ пакету: SLOT_WEAPON с этапа 36 живёт в dnd/content/items.py, и
 # новое чтение слота могло бы появиться рядом с ним, а не в state.py.
-state_tree = SRC.tree("dnd/state.py")
 weapon_readers = set()
 for _path, _tree in SRC.trees():
     for node in ast.walk(_tree):
@@ -363,9 +362,12 @@ check("слот оружия для БОЕВЫХ чисел читает тол�
       weapon_readers == {"attack_weapon", "player_ranged", "weapon_ammo", "attacks_view"},
       sorted(weapon_readers))
 # Признак unarmed обязан идти сквозь всю четвёрку, иначе расчёты разойдутся молча.
+# unit_damage_formula, weapon_stat, unit_attack_bonus и attack_weapon с этапа 47 живут
+# в dnd/battle/stats.py, остальные — в state.py; ищем по всему пакету.
 for name in ("unit_damage_formula", "weapon_stat", "damage_bonus", "unit_attack_bonus",
              "resolve_attack", "attack_weapon", "attack_hit_bonus"):
-    node = next(n for n in ast.walk(state_tree)
+    node = next(n for _path, _tree in SRC.trees()
+                for n in ast.walk(_tree)
                 if isinstance(n, ast.FunctionDef) and n.name == name)
     args = [arg.arg for arg in node.args.args]
     check(f"{name} принимает признак unarmed", "unarmed" in args, args)

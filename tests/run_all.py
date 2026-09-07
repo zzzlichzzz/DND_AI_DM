@@ -30,7 +30,7 @@ OFFLINE = [
     "stage30_test", "stage31_test", "stage32_test", "stage33_test", "stage34_test",
     "stage35_test", "stage36_test", "stage37_test", "stage38_test", "stage39_test",
     "stage40_test", "stage41_test", "stage42_test", "stage43_test",
-    "stage44_test", "stage45_test", "stage46_test",
+"stage44_test", "stage45_test", "stage46_test", "stage47_test",
     "test_compress",
 ]
 GUI = ["stage8_gui", "stage9_gui", "stage10_gui", "stage18_gui", "stage21_gui",

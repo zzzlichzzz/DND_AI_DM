@@ -109,8 +109,10 @@ MOVED = {
 }
 # Осталось в state.py: всё, что ПРАВИТ карточку или считает поле боя. add_condition тут
 # нет не случайно: этап 42 увёз его в dnd/effects.py вместе с остальными правилами записи
-# эффектов, и проверка ниже подтверждает новый дом, а не молчит о нём.
-STAYED = ["cast_spell", "sync_derived", "roll_damage", "area_cells",
+# эффектов, и проверка ниже подтверждает новый дом, а не молчит о нём. roll_damage
+# уехал этапом 47 в dnd/battle/stats.py — сторож формы переведён на новый дом
+# по уроку MEASUREMENTS 5.1.
+STAYED = ["cast_spell", "sync_derived", "area_cells",
           "units_in_area", "action_budget", "attacks_view"]
 
 
@@ -248,6 +250,9 @@ print("\n=== D. граница механики: что осталось в со
 for name in STAYED:
     check(f"«{name}» остался в dnd/state.py", SRC.module_of(name) == "dnd/state.py",
           SRC.module_of(name))
+# Этап 47: roll_damage переехал в dnd/battle/stats.py вместе с боевыми числами юнита.
+check("roll_damage живёт в dnd/battle/stats.py (перенос этапа 47)",
+      SRC.module_of("roll_damage") == "dnd/battle/stats.py", SRC.module_of("roll_damage"))
 # Этап 42: add_condition переехал в dnd/effects.py. Сторож, державшийся за старый адрес,
 # охранял форму записи, а не правило (урок MEASUREMENTS 5.1): переведён на новый дом.
 check("add_condition живёт в dnd/effects.py (перенос этапа 42)",

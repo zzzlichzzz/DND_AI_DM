@@ -106,10 +106,12 @@ MOVED = ["ROLE_MELEE", "ROLE_RANGED", "_ROLE_SYNONYMS", "ENEMY_TIERS", "DEFAULT_
          "bestiary_entry", "creature_nature", "creature_kit", "kit_words"]
 # Осталось в state.py: юнит на карте и добыча. Это ГРАНИЦА механики, и она проверяется
 # так же строго, как состав переноса, — иначе следующий перенос увёз бы половину боя.
-STAYED = ["enemy_stats", "unit_undead", "unit_nature", "unit_kit", "unit_loot_source",
-          "loot_pool", "roll_loot", "clean_unit_combat", "clean_fallen",
+# Числа юнита и их чистка (enemy_stats, unit_undead, unit_nature, unit_kit,
+# unit_loot_source, clean_unit_combat, LOOT_SOURCES) уехали этапом 47 в
+# dnd/battle/stats.py — сторож формы переведён на новый дом по уроку MEASUREMENTS 5.1.
+STAYED = ["loot_pool", "roll_loot", "clean_fallen",
           "LOOT_MAX_FALLEN", "LOOT_ITEMS_MAX", "LOOT_COIN", "LOOT_KIT_CHANCE",
-          "LOOT_GOLD_CHANCE", "LOOT_SOURCES"]
+          "LOOT_GOLD_CHANCE"]
 
 
 print("=== A. фасад state.py ведёт к перенесённому модулю")
@@ -243,6 +245,11 @@ print("\n=== D. граница механики и ветки импорта")
 for name in STAYED:
     check(f"«{name}» остался в state.py",
           SRC.module_of(name) == "dnd/state.py", SRC.module_of(name))
+# Числа юнита с этапа 47 живут в боевом слое: их дом — dnd/battle/stats.py.
+for name in ("enemy_stats", "unit_undead", "unit_nature", "unit_kit",
+             "unit_loot_source", "clean_unit_combat", "LOOT_SOURCES"):
+    check(f"«{name}» живёт в dnd/battle/stats.py (перенос этапа 47)",
+          SRC.module_of(name) == "dnd/battle/stats.py", SRC.module_of(name))
 # Обёртки unit_* обязаны спрашивать справочник, а не повторять его правила у себя.
 check("unit_kit спрашивает набор у creature_kit",
       "creature_kit" in SRC.calls_in("unit_kit"), sorted(SRC.calls_in("unit_kit")))

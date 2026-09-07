@@ -119,7 +119,9 @@ FLD = ["BATTLE_DEFAULT_SPEED", "BATTLE_MAX_SIZE", "MOVE_CELL_TAKEN", "BATTLE_STA
        "units_connected", "player_start_cells", "suggest_grid", "_free_cell_away",
        "default_battle"]
 MOVED = GEO + FLD
-STAYED = ["apply_map_block", "bfs_path", "validate_move", "roll_damage",
+# roll_damage уехал этапом 47 в dnd/battle/stats.py — сторож формы переведён на новый
+# дом по уроку MEASUREMENTS 5.1, как адреса add_condition и enemy_units.
+STAYED = ["apply_map_block", "bfs_path", "validate_move",
           "normalize", "clean_battle"]
 # enemy_units уехал этапом 45 в dnd/battle/intent.py — сторож формы переведён на
 # новый дом по уроку MEASUREMENTS 5.1, а не выключен.
@@ -217,6 +219,9 @@ check("пакет боя импортирует только state.py", importer
 for name in STAYED:
     check(f"«{name}» остался в dnd/state.py", SRC.module_of(name) == "dnd/state.py",
           SRC.module_of(name))
+check("«roll_damage» живёт в dnd/battle/stats.py (перенос этапа 47)",
+      SRC.module_of("roll_damage") == "dnd/battle/stats.py",
+      SRC.module_of("roll_damage"))
 check("«enemy_units» живёт в dnd/battle/intent.py (перенос этапа 45)",
       SRC.module_of("enemy_units") == "dnd/battle/intent.py",
       SRC.module_of("enemy_units"))
