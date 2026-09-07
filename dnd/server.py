@@ -44,6 +44,7 @@ try:
     from .server_logic.health import HealthMixin
     from .server_logic.item_actions import ItemActionsMixin
     from .server_logic.items import ItemsMixin
+    from .server_logic.journal import JournalMixin
     from .server_logic.spells import SpellsMixin
     from .server_logic.trade import TradeMixin
     from .server_logic.views import ViewsMixin
@@ -130,6 +131,7 @@ except ImportError:
     from server_logic.health import HealthMixin
     from server_logic.item_actions import ItemActionsMixin
     from server_logic.items import ItemsMixin
+    from server_logic.journal import JournalMixin
     from server_logic.spells import SpellsMixin
     from server_logic.trade import TradeMixin
     from server_logic.views import ViewsMixin
@@ -225,7 +227,7 @@ _squash = names._squash
 enemy_unit_name = names.enemy_unit_name
 
 
-class GameServer(TradeMixin, BattleCompletionMixin, BattlefieldMixin, SpellsMixin, DirectAttacksMixin, ItemActionsMixin, ActionEconomyMixin,
+class GameServer(JournalMixin, TradeMixin, BattleCompletionMixin, BattlefieldMixin, SpellsMixin, DirectAttacksMixin, ItemActionsMixin, ActionEconomyMixin,
                  GearMixin, ItemsMixin, CharacterMixin, HealthMixin, ViewsMixin):
     def __init__(self, model, settings=None):
         self.clients = {}
@@ -1264,52 +1266,6 @@ class GameServer(TradeMixin, BattleCompletionMixin, BattlefieldMixin, SpellsMixi
         "shop": (debug_shop, "попасть сразу к торговцу: лавка с товаром, деньги и "
                              "вещи на продажу"),
     }
-
-    async def add_fact(self, writer, name, text):
-        """Пишет запись в журнал, известную всем. Личные записи приходят из личных блоков сцены."""
-        text = " ".join(text.split())
-        if not text:
-            await self.send(writer, {"type": "error",
-                                     "message": "Формат: /know ТЕКСТ. Запись остаётся "
-                                                "в журнале и не попадает под сжатие."})
-            return
-        knowledge, dropped = merge_knowledge(self.state["knowledge"],
-                                             [{"text": text, "knows": [],
-                                               "round": self.state.get("round") or 0}])
-        self.state["knowledge"] = knowledge
-        save_state(self.state)
-        # Запись объявляем всем: так тихо подложить себе «я нашёл легендарный меч»
-        # не получится, а хост всегда может убрать её через /forget.
-        await self.system(f"{name} записал в журнал: {text}")
-        if dropped:
-            print(f"вытеснено записей журнала по лимиту: {dropped}")
-        await self.send_state()
-
-    def knowledge_report(self, name):
-        facts = knowledge_for(self.state["knowledge"], name)
-        if not facts:
-            return "В журнале пока ничего нет."
-        numbered = "\n".join(
-            f"{number}. " + (f"[раунд {entry['round']}] " if entry["round"] else "")
-            + entry["text"] + (" — знаешь только ты" if entry["secret"] else "")
-            for number, entry in enumerate(facts, 1))
-        return f"Твой журнал ({len(facts)}):\n{numbered}"
-
-    async def forget_fact(self, writer, name, argument):
-        """Номер берётся из СВОЕГО списка /knowledge: чужие тайны нумеровать нечем."""
-        facts = knowledge_for(self.state["knowledge"], name)
-        argument = argument.strip()
-        if not argument.isdigit() or not 1 <= int(argument) <= len(facts):
-            await self.send(writer, {"type": "error",
-                                     "message": f"Формат: /forget НОМЕР из /knowledge "
-                                                f"(доступно 1..{len(facts)})."})
-            return
-        target = facts[int(argument) - 1]["text"]
-        self.state["knowledge"] = [entry for entry in self.state["knowledge"]
-                                   if entry["text"] != target]
-        save_state(self.state)
-        await self.system(f"{name} убрал из журнала запись: {target}")
-        await self.send_state()
 
     def apply_conditions(self, conditions):
         """Навязанные эффекты от рассказчика. Вызывается под блокировкой из resolve_round.

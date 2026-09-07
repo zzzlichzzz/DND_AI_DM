@@ -21,8 +21,8 @@ METHODS = [
     "sell_item", "open_trader", "apply_scene_traders", "trader_cmd", "traders_report",
 ]
 ASYNC = {"visit_trader", "buy_item", "sell_item", "trader_cmd"}
-CORE = {"add_fact", "knowledge_report", "forget_fact", "apply_conditions",
-        "expire_conditions", "condition_cmd", "ask_scene", "resolve_round", "fold"}
+CORE = {"apply_conditions", "expire_conditions", "condition_cmd", "ask_scene",
+        "resolve_round", "fold"}
 PREVIOUS = "30bc1a798378b0a69744f9414615fc93967d0dda"
 
 
@@ -78,7 +78,7 @@ def main():
     ok &= check("TEXT совпадает с непосредственным предыдущим коммитом: " +
                 ", ".join(text_mismatch), not text_mismatch)
 
-    ok &= check("journal/effects/model/round orchestration осталось в core",
+    ok &= check("effects/model/round orchestration осталось в core",
                 CORE <= set(core_methods))
     ok &= check("shop_view остаётся в ViewsMixin",
                 "shop_view" in ViewsMixin.__dict__ and

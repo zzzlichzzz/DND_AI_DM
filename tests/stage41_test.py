@@ -237,7 +237,7 @@ stayed_home = {name: SRC.module_of(name) for name in STAYED
                if SRC.module_of(name) != "dnd/state.py"}
 check("сборка сейва осталась в state.py", not stayed_home, stayed_home)
 importers = sorted(path for path in SRC.files()
-                   if any(name.endswith("journal") for name in imports_of(path))
+                   if any(name in (".journal", "journal") for name in imports_of(path))
                    and path != "dnd/journal.py")
 check("дверь одна: журнал импортирует только dnd/state.py", importers == ["dnd/state.py"],
       importers)
@@ -262,7 +262,7 @@ check("слово взято тем же объектом, а не перепи�
       journal._yo is words._yo and journal._round_number is words._round_number)
 below = {path: sorted(inside_only(path)) for path in SRC.files()
          if path not in ("dnd/journal.py", "dnd/state.py")
-         and any(name.endswith("journal") for name in imports_of(path))}
+         and any(name in (".journal", "journal") for name in imports_of(path))}
 check("ни один модуль НИЖЕ журнала на него не смотрит", not below, below)
 client = SRC.source("ui/client.py") if "ui/client.py" in SRC.files() else \
     open(os.path.join(ROOT, "ui", "client.py"), encoding="utf-8").read()
