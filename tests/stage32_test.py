@@ -513,8 +513,8 @@ print("\n=== L. структурные инварианты этапа")
 # с этапа 35 сетка живёт в dnd/world/hexmap.py, реестр мест — в dnd/world/places.py.
 with open(os.path.join(ROOT, "ui", "client.py"), encoding="utf-8") as handle:
     client_source = handle.read()
-with open(os.path.join(ROOT, "dnd", "server.py"), encoding="utf-8") as handle:
-    server_source = handle.read()
+server_source = SRC.source("dnd/server.py")
+views_source = SRC.source("dnd/server_logic/views.py")
 # Клетка пишется РОВНО В ТРЁХ функциях: visit_place (кладёт по стороне), fill_map_gaps
 # (ставит пройденное насквозь по геометрии) и clean_places (чистит сейв). Четвёртый путь
 # означал бы, что правило «координата — константа» надо соблюдать в каждом вызове
@@ -539,10 +539,12 @@ check("копия расстояния в клиенте названа копи
       "Копия state.hex_distance" in client_source)
 # Приватность карты решается на сервере, а не в клиенте: клиент не может показать того,
 # чего не получил.
-check("карта собирается на сервере", server_source.count("def map_view(") == 1)
+check("карта собирается в серверных представлениях",
+      views_source.count("def map_view(") == 1
+      and server_source.count("def map_view(") == 0)
 check("и объясняет, почему архив не уходит",
-      "атрибуцию тайн" in server_source.split("def map_view(")[0][-1200:]
-      or "атрибуцию тайн" in server_source.split("def map_view(")[1][:1200])
+      "атрибуцию тайн" in views_source.split("def map_view(")[0][-1200:]
+      or "атрибуцию тайн" in views_source.split("def map_view(")[1][:1200])
 
 # Геометрия клиента: плосковерхий гекс. Проверяется числом, а не словом в комментарии.
 size = 30.0
