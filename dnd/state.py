@@ -26,7 +26,7 @@ try:
     from . import journal
     from . import effects
     from . import vitals
-    from .battle import field, geometry, intent, stats
+    from .battle import calcs, field, geometry, intent, stats
     from . import gear
 except ImportError:
     import config
@@ -44,6 +44,7 @@ except ImportError:
     import battle.field as field, battle.geometry as geometry
     import battle.intent as intent
     import battle.stats as stats
+    import battle.calcs as calcs
     import gear
 
 # ---------------------------------------------------------------------------
@@ -52,7 +53,7 @@ except ImportError:
 # dnd/content/bestiary.py, книга заклинаний с манной — в пакете dnd/content/spells,
 # торговля — в dnd/trade.py, журнал знаний отряда — в dnd/journal.py, эффекты (навязанные
 # состояния) — в dnd/effects.py, деньги (номиналы и арифметика суммы) — в dnd/money.py,
-# поле боя — в dnd/battle/, снаряжение — в dnd/gear.py, слой русского слова — в dnd/text.py.
+# поле боя и бросок атаки — в dnd/battle/, снаряжение — в dnd/gear.py, слой русского слова — в dnd/text.py. Атака и урон читаются из dnd/battle/calcs.py (этап 48).
 # Имена остаются
 # видны здесь, потому что state —
 # единственная дверь к состоянию для сервера, промпта и тестов: переписать все места,
@@ -460,6 +461,11 @@ visible_line = gear.visible_line
 inventory_line = gear.inventory_line
 armor_class = gear.armor_class
 match_inventory = gear.match_inventory
+
+# атака и урон: бросок попадания и урон кубиком (этап 48)
+attack_hit_bonus = calcs.attack_hit_bonus
+damage_bonus = calcs.damage_bonus
+resolve_attack = calcs.resolve_attack
 
 # журнал знаний: запись, склейка пересказов и приватность
 KNOWLEDGE_LIMIT = journal.KNOWLEDGE_LIMIT
@@ -1802,19 +1808,6 @@ def units_in_area(battle, cells, skip=()):
 # spellbook_view) — там же, в dnd/content/spells/reading.py.
 
 
-def attack_hit_bonus(entity, ranged=False, unarmed=False):
-    """Итоговый бонус к броску попадания ЧИСЛОМ — тот же, что применит attack_check.
-
-    Нужен витрине атак: игрок должен видеть «+4», а не догадываться. Отдельная функция,
-    потому что решение «своё число или считай по карточке» живёт в unit_attack_bonus,
-    а падение назад к таблице характеристик — в rules.modifier. Пересказать эту пару
-    в витрине значило бы завести второе место, где написан бонус попадания, и однажды
-    показать игроку одно, а бросить другое.
-    """
-    bonus = unit_attack_bonus(entity, ranged, unarmed)
-    if bonus is not None:
-        return bonus
-    return rules.modifier(entity, rules.ATTACK_RANGED if ranged else rules.ATTACK_MELEE)
 
 
 def attacks_view(player):
@@ -1990,17 +1983,6 @@ UNARMED_NAME = "кулак"
 UNARMED_DAMAGE_KIND = "дробящий"
 
 
-def damage_bonus(entity, ranged=False, unarmed=False):
-    """Прибавка к урону. У врага её нет (всё уже в формуле), у игрока — модификатор.
-
-    Бонус ВЛАДЕНИЯ к урону не идёт: в 5e он только к попаданию. Поэтому здесь
-    ability_mod, а не rules.ability_bonus.
-
-    Характеристику выбирает weapon_stat — та же, что и для попадания.
-    """
-    if not isinstance(entity, dict) or is_enemy_unit(entity):
-        return 0
-    return ability_mod(entity, weapon_stat(entity, ranged, unarmed))
 
 
 def spell_save_dc(player):
@@ -2339,47 +2321,6 @@ def apply_unit_hp(battle, name, delta):
     return result
 
 
-def resolve_attack(attacker, defender, ranged=False, rng=None, roller=None, unarmed=False):
-    """Атака: бросок попадания, затем урон. Один путь для игрока и для врага.
-
-    Возвращает разложенный результат: {"ok", "attack": {…}, "damage", "damage_dice",
-    "damage_bonus", "formula"}. Здоровье НЕ применяет — цель может быть карточкой
-    (apply_hp) или юнитом на карте (apply_unit_hp), и выбор делает вызывающий, потому
-    что только он знает, кого бьют.
-
-    Крит удваивает КУБИКИ, а не итог: модификатор прибавляется один раз, как в 5e.
-    Промах даёт нулевой урон, а не отсутствие поля: рассказчику нужен факт «промахнулся»,
-    и ноль читается однозначнее, чем None.
-
-    Дальность и прямая видимость сюда НЕ входят: это свойства ПОЛЯ, а не броска, и
-    проверять их обязан вызывающий до обращения сюда (шаг 3). reach в отчёте броска
-    лежит подсказкой — сколько клеток достаёт эта атака.
-
-    unarmed=True — удар кулаком вместо надетого оружия (этап 29). Признак идёт СКВОЗЬ,
-    к формуле урона и к характеристике, а не подменяет числа после броска: иначе
-    попадание считалось бы мечом, а урон рукой.
-    """
-    ac = unit_ac(defender)
-    attack = rules.attack_check(attacker, ac, ranged=ranged, rng=rng,
-                               bonus=unit_attack_bonus(attacker, ranged, unarmed))
-    formula = unit_damage_formula(attacker, unarmed)
-    result = {"ok": attack["ok"], "attack": attack, "formula": formula,
-              "damage": 0, "damage_dice": [], "damage_bonus": 0}
-    if not attack["ok"]:
-        return result
-    total, dice = roll_damage(formula, roller)
-    if attack["crit_success"]:
-        for _ in range(rules.CRIT_DICE_MULTIPLIER - 1):
-            extra, extra_dice = roll_damage(formula, roller)
-            total += extra
-            dice += extra_dice
-    bonus = damage_bonus(attacker, ranged, unarmed)
-    # Урон не может лечить: сумма кубиков с отрицательным модификатором остаётся
-    # минимум единицей, как в 5e.
-    result["damage"] = max(1, total + bonus)
-    result["damage_dice"] = dice
-    result["damage_bonus"] = bonus
-    return result
 
 
 def apply_items(inventory, deltas, limit=INVENTORY_LIMIT, trusted=True):

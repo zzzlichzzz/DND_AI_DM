@@ -23,10 +23,11 @@
 (intent, field, geometry) и наверх (state, server) не смотрит никто из них.
 
 ГРАНИЦА. «Какие у существа числа» отвечает dnd/battle/stats.py; «что происходит
-в бою» (apply_unit_hp — применение урона к юниту, resolve_attack — разрешение атаки
-по клетке, attacks_view — снимок боя для промпта) осталось в state.py на этапы
-48-49. Фасад dnd/state.py пере-экспортирует всё здешнее, и сервер продолжает звать
-бой через фасад, как звал.
+в бою» (apply_unit_hp — применение урона к юниту, attacks_view — снимок боя
+для промпта) осталось в state.py на этапы 48-51, а разложенный бросок попадания
+и урона (attack_hit_bonus, damage_bonus, resolve_attack) с этапа 48 живёт
+в соседнем слое пакета dnd/battle/calcs.py. Фасад dnd/state.py пере-экспортирует
+всё здешнее, и сервер продолжает звать бой через фасад, как звал.
 
 Дословность тел доказана ВНЕ этого набора тремя способами (MEASUREMENTS, раздел 5):
 дамп AST и дословный текст 29/29 имён против снимка дерева ДО переноса; сверка
@@ -191,8 +192,8 @@ check("свой общий круг у stats и intent — правила, сл�
       {"stats": sorted(deps), "intent": sorted(echo)})
 importers = [p for p in SRC.files() if p != "dnd/battle/stats.py"
              and any(a in imports_of(p) for a in ("stats", ".stats", "battle.stats"))]
-check("импортёр stats ровно один — фасад dnd/state.py",
-      importers == ["dnd/state.py"], importers)
+check("импортёр stats — фасад state и сосед calcs (этап 48), больше никто",
+      importers == ["dnd/battle/calcs.py", "dnd/state.py"], importers)
 
 print("\n=== C. связки вызовов: числа не дублируются в фасаде")
 check("unit_ac спрашивает КД у armor_class",
@@ -231,11 +232,15 @@ check("class_profile склоняет имя через слой слова (_yo
       "_yo" in SRC.calls_in("class_profile"), sorted(SRC.calls_in("class_profile")))
 
 print("\n=== D. граница механики: что осталось в state.py")
-for name in ("apply_unit_hp", "resolve_attack", "attacks_view", "damage_bonus",
-             "attack_hit_bonus", "player_ranged", "player_speed", "weapon_ammo",
-             "can_attack"):
+for name in ("apply_unit_hp", "attacks_view", "player_ranged",
+             "player_speed", "weapon_ammo", "can_attack"):
     check("«%s» остался в dnd/state.py" % name,
           SRC.module_of(name) == "dnd/state.py", SRC.module_of(name))
+# Бросок попадания и урон с этапа 48 живут в dnd/battle/calcs.py — слое того же
+# пакета; граница «атака/урон не в state.py» сторожится здесь же.
+for name in ("attack_hit_bonus", "damage_bonus", "resolve_attack"):
+    check("«%s» живёт в dnd/battle/calcs.py (перенос этапа 48)" % name,
+          SRC.module_of(name) == "dnd/battle/calcs.py", SRC.module_of(name))
 
 print("\n=== E. поведение: границы чисел")
 check("пороги не поплыли: HP/КД/атака/спасбросок", S.UNIT_HP_MAX == 999

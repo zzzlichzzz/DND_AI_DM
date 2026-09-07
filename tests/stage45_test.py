@@ -142,7 +142,7 @@ ROSTER = [
 ]
 # enemy_stats и roll_damage уехали этапом 47 в dnd/battle/stats.py — сторож формы
 # переведён на новый дом по уроку MEASUREMENTS 5.1.
-STAYED = ["apply_unit_hp", "resolve_attack",
+STAYED = ["apply_unit_hp",
           "attacks_view", "apply_map_block", "normalize", "clean_battle"]
 
 print("=== A. состав модуля и фасад")
@@ -210,6 +210,10 @@ check("следующие слои остались в state.py",
 for name in ("enemy_stats", "roll_damage"):
     check(f"«{name}» живёт в dnd/battle/stats.py (перенос этапа 47)",
           SRC.module_of(name) == "dnd/battle/stats.py", SRC.module_of(name))
+# Атака и урон с этапа 48 — ещё один слой того же пакета (dnd/battle/calcs.py).
+for name in ("attack_hit_bonus", "damage_bonus", "resolve_attack"):
+    check(f"«{name}» живёт в dnd/battle/calcs.py (перенос этапа 48)",
+          SRC.module_of(name) == "dnd/battle/calcs.py", SRC.module_of(name))
 
 print("=== B. слой")
 deps = inside_only("dnd/battle/intent.py")
