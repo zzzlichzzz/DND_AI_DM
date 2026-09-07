@@ -18,8 +18,7 @@ from dnd.server_logic.journal import JournalMixin
 METHODS = ["add_fact", "knowledge_report", "forget_fact"]
 ASYNC = {"add_fact", "forget_fact"}
 CORE = {"context_report", "events_report", "close_event", "fold", "maybe_compress",
-        "apply_conditions", "expire_conditions", "condition_cmd", "ask_scene",
-        "resolve_round"}
+        "ask_scene", "resolve_round"}
 PREVIOUS = "2353896f3d5ea67f4751423b819f485e7af1fda8"
 
 

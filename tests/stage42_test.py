@@ -283,7 +283,7 @@ inventory_home = {name: SRC.module_of(name) for name in INVENTORY_MOVED
                   if SRC.module_of(name) != "dnd/inventory.py"}
 check("применение предметов уехало в inventory.py", not inventory_home, inventory_home)
 importers = sorted(path for path in SRC.files()
-                   if any(name.endswith("effects") for name in imports_of(path))
+                   if any(name in (".effects", "effects") for name in imports_of(path))
                    and path != "dnd/effects.py")
 check("эффекты импортируют character, gear, inventory и фасад",
       importers == ["dnd/character.py", "dnd/gear.py", "dnd/inventory.py", "dnd/state.py"], importers)
@@ -304,7 +304,7 @@ check("справочники эффектам не нужны вовсе: ни 
               for name in deps), sorted(deps))
 below = {path: sorted(inside_only(path)) for path in SRC.files()
          if path not in ("dnd/effects.py", "dnd/state.py")
-         and any(name.endswith("effects") for name in imports_of(path))
+         and any(name in (".effects", "effects") for name in imports_of(path))
           # character.py, gear.py и inventory.py — слои НАД эффектами, импорт законен;
          # как state.py; «ниже» значит «импортирует, но сам стоит ниже».
           and path not in ("dnd/character.py", "dnd/gear.py", "dnd/inventory.py")}

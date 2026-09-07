@@ -22,6 +22,8 @@ import os
 import sys
 import tempfile
 
+from _sources import SRC
+
 ROOT = r"D:\vajno\Godot\DND"
 sys.path.insert(0, ROOT)
 TMP = tempfile.mkdtemp(prefix="dnd_stage11_")
@@ -323,10 +325,7 @@ print("\n=== J. структурные инварианты")
 ALLOWED = {"add_condition", "tick_conditions", "clean_conditions", "normalize", "new_player",
            "condition_cmd", "_copy_default", "cured_conditions"}
 strays = []
-for module_name in ("state.py", "server.py"):
-    path = os.path.join(ROOT, "dnd", module_name)
-    with open(path, encoding="utf-8") as handle:
-        tree = ast.parse(handle.read(), filename=module_name)
+for path, tree in SRC.trees():
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
@@ -338,7 +337,7 @@ for module_name in ("state.py", "server.py"):
                         and isinstance(target.slice, ast.Constant)
                         and target.slice.value == "conditions"
                         and node.name not in ALLOWED):
-                    strays.append(f"{module_name}:{inner.lineno} в {node.name}")
+                    strays.append(f"{path}:{inner.lineno} в {node.name}")
 check("эффекты правятся только через свои функции", strays == [], strays)
 # Позитивный контроль: проверка обязана уметь падать.
 probe = ast.parse("def foo(p):\n    p['conditions'] = 'ранен'\n")
