@@ -55,7 +55,7 @@ hashes = {node.name: hashlib.sha256(
           for node in methods}
 check("TEXT дословно совпадает с предыдущим коммитом", hashes == TEXT_SHA256,
       {name: value for name, value in hashes.items() if TEXT_SHA256.get(name) != value})
-previous = subprocess.run(["git", "show", "HEAD:dnd/server.py"], cwd=ROOT,
+previous = subprocess.run(["git", "show", "1b9e3fd:dnd/server.py"], cwd=ROOT,
                           capture_output=True, text=True, encoding="utf-8", errors="replace")
 old_tree = ast.parse(previous.stdout)
 old_class = next(node for node in old_tree.body

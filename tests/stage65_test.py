@@ -53,8 +53,11 @@ server_defs = {node.name for node in ast.walk(SRC.tree("dnd/server.py"))
                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
 check("в server.py нет повторных методов", not (set(NAMES) & server_defs),
       sorted(set(NAMES) & server_defs))
-check("методы этапа 68 остались в core",
-      {"use_item", "match_throw", "throw_item"} <= server_defs)
+check("методы этапа 68 вынесены ровно по одному",
+      all(SRC.defs(name) == 1 and name in {
+          node.name for node in ast.walk(SRC.tree("dnd/server_logic/item_actions.py"))
+          if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+          for name in ("use_item", "match_throw", "throw_item")))
 
 hashes = {node.name: hashlib.sha256(
               ast.get_source_segment(source, node).encode()).hexdigest()
