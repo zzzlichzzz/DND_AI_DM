@@ -85,8 +85,11 @@ check("пул спрашивает бестиарий и тир",
 check("бросок использует пул, каталог, набор, природу, урон и деньги",
       {"loot_pool", "item_info", "creature_kit", "creature_nature", "roll_damage",
        "clean_money"} <= SRC.calls_in("roll_loot"), sorted(SRC.calls_in("roll_loot")))
-for name in ("clean_fallen", "apply_items", "split_gold", "grant_gold"):
+for name in ("clean_fallen", "apply_items"):
     check("%s остался в state.py" % name, SRC.module_of(name) == "dnd/state.py",
+          SRC.module_of(name))
+for name in ("split_gold", "grant_gold"):
+    check("%s уехал в wallet.py" % name, SRC.module_of(name) == "dnd/wallet.py",
           SRC.module_of(name))
 check("LOOT_MAX_FALLEN остался у писателя fallen",
       SRC.module_of("LOOT_MAX_FALLEN") == "dnd/battle/combat.py")

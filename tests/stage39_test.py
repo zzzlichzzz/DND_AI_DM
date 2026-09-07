@@ -103,7 +103,8 @@ COIN_NAMES = ["COPPER", "SILVER", "ELECTRUM", "GOLD", "PLATINUM", "MONEY_MAX",
               "MONEY_VERSION"]
 # Осталось в state.py: всё, что ПРАВИТ карточку, плюс чистка опыта. grant_xp сюда не
 # входит намеренно — это метод сервера (команда хоста), а не функция состояния.
-STAYED = ["clean_count", "split_gold", "grant_gold", "spend_gold", "normalize"]
+STAYED = ["clean_count", "normalize"]
+WALLET_MOVED = ["split_gold", "grant_gold", "spend_gold"]
 
 
 print("=== A. фасад state.py ведёт в dnd/money.py")
@@ -238,9 +239,12 @@ check("clean_count поле gold не пишет", "clean_count" not in SRC.writ
       sorted(SRC.writers_of("gold")))
 
 
-print("\n=== D. граница механики: кошелёк карточки остался в состоянии")
+print("\n=== D. граница механики: кошелёк карточки вынесен отдельным слоем")
 for name in STAYED:
     check(f"«{name}» остался в dnd/state.py", SRC.module_of(name) == "dnd/state.py",
+          SRC.module_of(name))
+for name in WALLET_MOVED:
+    check(f"«{name}» уехал в dnd/wallet.py", SRC.module_of(name) == "dnd/wallet.py",
           SRC.module_of(name))
 check("поле gold правят ровно три места",
       SRC.writers_of("gold") == {"grant_gold", "spend_gold", "normalize"},

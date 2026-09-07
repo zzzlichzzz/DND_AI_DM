@@ -146,8 +146,8 @@ MOVED = MOVED_CONSTS + MOVED_FUNCS
 # Осталось в state.py: всё, что правит КАРТОЧКУ, плюс сборка сейва целиком.
 # clean_inventory уехал этапом 46 в dnd/gear.py (сумка и надетое) — сторож формы
 # переведён на новый дом по уроку MEASUREMENTS 5.1, а не выключен.
-STAYED = ["grant_gold", "spend_gold", "split_gold", "apply_items",
-          "normalize"]
+STAYED = ["apply_items", "normalize"]
+WALLET_MOVED = ["grant_gold", "spend_gold", "split_gold"]
 
 
 print("=== A. фасад state.py ведёт в dnd/trade.py")
@@ -279,11 +279,14 @@ check("раскладка полки берёт сид от ключа лавк�
       sorted(SRC.calls_in("stock_trade")))
 
 
-print("\n=== D. граница механики: кошелёк и сумка остались в состоянии")
+print("\n=== D. граница механики: кошелёк вынесен, сумка осталась в состоянии")
 for name in STAYED:
     check(f"«{name}» остался в dnd/state.py", SRC.module_of(name) == "dnd/state.py",
           SRC.module_of(name))
-check("поле gold правят ровно три места, и все в state.py",
+for name in WALLET_MOVED:
+    check(f"«{name}» уехал в dnd/wallet.py", SRC.module_of(name) == "dnd/wallet.py",
+          SRC.module_of(name))
+check("поле gold правят ровно три места",
       SRC.writers_of("gold") == {"grant_gold", "spend_gold", "normalize"},
       sorted(SRC.writers_of("gold")))
 trade_tree = SRC.tree("dnd/trade.py")
