@@ -214,13 +214,13 @@ importers = [p for p in SRC.files() if p != "dnd/vitals.py"
 # Этап 51: применение боя (combat.py) читает чищенные характеристики через
 # clean_stats — ещё один верхний слой боя поверх карточки, как gear.
 check("импортёры vitals — character, state.py, gear, inventory и слои боя",
-      importers == ["dnd/battle/calcs.py", "dnd/battle/combat.py",
+      importers == ["dnd/battle/calcs.py", "dnd/battle/combat.py", "dnd/battle/enemy_ai.py",
                     "dnd/battle/rounds.py",
                     "dnd/battle/stats.py", "dnd/character.py", "dnd/gear.py", "dnd/inventory.py",
                     "dnd/state.py"], importers)
 below = [p for p in SRC.files()
          if p not in ("dnd/state.py", "dnd/vitals.py", "dnd/character.py", "dnd/gear.py", "dnd/inventory.py",
-                      "dnd/battle/stats.py", "dnd/battle/calcs.py",
+                      "dnd/battle/stats.py", "dnd/battle/calcs.py", "dnd/battle/enemy_ai.py",
                       "dnd/battle/rounds.py", "dnd/battle/combat.py")
          and "vitals" in imports_of(p)]
 # Этап 47-51: stats.py переводит карточку в боевые числа, calcs.py считает бонус
@@ -308,7 +308,7 @@ state_readers -= {"dnd/vitals.py"}
 # читателем карточки; сторож формы переведён на новый дом, как gear и слои боя.
 check("вне vitals.py карточку читают только character, state.py, gear, слои боя и сервер",
       state_readers <= {"dnd/character.py", "dnd/state.py", "dnd/gear.py", "dnd/battle/stats.py",
-                        "dnd/battle/calcs.py", "dnd/battle/rounds.py",
+                        "dnd/battle/calcs.py", "dnd/battle/enemy_ai.py", "dnd/battle/rounds.py",
                         "dnd/battle/motion.py", "dnd/inventory.py",
                          SERVER_MODULE, "dnd/server_logic/battlefield.py",
                          "dnd/server_logic/battle_completion.py",

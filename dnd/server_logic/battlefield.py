@@ -1,28 +1,24 @@
-"""Тактическое поле, инициатива и ходы противников."""
+"""Тактическое поле, инициатива и применение ходов противников."""
 
 try:
-    from .. import prompt as prompt_builder
     from ..state import (AWAY_INTENTS, BATTLE_DEFAULT_SPEED, DEAD,
                          MOVE_CELL_TAKEN, SIDE_ENEMIES, SIDE_PLAYERS,
                           apply_move, blocks_actions, can_act, can_attack, cell_distance,
                          clean_mechanics, default_battle, enemy_intent,
                          enemy_mood, enemy_stats, is_enemy_unit,
-                         log_battle_line, party_level, player_start_cells,
+                          log_battle_line, party_level, plan_enemy_moves, player_start_cells,
                          resolve_attack, roll_initiative, save_state,
                          state_of, suggest_grid, validate_move, verify_intent)
-    from .contract import BATTLE_THINKING_BUDGET
     from .names import enemy_unit_name
 except ImportError:
-    import prompt as prompt_builder
     from state import (AWAY_INTENTS, BATTLE_DEFAULT_SPEED, DEAD,
                        MOVE_CELL_TAKEN, SIDE_ENEMIES, SIDE_PLAYERS,
                         apply_move, blocks_actions, can_act, can_attack, cell_distance,
                        clean_mechanics, default_battle, enemy_intent,
                        enemy_mood, enemy_stats, is_enemy_unit,
-                       log_battle_line, party_level, player_start_cells,
+                        log_battle_line, party_level, plan_enemy_moves, player_start_cells,
                        resolve_attack, roll_initiative, save_state,
                        state_of, suggest_grid, validate_move, verify_intent)
-    from server_logic.contract import BATTLE_THINKING_BUDGET
     from server_logic.names import enemy_unit_name
 
 try:
@@ -592,36 +588,11 @@ class BattlefieldMixin:
                     and battle.get("ready"))
 
     async def run_tactician(self, actions, rolls, secret, roll_details, round_number):
-        """Первый запрос боевого раунда: ходы противников. Возвращает, применял ли ходы.
-
-        Идёт ДО комментатора и сразу пишет в журнал боя: комментатор рассказывает именно
-        по журналу, поэтому шаг противника обязан быть записан раньше, чем собран его
-        промпт. Иначе разделение бессмысленно — второй вызов не узнал бы, что случилось.
-
-        Отказ тактика раунд не рушит: противники остаются на месте, бой продолжается.
-        Второй моделью здесь НЕ добиваем (в отличие от комментатора): стоящий враг —
-        понятный и почти безобидный исход, а лишний запрос стоит квоты.
-        """
-        thinking = BATTLE_THINKING_BUDGET
-        scene, error, model = await self.ask_scene(
-            prompt_builder.TACTICIAN, thinking, self.battle_model(), actions, rolls,
-            secret, roll_details, round_number)
-        if error or not scene:
-            diag.warn(f"тактик раунда {round_number} не ответил: {error or 'пусто'}")
-            await self.system("Тактик боя не ответил: противники остались на месте.")
-            return False
-        for warning in scene.get("warnings") or []:
-            diag.warn(f"разметка тактика раунда {round_number}: {warning}")
-        if scene.get("public"):
-            # Тактика просили ответить одним блоком. Прозу из его ответа игрокам НЕ
-            # показываем: рассказывает комментатор, и два рассказа об одном раунде —
-            # это ровно тот разнобой, от которого уходили.
-            diag.info(f"тактик раунда {round_number} написал прозу вне блока "
-                      f"({len(scene['public'])} симв.) — отброшена")
+        """Планирует ходы кодом и до комментатора пишет механические факты в журнал."""
+        moves = plan_enemy_moves(self.state.get("battle") or {},
+                                 self.state.get("players") or {})
         async with self.lock:
-            moved, rejected = self.apply_enemy_moves(scene.get("moves") or [])
+            moved, rejected = self.apply_enemy_moves(moves)
             self.log_enemy_moves(moved, rejected)
             save_state(self.state)
-        if model and model != self.battle_model():
-            diag.info(f"ходы противников написала резервная модель {model}")
         return True

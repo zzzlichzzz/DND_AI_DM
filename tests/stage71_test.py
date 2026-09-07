@@ -79,13 +79,16 @@ def main():
                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
     ok &= check("generate_scene seam остался в core build_battle_field",
                 "generate_scene" in build_calls)
-    tactic_calls = {node.func.attr for node in ast.walk(method_map["run_tactician"])
-                    if isinstance(node, ast.Call) and
-                    isinstance(node.func, ast.Attribute) and
-                    isinstance(node.func.value, ast.Name) and
-                    node.func.value.id == "self"}
-    ok &= check("run_tactician вызывает core ask_scene через self",
-                "ask_scene" in tactic_calls)
+    tactic_calls = {node.func.id for node in ast.walk(method_map["run_tactician"])
+                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
+    tactic_self_calls = {node.func.attr for node in ast.walk(method_map["run_tactician"])
+                         if isinstance(node, ast.Call) and
+                         isinstance(node.func, ast.Attribute) and
+                         isinstance(node.func.value, ast.Name) and
+                         node.func.value.id == "self"}
+    ok &= check("run_tactician получает ходы от чистого планировщика",
+                "plan_enemy_moves" in tactic_calls and
+                "ask_scene" not in tactic_self_calls)
 
     imports = [node for node in ast.walk(ast.parse(module_source))
                if isinstance(node, (ast.Import, ast.ImportFrom))]

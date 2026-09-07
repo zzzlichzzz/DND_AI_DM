@@ -901,7 +901,7 @@ async def scenario():
     check("«держит дистанцию» вплотную исправлено на «атакует»",
           "атакует" in log and "держит дистанцию" not in log, log)
 
-    print("\n=== U. два вызова в бою: тактик двигает, комментатор рассказывает")
+    print("\n=== U. AI двигает кодом, комментатор рассказывает одним запросом")
     srv.state["scene_type"] = "бой"
     srv.state["battle"] = field()
     srv.state["battle"]["units"]["Гоблин"]["pos"] = [10, 7]
@@ -912,39 +912,33 @@ async def scenario():
     hero["hp"] = 12
     calls = []
 
-    async def two_calls(state, actions, rolls, model=None, secret=(), roll_details=None,
-                        thinking_budget=0, role=None):
-        """Отвечает по роли: тактик — блоком ХОД, комментатор — прозой."""
+    async def one_call(state, actions, rolls, model=None, secret=(), roll_details=None,
+                       thinking_budget=0, role=None):
+        """Готовый бой обращается только к комментатору."""
         from dnd.parse import parse_scene as ps
         calls.append((role, model, thinking_budget))
-        if role == P.TACTICIAN:
-            return ps("ХОД:\nГоблин: 7,7 (сближается, зол)",
-                      list(state["players"])), None, "боевая-модель"
         return ps("### ВСЕМ\nГоблин с рычанием бросается вперёд.\nТИП: бой",
                   list(state["players"])), None, "модель"
 
-    module.generate_scene = two_calls
+    module.generate_scene = one_call
     try:
         srv.actions["Аня"] = "жду с копьём"
         await srv.resolve_round()
     finally:
         module.generate_scene = saved
     roles = [role for role, _model, _budget in calls]
-    check("боевой раунд стоит ДВА запроса", len(calls) == 2, calls)
-    check("первым спрашивают тактика, вторым комментатора",
-          roles == [P.TACTICIAN, P.NARRATOR], roles)
-    check("тактик применил ход: фигурка сдвинулась",
-          srv.state["battle"]["units"]["Гоблин"]["pos"] == [7, 7],
+    check("боевой раунд делает один запрос комментатору", len(calls) == 1, calls)
+    check("LLM получает только роль комментатора", roles == [P.NARRATOR], roles)
+    check("детерминированный AI применил ход: фигурка сдвинулась",
+          srv.state["battle"]["units"]["Гоблин"]["pos"] == [4, 7],
           srv.state["battle"]["units"]["Гоблин"]["pos"])
     log = flat(srv.state)
     check("ход тактика записан в журнал ДО прозы комментатора",
-          "Гоблин: перешёл → [7,7] (сближается, зол)." in log, log)
+          "Гоблин: перешёл → [4,7] (атакует, зол)." in log, log)
     check("проза комментатора уехала в сцену",
           "бросается вперёд" in srv.state["story"], srv.state["story"])
     check("у комментатора бюджет размышлений комментатора",
-          calls[1][2] == SRV.NARRATOR_THINKING_BUDGET, calls[1])
-    check("у тактика боевой бюджет размышлений",
-          calls[0][2] == SRV.BATTLE_THINKING_BUDGET, calls[0])
+          calls[0][2] == SRV.NARRATOR_THINKING_BUDGET, calls[0])
 
     # Блок ХОД от комментатора отбрасывается: иначе фигурки сдвинулись бы дважды.
     srv.state["battle"] = field()
@@ -967,8 +961,8 @@ async def scenario():
         await srv.resolve_round()
     finally:
         module.generate_scene = saved
-    check("блок ХОД от комментатора отброшен: фигурка стоит там, куда её поставил тактик",
-          srv.state["battle"]["units"]["Гоблин"]["pos"] == [9, 7],
+    check("блок ХОД от комментатора отброшен: фигурка стоит там, куда её поставил AI",
+          srv.state["battle"]["units"]["Гоблин"]["pos"] == [4, 7],
           srv.state["battle"]["units"]["Гоблин"]["pos"])
 
     print("\n=== V. отказ комментатора: вторая модель, потом раунд без прозы")
@@ -1027,8 +1021,8 @@ async def scenario():
         await srv.resolve_round()
     finally:
         module.generate_scene = saved
-    check("ход тактика в силе: раунд состоялся",
-          srv.state["battle"]["units"]["Гоблин"]["pos"] == [8, 7],
+    check("ход AI в силе: раунд состоялся",
+          srv.state["battle"]["units"]["Гоблин"]["pos"] == [4, 7],
           srv.state["battle"]["units"]["Гоблин"]["pos"])
     check("раунд сдвинулся, а не сгорел", srv.state["round"] == round_before + 1,
           (round_before, srv.state["round"]))

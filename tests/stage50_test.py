@@ -142,7 +142,7 @@ importers = [p for p in SRC.files()
 # Этап 51: верхний слой боя (combat.py) спрашивает дальность атаки у motion — свой
 # же пакет. Снаружи пакета дверь по-прежнему одна — фасад state.
 check("motion импортирует только state.py (фасад) и верхний слой боя (combat)",
-      importers == ["dnd/battle/combat.py", "dnd/state.py"], importers)
+      importers == ["dnd/battle/combat.py", "dnd/battle/enemy_ai.py", "dnd/state.py"], importers)
 
 print("\n=== B. слой")
 deps = inside_only("dnd/battle/motion.py")

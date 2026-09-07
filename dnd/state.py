@@ -30,7 +30,7 @@ try:
     from . import battle_log
     from . import events
     from . import scene_type
-    from .battle import calcs, combat, field, geometry, intent, motion, rounds, scene, stats
+    from .battle import calcs, combat, enemy_ai, field, geometry, intent, motion, rounds, scene, stats
     from . import gear
 except ImportError:
     import config
@@ -60,6 +60,7 @@ except ImportError:
     import battle.motion as motion
     import battle.combat as combat
     import battle.scene as scene
+    import battle.enemy_ai as enemy_ai
     import gear
 
 # Совместимость публичного фасада: старые потребители используют state.random как
@@ -409,6 +410,7 @@ clear_breathing_room = field.clear_breathing_room
 units_connected = field.units_connected
 player_start_cells = field.player_start_cells
 suggest_grid = field.suggest_grid
+plan_enemy_moves = enemy_ai.plan_enemy_moves
 
 # намерения врагов: слова, сверка с шагом и конец боя (этап 45)
 INTENT_CLOSE = intent.INTENT_CLOSE

@@ -292,7 +292,7 @@ importers = sorted(path for path in SRC.files()
                    if any(name in (".effects", "effects") for name in imports_of(path))
                    and path != "dnd/effects.py")
 check("эффекты импортируют только их боевые потребители, домены карточки и фасад",
-      importers == ["dnd/battle/calcs.py", "dnd/battle/motion.py", "dnd/character.py",
+      importers == ["dnd/battle/calcs.py", "dnd/battle/enemy_ai.py", "dnd/battle/motion.py", "dnd/character.py",
                     "dnd/gear.py", "dnd/inventory.py", "dnd/state.py"], importers)
 state_readers = {owner for name in MOVED for owner in readers_of(name)
                  if owner_module(owner) == "dnd/state.py"}
@@ -315,7 +315,7 @@ below = {path: sorted(inside_only(path)) for path in SRC.files()
          and any(name in (".effects", "effects") for name in imports_of(path))
           # Боевые расчёты, character.py, gear.py и inventory.py — слои НАД эффектами;
          # как state.py; «ниже» значит «импортирует, но сам стоит ниже».
-          and path not in ("dnd/battle/calcs.py", "dnd/battle/motion.py",
+          and path not in ("dnd/battle/calcs.py", "dnd/battle/enemy_ai.py", "dnd/battle/motion.py",
                            "dnd/character.py", "dnd/gear.py", "dnd/inventory.py")}
 check("ниже effects никто не смотрит; боевые и карточные потребители стоят выше",
       not below, below)

@@ -202,7 +202,7 @@ def importers_of_module(mod):
 
 imp = importers_of_module("intent")
 check("модуль intent импортирует только dnd/state.py",
-      imp == ["dnd/state.py"], imp)
+      imp == ["dnd/battle/enemy_ai.py", "dnd/state.py"], imp)
 check("соседние модули боя intent не импортируют",
       "dnd/battle/field.py" not in imp and "dnd/battle/geometry.py" not in imp)
 check("корневая сборка осталась в state.py",
@@ -254,7 +254,7 @@ check("перечень врагов зовут раунд, конец боя, �
 check("конец боя спрашивает только завершение раунда",
       SRC.callers_of("battle_over") == {"battle_finished"})
 check("дистанцию клетки зовут геометрия атак, бросков, поход и сверка намерения",
-      SRC.callers_of("cell_distance") == {"can_reach_cell", "deal_attack",
+      SRC.callers_of("cell_distance") == {"_target_distance", "can_reach_cell", "deal_attack",
                                            "enemy_attacks", "throw_item",
                                            "verify_intent"})
 
