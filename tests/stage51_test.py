@@ -217,9 +217,12 @@ check("apply_unit_hp пишет урон через чистку боевых п
 print("\n=== D. граница: что осталось в state.py")
 # Применение боя к карте уехало этапом 51; карточка и сейв — на месте. Сторож
 # формы каждого переноса переводится на новый дом по уроку MEASUREMENTS 5.1.
-for name in ("cast_spell", "sync_derived", "normalize", "clean_battle"):
+for name in ("normalize", "clean_battle"):
     check("«%s» остался в dnd/state.py" % name,
           SRC.module_of(name) == "dnd/state.py", SRC.module_of(name))
+for name in ("cast_spell", "sync_derived", "spell_save_dc"):
+    check("«%s» живёт в dnd/character.py (перенос этапа 56)" % name,
+          SRC.module_of(name) == "dnd/character.py", SRC.module_of(name))
 for name in ("apply_items", "spend_item", "use_inventory"):
     check("«%s» живёт в dnd/inventory.py (перенос этапа 55)" % name,
           SRC.module_of(name) == "dnd/inventory.py", SRC.module_of(name))

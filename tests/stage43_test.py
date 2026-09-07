@@ -17,11 +17,9 @@
     _record_death_failure, apply_death_save, _raise_from_dying, stabilize,
     set_hp (21).
 
-ОСТАЛИСЬ в state.py: apply_stats и set_stat — «сколько стало» запускает
-sync_derived (пересчёт манны и стартовых заклинаний от профиля класса), а класс
-и книга заклинаний — не карточка. Тот же спор о границе, что у use_inventory на
-этапе 42 (зелье лечит, но его вопрос — сумка). normalize, _normalize_death,
-armor_class (смотрит в снаряжение) и sync_derived (смотрит в книгу) — свои дома.
+Этапом 56 apply_stats, set_stat и sync_derived перенесены в dnd/character.py:
+композиционный слой карточки связывает жизнь, класс, манну и книгу заклинаний.
+normalize и _normalize_death остались в state.py как сборка схемы сейва.
 
 ДОМ — ВЕРХНИЙ УРОВЕНЬ рядом со state.py, как у денег, журнала и эффектов: вниз
 ровно одна зависимость dnd/rules.py, и весь доступ строго через «rules.имя»
@@ -168,8 +166,8 @@ MOVED_CONSTS = [n for n in MOVED if not SRC.defs(n)]
 MOVED_FUNCS = [n for n in MOVED if SRC.defs(n)]
 # armor_class уехал этапом 46 в dnd/gear.py — сторож формы переведён на новый дом
 # по уроку MEASUREMENTS 5.1 (прецеденты: add_condition, suggest_grid, enemy_units).
-STAYED = ["apply_stats", "set_stat", "sync_derived", "normalize",
-          "_normalize_death", "new_player", "default_state"]
+STAYED = ["normalize", "_normalize_death", "new_player", "default_state"]
+CHARACTER_MOVED = ["apply_stats", "set_stat", "sync_derived"]
 SERVER_MODULE = "dnd/server.py"
 
 print("=== A. состав vitals.py и фасад")
@@ -201,19 +199,21 @@ check("фасад присваиванием ровно для всех 36 им�
 check("state.py перенесённые функции больше не объявляет",
       all(SRC.module_of(n) == "dnd/vitals.py" for n in MOVED_FUNCS))
 stayed_home = {n: SRC.module_of(n) for n in STAYED}
-check("применение характеристик и сборка сейва остались в state.py",
+check("сборка сейва осталась в state.py",
       all(p == "dnd/state.py" for p in stayed_home.values()), stayed_home)
+check("применение характеристик уехало в character.py",
+      all(SRC.module_of(n) == "dnd/character.py" for n in CHARACTER_MOVED))
 importers = [p for p in SRC.files() if p != "dnd/vitals.py"
              and "vitals" in imports_of(p)]
 # Этап 51: применение боя (combat.py) читает чищенные характеристики через
 # clean_stats — ещё один верхний слой боя поверх карточки, как gear.
-check("импортёры vitals — state.py, стоящий НАД ним gear и слои боя (этапы 47-51)",
+check("импортёры vitals — character, state.py, gear, inventory и слои боя",
       importers == ["dnd/battle/calcs.py", "dnd/battle/combat.py",
                     "dnd/battle/rounds.py",
-                    "dnd/battle/stats.py", "dnd/gear.py", "dnd/inventory.py",
+                    "dnd/battle/stats.py", "dnd/character.py", "dnd/gear.py", "dnd/inventory.py",
                     "dnd/state.py"], importers)
 below = [p for p in SRC.files()
-         if p not in ("dnd/state.py", "dnd/vitals.py", "dnd/gear.py", "dnd/inventory.py",
+         if p not in ("dnd/state.py", "dnd/vitals.py", "dnd/character.py", "dnd/gear.py", "dnd/inventory.py",
                       "dnd/battle/stats.py", "dnd/battle/calcs.py",
                       "dnd/battle/rounds.py", "dnd/battle/combat.py")
          and "vitals" in imports_of(p)]
@@ -257,9 +257,9 @@ check("vitals.py пишет в карточку только поля жизни
                                           "death_successes", "stats", "stat_offer",
                                           "main_stats"},
       sorted(subscript_keys("dnd/vitals.py")))
-check("apply_stats и set_stat остались в state.py и работают через карточку",
-      SRC.module_of("apply_stats") == "dnd/state.py"
-      and SRC.module_of("set_stat") == "dnd/state.py"
+check("apply_stats и set_stat живут в character.py и работают через карточку",
+      SRC.module_of("apply_stats") == "dnd/character.py"
+      and SRC.module_of("set_stat") == "dnd/character.py"
       and {"set_hp", "effective_max_hp", "sync_derived"} <= set(SRC.calls_in("apply_stats"))
       and {"apply_hp", "effective_max_hp", "sync_derived"} <= set(SRC.calls_in("set_stat")),
       (SRC.module_of("apply_stats"), SRC.module_of("set_stat")))
@@ -300,8 +300,8 @@ state_readers = {owner_module(o) for n in ["ALIVE", "DYING", "DEAD", "effective_
 state_readers -= {"dnd/vitals.py"}
 # Этап 50: мёртвый хвост bfs_path читает ability_mod — движение (motion.py) стало
 # читателем карточки; сторож формы переведён на новый дом, как gear и слои боя.
-check("вне vitals.py карточку читают только state.py, gear, слои боя (этапы 47-50) и server.py",
-      state_readers <= {"dnd/state.py", "dnd/gear.py", "dnd/battle/stats.py",
+check("вне vitals.py карточку читают только character, state.py, gear, слои боя и server.py",
+      state_readers <= {"dnd/character.py", "dnd/state.py", "dnd/gear.py", "dnd/battle/stats.py",
                         "dnd/battle/calcs.py", "dnd/battle/rounds.py",
                         "dnd/battle/motion.py", "dnd/inventory.py",
                         SERVER_MODULE}, state_readers)

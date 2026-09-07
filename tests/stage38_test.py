@@ -41,11 +41,10 @@ C. КНИГУ ТОЛЬКО ЧИТАЮТ. Ни одна строка пакета
    CIRCLE_COST. Пополнять книгу — дело правки файла, а не кода: иначе «удобно исправлять»
    превратилось бы в «кто-то дописал заклинание на ходу и оно исчезло с перезапуском».
 
-D. ГРАНИЦА. cast_spell остался в state.py намеренно: он списывает манну и вешает состояние
-   «щит», то есть ПРАВИТ карточку. Вместе с ним остались roll_damage, sync_derived,
-   area_cells. (add_condition позже уехал этапом 42 в dnd/effects.py — правила записи
-   эффектов, тело не изменилось.) Отдельно проверяется ловушка: spell_save_dc объявлен
-   ДВАЖДЫ (арифметика в rules.py, обёртка про класс в state.py) — так было и до переноса.
+D. ГРАНИЦА. cast_spell и sync_derived этапом 56 уехали в dnd/character.py: они правят
+   карточку, но не корневой сейв. roll_damage, area_cells и add_condition ранее получили
+   свои домены. Отдельно проверяется ловушка: spell_save_dc объявлен ДВАЖДЫ
+   (арифметика в rules.py, обёртка про класс в character.py) — так было и до переноса.
 
 E. ДВЕ ВЕТКИ ИМПОРТА. Пакет лежит на два уровня глубже state.py, поэтому нижние слои он
    зовёт через «from ... import rules». Работоспособность плоского запуска проверяется
@@ -107,12 +106,12 @@ MOVED = {
     "dnd/content/spells/book.py": (book, BOOK_NAMES),
     "dnd/content/spells/reading.py": (reading, READING_NAMES),
 }
-# Осталось в state.py: всё, что ПРАВИТ карточку или считает поле боя. add_condition тут
+# Карточная композиция этапом 56 уехала в dnd/character.py. add_condition тут
 # нет не случайно: этап 42 увёз его в dnd/effects.py вместе с остальными правилами записи
 # эффектов, и проверка ниже подтверждает новый дом, а не молчит о нём. roll_damage
 # уехал этапом 47 в dnd/battle/stats.py — сторож формы переведён на новый дом
 # по уроку MEASUREMENTS 5.1.
-STAYED = ["cast_spell", "sync_derived"]
+MOVED_TO_CHARACTER = ["cast_spell", "sync_derived"]
 # Площадь и действия (area_cells, units_in_area, action_budget) и витрина атак
 # (attacks_view) уехали этапом 51 в dnd/battle/combat.py — слой применения боя
 # к карте; сторож формы переведён на новый дом по уроку MEASUREMENTS 5.1.
@@ -250,8 +249,9 @@ check("все цели книги — слова каталога предмет
 
 
 print("\n=== D. граница механики: что осталось в состоянии")
-for name in STAYED:
-    check(f"«{name}» остался в dnd/state.py", SRC.module_of(name) == "dnd/state.py",
+for name in MOVED_TO_CHARACTER:
+    check(f"«{name}» живёт в dnd/character.py (перенос этапа 56)",
+          SRC.module_of(name) == "dnd/character.py",
           SRC.module_of(name))
 for name in MOVED_TO_COMBAT:
     check(f"«{name}» живёт в dnd/battle/combat.py (перенос этапа 51)",
@@ -266,7 +266,7 @@ check("add_condition живёт в dnd/effects.py (перенос этапа 42)
 # Этап 44: suggest_grid переехал в dnd/battle/field.py — тот же случай, что и add_condition.
 check("suggest_grid живёт в dnd/battle/field.py (перенос этапа 44)",
       SRC.module_of("suggest_grid") == "dnd/battle/field.py", SRC.module_of("suggest_grid"))
-# cast_spell правит карточку, поэтому и остался: он зовёт снятие манны, бросок и состояние.
+# cast_spell правит карточку в её композиционном слое.
 casting = SRC.calls_in("cast_spell")
 check("применение зовёт проверку права, бросок урона и состояние",
       {"can_cast", "roll_damage", "add_condition"} <= casting,
@@ -277,14 +277,14 @@ check("проверка права ничего не бросает и сост�
 # Ловушка, которая была здесь до переноса и осталась: spell_save_dc объявлен ДВАЖДЫ.
 check("spell_save_dc так и объявлен дважды: арифметика и обёртка",
       SRC.defs("spell_save_dc") == 2, SRC.defs("spell_save_dc"))
-state_own = {node.name for node in SRC.tree("dnd/state.py").body
-             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+character_own = {node.name for node in SRC.tree("dnd/character.py").body
+              if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
 rules_own = {node.name for node in SRC.tree("dnd/rules.py").body
              if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
-check("одна половина в состоянии, другая в правилах",
-      "spell_save_dc" in state_own and "spell_save_dc" in rules_own)
-# Сборка карточки осталась наверху: она пишет mana_max, spell_stat и список заклинаний.
-check("карточку собирает state, а пул считает пакет",
+check("одна половина в character, другая в правилах",
+      "spell_save_dc" in character_own and "spell_save_dc" in rules_own)
+# Сборка карточки живёт наверху: она пишет mana_max, spell_stat и список заклинаний.
+check("карточку собирает character, а пул считает пакет",
       "mana_max_for_level" in SRC.calls_in("sync_derived")
       and "clean_mana" in SRC.calls_in("sync_derived"),
       sorted(SRC.calls_in("sync_derived")))

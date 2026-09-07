@@ -215,8 +215,8 @@ print("\n=== D. граница: что осталось в state.py")
 for name in ("weapon_ammo", "player_speed", "attacks_view", "apply_unit_hp"):
     check("«%s» живёт в dnd/battle/combat.py (перенос этапа 51)" % name,
           SRC.module_of(name) == "dnd/battle/combat.py", SRC.module_of(name))
-check("«sync_derived» остался в dnd/state.py",
-      SRC.module_of("sync_derived") == "dnd/state.py", SRC.module_of("sync_derived"))
+check("«sync_derived» живёт в dnd/character.py (перенос этапа 56)",
+      SRC.module_of("sync_derived") == "dnd/character.py", SRC.module_of("sync_derived"))
 facade = set()
 for node in ast.walk(SRC.tree("dnd/state.py")):
     if isinstance(node, ast.Assign) and len(node.targets) == 1 \
