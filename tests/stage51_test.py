@@ -16,8 +16,8 @@ attacks_view (витрина атак для клиента, всегда с к�
 ГРАНИЦА. Кто правит КАРТОЧКУ героя (cast_spell, sync_derived, spell_save_dc) и кто
 чистит сейв (clean_battle, normalize) — остался в state.py. apply_map_block
 этапом 52 уехал в dnd/battle/scene.py.
-Добыча (loot_pool, roll_loot) тоже осталась: она про павшие тела по сейву, а не
-про бой с ними.
+Добыча (loot_pool, roll_loot) этапом 53 уехала в dnd/loot.py: она про павшие
+тела по сейву, а не про бой с ними.
 
 Дословность тел доказана ВНЕ этого набора: дамп AST и дословный текст 10/10 имён
 против снимка дерева ДО переноса и дифференциальный транскрипт — один sha256 на
@@ -141,8 +141,8 @@ check("дом каждого имени — dnd/battle/combat.py",
       all(SRC.module_of(n) == "dnd/battle/combat.py" for n in ROSTER))
 importers = [p for p in SRC.files()
              if any(a in imports_of(p) for a in ("combat", ".combat", "battle.combat"))]
-check("combat импортируют только фасад state и верхний слой scene",
-      importers == ["dnd/battle/scene.py", "dnd/state.py"], importers)
+check("combat импортируют фасад, верхний слой scene и добыча",
+      importers == ["dnd/battle/scene.py", "dnd/loot.py", "dnd/state.py"], importers)
 
 print("\n=== B. слой")
 deps = inside_only("dnd/battle/combat.py")
@@ -218,10 +218,12 @@ print("\n=== D. граница: что осталось в state.py")
 # Применение боя к карте уехало этапом 51; карточка и сейв — на месте. Сторож
 # формы каждого переноса переводится на новый дом по уроку MEASUREMENTS 5.1.
 for name in ("cast_spell", "sync_derived", "apply_items", "spend_item",
-             "use_inventory", "normalize", "clean_battle", "loot_pool",
-             "roll_loot"):
+             "use_inventory", "normalize", "clean_battle"):
     check("«%s» остался в dnd/state.py" % name,
           SRC.module_of(name) == "dnd/state.py", SRC.module_of(name))
+for name in ("loot_pool", "roll_loot"):
+    check("«%s» живёт в dnd/loot.py (перенос этапа 53)" % name,
+          SRC.module_of(name) == "dnd/loot.py", SRC.module_of(name))
 facade = set()
 for node in ast.walk(SRC.tree("dnd/state.py")):
     if isinstance(node, ast.Assign) and len(node.targets) == 1 \

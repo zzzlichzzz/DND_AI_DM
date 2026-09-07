@@ -31,7 +31,7 @@ import time
 ROOT = r"D:\vajno\Godot\DND"
 sys.path.insert(0, ROOT)
 
-from dnd import google_backend as GB, prompt as P, state as S  # noqa: E402
+from dnd import google_backend as GB, loot as L, prompt as P, state as S  # noqa: E402
 from dnd.config import load_config  # noqa: E402
 from dnd.google_backend import generate_scene  # noqa: E402
 from dnd.server import GameServer  # noqa: E402
@@ -363,12 +363,12 @@ async def scenario():
     for name in list(enemies):
         S.apply_unit_hp(battle, name, -999)
     print("   павшие:", battle["fallen"])
-    saved, S.random = S.random, type("R", (), {
+    saved, L.random = L.random, type("R", (), {
         "randint": staticmethod(lambda low, high: low)})()
     try:
         fact = await srv.award_loot()
     finally:
-        S.random = saved
+        L.random = saved
     print("   факт рассказчику:", fact or "(добычи не было)")
     check("добыча посчитана до снятия боя", bool(fact), fact)
     # Со зверей не должно упасть НИЧЕГО: ни снаряжения, ни монет. Кубик подменён на

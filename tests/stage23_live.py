@@ -28,7 +28,7 @@ import time
 ROOT = r"D:\vajno\Godot\DND"
 sys.path.insert(0, ROOT)
 
-from dnd import state as S  # noqa: E402
+from dnd import loot as L, state as S  # noqa: E402
 from dnd.config import load_config  # noqa: E402
 from dnd.google_backend import generate_scene  # noqa: E402
 from dnd.server import EMPTY_LOOT_FACT  # noqa: E402
@@ -155,12 +155,12 @@ async def victory(srv_state, rng_value):
     srv = GameServer("тест")
     srv.state = srv_state
     srv.battle_had_foes = True
-    saved, S.random = S.random, type("R", (), {
+    saved, L.random = L.random, type("R", (), {
         "randint": staticmethod(lambda low, high: max(low, min(high, rng_value)))})()
     try:
         fact = await srv.award_loot()
     finally:
-        S.random = saved
+        L.random = saved
     got = {name: S.inventory_line(player)
            for name, player in srv.state["players"].items()}
     gold = {name: player.get("gold") for name, player in srv.state["players"].items()}

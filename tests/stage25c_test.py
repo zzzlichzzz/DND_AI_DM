@@ -40,7 +40,7 @@ TMP = tempfile.mkdtemp(prefix="dnd_stage25c_")
 os.environ["DND_SAVE"] = os.path.join(TMP, "save.json")
 os.environ["DND_SECRETS"] = os.path.join(TMP, "no-key.json")
 
-from dnd import prompt as P, state as S  # noqa: E402
+from dnd import loot as L, prompt as P, state as S  # noqa: E402
 from dnd.server import COMMAND_META, GameServer, HELP_TEXT, PROTO_VERSION  # noqa: E402
 from _sources import SRC  # noqa: E402
 
@@ -543,11 +543,11 @@ async def scenario():
     srv.state["battle"] = battle
     srv.battle_had_foes = True
     S.apply_unit_hp(battle, "Гоблин", -99)
-    saved, S.random = S.random, Fixed(1)
+    saved, L.random = L.random, Fixed(1)
     try:
         await srv.close_if_won(1)
     finally:
-        S.random = saved
+        L.random = saved
     player = srv.state["players"]["Аня"]
     armor = entry_of(player, "кожаный доспех")
     torch = entry_of(player, "факел")

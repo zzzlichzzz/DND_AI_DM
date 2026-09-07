@@ -36,7 +36,7 @@ TMP = tempfile.mkdtemp(prefix="dnd_stage23_")
 os.environ["DND_SAVE"] = os.path.join(TMP, "save.json")
 os.environ["DND_SECRETS"] = os.path.join(TMP, "no-key.json")
 
-from dnd import prompt as P, state as S  # noqa: E402
+from dnd import loot as L, prompt as P, state as S  # noqa: E402
 from dnd.server import GameServer  # noqa: E402
 from _sources import SRC  # noqa: E402
 
@@ -371,11 +371,11 @@ async def scenario():
     srv, w = server("Аня")
     field = arena(srv, Гоблин=[4, 6])
     S.apply_unit_hp(field, "Гоблин", -99)
-    saved, S.random = S.random, Fixed(1)
+    saved, L.random = L.random, Fixed(1)
     try:
         closed = await srv.close_if_won(1)
     finally:
-        S.random = saved
+        L.random = saved
     anya = srv.state["players"]["Аня"]
     check("бой закрылся по факту", closed and not srv.state["battle"]["active"],
           srv.state["battle"]["active"])
@@ -413,11 +413,11 @@ async def scenario():
     srv, w = server("Аня")
     field = arena(srv, Волк=[4, 6])
     S.apply_unit_hp(field, "Волк", -99)
-    saved, S.random = S.random, Fixed(1)
+    saved, L.random = L.random, Fixed(1)
     try:
         await srv.close_if_won(1)
     finally:
-        S.random = saved
+        L.random = saved
     check("со зверя не падает ничего", names_of(srv.state["players"]["Аня"]) == [],
           names_of(srv.state["players"]["Аня"]))
     check("и золота тоже", srv.state["players"]["Аня"]["gold"] == 0)
@@ -440,11 +440,11 @@ async def scenario():
     srv, w = server("Аня")
     field = arena(srv, Скелет=[4, 6])
     S.apply_unit_hp(field, "Скелет", -99)
-    saved, S.random = S.random, Fixed(1)
+    saved, L.random = L.random, Fixed(1)
     try:
         await srv.close_if_won(1)
     finally:
-        S.random = saved
+        L.random = saved
     check("с мертвеца достался меч, но не деньги",
           names_of(srv.state["players"]["Аня"]) == list(S.creature_kit("Скелет"))
           and srv.state["players"]["Аня"]["gold"] == 0,
@@ -453,11 +453,11 @@ async def scenario():
     srv, w = server("Аня")
     field = arena(srv, Гоблин=[4, 6])
     S.apply_unit_hp(field, "Гоблин", -99)
-    saved, S.random = S.random, Fixed(100)
+    saved, L.random = L.random, Fixed(100)
     try:
         await srv.close_if_won(1)
     finally:
-        S.random = saved
+        L.random = saved
     check("невыпавший пул даёт факт о пустых карманах, а не молчание",
           len(srv.state["mechanics"]) == 2
           and "не нашлось НИЧЕГО" in srv.state["mechanics"][1]
@@ -467,11 +467,11 @@ async def scenario():
     srv, w = server("Аня", "Борис")
     field = arena(srv, Бандит=[4, 6])
     S.apply_unit_hp(field, "Бандит", -99)
-    saved, S.random = S.random, Fixed(1)
+    saved, L.random = L.random, Fixed(1)
     try:
         await srv.close_if_won(1)
     finally:
-        S.random = saved
+        L.random = saved
     anya, boris = srv.state["players"]["Аня"], srv.state["players"]["Борис"]
     # У бандита две носимые вещи и две надетые (этап 25, шаг 2) — четыре на двоих.
     BANDIT_ALL = [item for item, _c in S.BESTIARY["бандит"]["loot"]] \
@@ -490,11 +490,11 @@ async def scenario():
         [f"вещь {i}" for i in range(S.INVENTORY_LIMIT)])
     field = arena(srv, Бандит=[4, 6])
     S.apply_unit_hp(field, "Бандит", -99)
-    saved, S.random = S.random, Fixed(1)
+    saved, L.random = L.random, Fixed(1)
     try:
         await srv.close_if_won(1)
     finally:
-        S.random = saved
+        L.random = saved
     anya, boris = srv.state["players"]["Аня"], srv.state["players"]["Борис"]
     check("предел полной сумки не превышен",
           len(anya["inventory"]) == S.INVENTORY_LIMIT, len(anya["inventory"]))
@@ -506,11 +506,11 @@ async def scenario():
         [f"вещь {i}" for i in range(S.INVENTORY_LIMIT)])
     field = arena(srv, Бандит=[4, 6])
     S.apply_unit_hp(field, "Бандит", -99)
-    saved, S.random = S.random, Fixed(1)
+    saved, L.random = L.random, Fixed(1)
     try:
         await srv.close_if_won(1)
     finally:
-        S.random = saved
+        L.random = saved
     facts = " | ".join(srv.state["mechanics"])
     check("не влезшее названо рассказчику, а не потеряно молча",
           "осталось лежать на телах" in facts and "зелье лечения" in facts, facts)
@@ -523,11 +523,11 @@ async def scenario():
     field = arena(srv, Гоблин=[4, 6])
     S.apply_hp(srv.state["players"]["Борис"], -30, trusted=True)
     S.apply_unit_hp(field, "Гоблин", -99)
-    saved, S.random = S.random, Fixed(1)
+    saved, L.random = L.random, Fixed(1)
     try:
         await srv.close_if_won(1)
     finally:
-        S.random = saved
+        L.random = saved
     anya, boris = srv.state["players"]["Аня"], srv.state["players"]["Борис"]
     check("вся добыча ушла тому, кто в сознании",
           len(names_of(anya)) == 2 + len(S.creature_kit("Гоблин"))
@@ -539,11 +539,11 @@ async def scenario():
     field = arena(srv, Гоблин=[4, 6])
     S.apply_hp(srv.state["players"]["Аня"], -30, trusted=True)
     S.apply_unit_hp(field, "Гоблин", -99)
-    saved, S.random = S.random, Fixed(1)
+    saved, L.random = L.random, Fixed(1)
     try:
         await srv.close_if_won(1)
     finally:
-        S.random = saved
+        L.random = saved
     check("никому — значит никому: сумка пуста",
           names_of(srv.state["players"]["Аня"]) == []
           and srv.state["players"]["Аня"]["gold"] == 0,
@@ -559,11 +559,11 @@ async def scenario():
     field = arena(srv, Гоблин=[4, 6], Орк=[5, 6])
     S.apply_unit_hp(field, "Гоблин", -99)
     srv.state["host"] = "Аня"
-    saved, S.random = S.random, Fixed(1)
+    saved, L.random = L.random, Fixed(1)
     try:
         await srv.battle_cmd(w["Аня"], "Аня", "end")
     finally:
-        S.random = saved
+        L.random = saved
     check("добыча не выдана: бой прерван, а не выигран",
           names_of(srv.state["players"]["Аня"]) == [],
           names_of(srv.state["players"]["Аня"]))

@@ -35,7 +35,7 @@ TMP = tempfile.mkdtemp(prefix="dnd_stage25b_")
 os.environ["DND_SAVE"] = os.path.join(TMP, "save.json")
 os.environ["DND_SECRETS"] = os.path.join(TMP, "no-key.json")
 
-from dnd import parse as PA, prompt as P, state as S  # noqa: E402
+from dnd import loot as L, parse as PA, prompt as P, state as S  # noqa: E402
 from dnd.server import GameServer  # noqa: E402
 from _sources import SRC  # noqa: E402
 
@@ -409,11 +409,11 @@ async def scenario():
     srv.state["battle"] = battle
     srv.battle_had_foes = True
     S.apply_unit_hp(battle, "Гоблин", -99)
-    saved, S.random = S.random, Fixed(1)
+    saved, L.random = L.random, Fixed(1)
     try:
         await srv.close_if_won(1)
     finally:
-        S.random = saved
+        L.random = saved
     anya = srv.state["players"]["Аня"]
     check("надетое гоблином легло в сумку игровым путём",
           set(S.creature_kit("Гоблин")) <= set(bag_of(anya)), bag_of(anya))
@@ -445,11 +445,11 @@ async def scenario():
     srv.state["battle"] = battle
     srv.battle_had_foes = True
     S.apply_unit_hp(battle, "Гигантский паук", -99)
-    saved, S.random = S.random, Fixed(1)
+    saved, L.random = L.random, Fixed(1)
     try:
         await srv.close_if_won(1)
     finally:
-        S.random = saved
+        L.random = saved
     anya = srv.state["players"]["Аня"]
     check("с паука не досталось ничего", bag_of(anya) == [] and anya["gold"] == 0,
           (bag_of(anya), anya["gold"]))
@@ -557,6 +557,3 @@ if bad:
         print("  - " + name)
     sys.exit(1)
 print("Все проверки этапа 25 (шаг 2) зелёные.")
-
-
-

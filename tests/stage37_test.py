@@ -39,10 +39,9 @@ C. СПРАВОЧНИК ТОЛЬКО ЧИТАЮТ. Запись в BESTIARY ил
    зависящим от порядка команд в партии, и найти такую правку по поведению почти
    невозможно. Проверяется по дереву всего пакета.
 
-D. ГРАНИЦА МЕХАНИКИ И ВЕТКИ ИМПОРТА. Уехало «что это за существо», осталось «кто на карте
-   и что с ним стало»: enemy_stats, unit_undead, unit_nature, unit_kit, unit_loot_source,
-   LOOT_* и roll_loot по-прежнему объявлены в state.py, потому что читают юнита с карты
-   боя. Плюс настоящий subprocess: прямой запуск из каталога dnd обязан работать.
+D. ГРАНИЦА МЕХАНИКИ И ВЕТКИ ИМПОРТА. Этапами 47 и 53 читатели юнита и
+   послебоевая добыча переехали в свои модули. clean_fallen остался в state.py как
+   часть схемы сейва. Плюс настоящий subprocess: прямой запуск из каталога dnd.
 
 E. СТОРОЖА ПОСЛЕ ПЕРЕНОСА. Проверки «таблицу снаряжения читает только creature_kit» и
    «поле природы читают только свои функции» читали кортеж («state.py», «server.py»,
@@ -109,12 +108,12 @@ MOVED = ["ROLE_MELEE", "ROLE_RANGED", "_ROLE_SYNONYMS", "ENEMY_TIERS", "DEFAULT_
 # Числа юнита и их чистка (enemy_stats, unit_undead, unit_nature, unit_kit,
 # unit_loot_source, clean_unit_combat, LOOT_SOURCES) уехали этапом 47 в
 # dnd/battle/stats.py — сторож формы переведён на новый дом по уроку MEASUREMENTS 5.1.
-STAYED = ["loot_pool", "roll_loot", "clean_fallen",
-          "LOOT_ITEMS_MAX", "LOOT_COIN", "LOOT_KIT_CHANCE",
-          "LOOT_GOLD_CHANCE"]
+STAYED = ["clean_fallen"]
+LOOT_MOVED = ["loot_pool", "roll_loot", "LOOT_ITEMS_MAX", "LOOT_COIN",
+              "LOOT_KIT_CHANCE", "LOOT_GOLD_CHANCE"]
 # LOOT_MAX_FALLEN уехал этапом 51 в dnd/battle/combat.py вместе с apply_unit_hp —
-# единственным писателем списка fallen. Остальная добыча (пул, раскладка, чистка)
-# по-прежнему в state.py.
+# единственным писателем списка fallen. Пул и раскладка этапом 53 уехали в dnd/loot.py;
+# в state.py осталась только чистка сохранённого fallen.
 
 
 print("=== A. фасад state.py ведёт к перенесённому модулю")
@@ -248,6 +247,9 @@ print("\n=== D. граница механики и ветки импорта")
 for name in STAYED:
     check(f"«{name}» остался в state.py",
           SRC.module_of(name) == "dnd/state.py", SRC.module_of(name))
+for name in LOOT_MOVED:
+    check(f"«{name}» живёт в dnd/loot.py (перенос этапа 53)",
+          SRC.module_of(name) == "dnd/loot.py", SRC.module_of(name))
 # LOOT_MAX_FALLEN — потолок записей fallen: этапом 51 уехал к их единственному
 # писателю apply_unit_hp в dnd/battle/combat.py (перенос этапа 51).
 check("LOOT_MAX_FALLEN живёт в dnd/battle/combat.py (перенос этапа 51)",
