@@ -358,11 +358,11 @@ check("строку эффектов собирает один conditions_line �
 # Сервер — не второй закон, а граница доверия: LIMITS_MESSAGE сообщает предел клиенту по
 # протоколу (server.py: «condition_chars»/«conditions_max»), apply_conditions и
 # condition_cmd подрезают ввод ДО передачи в механику. Все читают через фасад.
-server_module = "<модуль dnd/server.py>"
-own = readers_of("CONDITIONS_LIMIT") - {server_module}
+server_modules = {"<модуль dnd/server.py>", "<модуль dnd/server_logic/contract.py>"}
+own = readers_of("CONDITIONS_LIMIT") - server_modules
 check("потолок записей внутри механики читает только чистка, сервер лишь сообщает предел",
       own == {"clean_conditions"}, sorted(own))
-own = readers_of("CONDITION_CHARS") - {server_module, "apply_conditions", "condition_cmd"}
+own = readers_of("CONDITION_CHARS") - server_modules - {"apply_conditions", "condition_cmd"}
 check("длину текста внутри механики читает только чистка, сервер лишь подрезает ввод",
       own == {"clean_conditions"}, sorted(own))
 check("срок по умолчанию читают закон, раунд рассказчика и предмет",

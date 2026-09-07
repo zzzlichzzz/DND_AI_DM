@@ -20,7 +20,8 @@ os.environ["DND_SAVE"] = os.path.join(TMP, "save.json")
 os.environ["DND_SECRETS"] = os.path.join(TMP, "no-key.json")
 
 from dnd import parse as PA, prompt as P, state as S  # noqa: E402
-from dnd.server import COMMAND_META, GameServer, HELP_TEXT, KNOWN_COMMANDS, UNCONSCIOUS_ALLOWED  # noqa: E402
+from dnd.server import (COMMAND_META, GameServer, HELP_TEXT, KNOWN_COMMANDS,  # noqa: E402
+                        SHEET_COMMANDS, UNCONSCIOUS_ALLOWED)
 
 bad = []
 
@@ -55,11 +56,13 @@ class W:
 print("\n=== A. таблица команд: диспетчер и справка покрыты полностью")
 with open(os.path.join(ROOT, "dnd", "server.py"), encoding="utf-8") as handle:
     server_source = handle.read()
-# Извлекаем только ПЕРВОЕ слово каждой строки-команды в server.py — это ключевые слова,
-# которые обязан знать диспетчер и таблица. Помогает ловить команды-призраки.
+# Извлекаем только ПЕРВОЕ слово каждой строки-команды. Карточные команды сгруппированы
+# в SHEET_COMMANDS нового дома контракта, остальные должны остаться в диспетчере.
 meta_keys = set(COMMAND_META)
 meta_first_words = {k.split()[0] for k in meta_keys}
-undispatched = sorted(kw for kw in meta_first_words if f'"{kw}' not in server_source)
+sheet_words = {key.split()[0] for key in SHEET_COMMANDS}
+undispatched = sorted(kw for kw in meta_first_words - sheet_words
+                      if f'"{kw}' not in server_source)
 check("каждая команда из таблицы есть в коде сервера", undispatched == [], undispatched)
 # Команд-призраков проверяем через ast: ищем строковые литералы в handle(),
 # начинающиеся со слеша, которых нет в COMMAND_META.
