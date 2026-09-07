@@ -28,6 +28,7 @@ try:
     from . import wallet
     from . import inventory
     from . import character
+    from . import battle_log
     from .battle import calcs, combat, field, geometry, intent, motion, rounds, scene, stats
     from . import gear
 except ImportError:
@@ -47,6 +48,7 @@ except ImportError:
     import wallet
     import inventory
     import character
+    import battle_log
     import battle.field as field, battle.geometry as geometry
     import battle.intent as intent
     import battle.stats as stats
@@ -556,6 +558,16 @@ cast_spell = character.cast_spell
 spell_save_dc = character.spell_save_dc
 condition_line = character.condition_line
 
+# механические факты раунда и долговременный журнал боя (этап 57)
+MECHANICS_LIMIT = battle_log.MECHANICS_LIMIT
+MECHANICS_CHARS = battle_log.MECHANICS_CHARS
+BATTLE_LOG_ROUNDS = battle_log.BATTLE_LOG_ROUNDS
+BATTLE_LOG_LINES = battle_log.BATTLE_LOG_LINES
+BATTLE_LOG_CHARS = battle_log.BATTLE_LOG_CHARS
+clean_mechanics = battle_log.clean_mechanics
+clean_battle_log = battle_log.clean_battle_log
+log_battle_line = battle_log.log_battle_line
+
 # журнал знаний: запись, склейка пересказов и приватность
 KNOWLEDGE_LIMIT = journal.KNOWLEDGE_LIMIT
 FACT_CHARS = journal.FACT_CHARS
@@ -745,33 +757,8 @@ def correct_scene_type(raw):
 # страховочный: настоящий ограничитель — общий бюджет шкалы в символах, он живёт в настройках
 # (digest_max_chars) и применяется в trim_events, потому что state.py настроек не видит.
 EVENTS_LIMIT = 30
-# Механика, о которой рассказчик ещё не знает: спасброски от смерти и попытки помощи
-# (этап 9). Живёт в состоянии, а не только в памяти сервера, чтобы перезапуск не терял
-# броски, которые игроки уже увидели: сцена после перезапуска иначе разошлась бы с чатом.
-# Предел нужен потому, что при недоступной модели раунд не сгорает и факты копятся.
-MECHANICS_LIMIT = 12
-# Предел на строку. Поднят с 200 по живому прогону этапа 21: площадной эффект пишет ОДНУ
-# строку на всю площадь, и в неё входит список накрытых по именам. Пять утопленников с
-# именами вида «Крупный утопленник» давали 198 символов — то есть следующий такой бой
-# терял бы хвост списка, а вместе с ним и смысл факта. Цена запаса мала: строк не больше
-# MECHANICS_LIMIT, и почти все они короткие (спасбросок, удар), поэтому потолок работает
-# как страховка от выброса, а не как обычный размер.
-MECHANICS_CHARS = 280
-# Лог боя: что РЕАЛЬНО произошло на карте, раунд за раундом, готовыми строками.
-#
-# От mechanics отличается сроком жизни, и это главное. mechanics — факты ОДНОГО раунда:
-# они уходят в промпт и тут же стираются, иначе рассказчику каждый раунд пересказывались
-# бы одни и те же спасброски. Лог живёт всю схватку и служит ПАМЯТЬЮ о ней: по нему видно,
-# что игрок делал в прошлых раундах (умный противник обязан это помнить, а снимок карты
-# показывает только «сейчас»), и по нему же описываются события боя — не по догадкам
-# о том, что могло случиться между двумя снимками.
-#
-# Шесть раундов покрывают обычную стычку целиком и стоят ~750 токенов при верхней оценке.
-# Предел строк на раунд страховочный: при недоступной модели раунд не сгорает, и факты
-# копятся, а лог не имеет права раздуть промпт.
-BATTLE_LOG_ROUNDS = 6
-BATTLE_LOG_LINES = 14
-BATTLE_LOG_CHARS = 160
+# Механические факты текущего раунда и долговременный лог боя этапом 57 перенесены
+# в dnd/battle_log.py. Здесь остаются сами поля корневого сейва и их сборка в normalize.
 # Предел на итог одного события. Модель просят уложиться в EVENT_ASK_CHARS, а обрезаем по
 # этому, с запасом: обрезка рубит фразу посередине, и запас нужен, чтобы это было редкостью.
 EVENT_CHARS = 500
@@ -1063,86 +1050,6 @@ def clean_fallen(value):
 
 
 
-
-
-def clean_mechanics(entries):
-    """Строки о механике этого раунда. Самое старое вытесняется первым.
-
-    Вытесняется старое, а не новое: рассказчику нужнее знать, что персонаж только что
-    умер, чем что он два раунда назад провалил первый спасброск.
-    """
-    if not isinstance(entries, list):
-        return []
-    clean = [" ".join(text.split())[:MECHANICS_CHARS] for text in entries
-             if isinstance(text, str) and text.strip()]
-    return clean[-MECHANICS_LIMIT:]
-
-
-def clean_battle_log(rounds):
-    """Лог боя: список раундов, каждый — {"round": N, "lines": [строки]}.
-
-    Чистится так же строго, как остальное состояние: битый сейв не должен ни ронять
-    сервер, ни раздувать промпт. Вытесняется САМОЕ СТАРОЕ — свежие раунды нужнее и
-    тактику (что игрок делал только что), и рассказчику (о чём писать сейчас).
-
-    Пустой раунд не хранится: строка «в этом раунде ничего не произошло» стоила бы
-    токенов и не сообщала бы ничего.
-    """
-    if not isinstance(rounds, list):
-        return []
-    clean = []
-    for entry in rounds:
-        if not isinstance(entry, dict):
-            continue
-        number = entry.get("round")
-        if not isinstance(number, int) or isinstance(number, bool) or number < 1:
-            continue
-        lines = [" ".join(text.split())[:BATTLE_LOG_CHARS]
-                 for text in (entry.get("lines") if isinstance(entry.get("lines"), list) else [])
-                 if isinstance(text, str) and text.strip()]
-        if not lines:
-            continue
-        clean.append({"round": number, "lines": lines[:BATTLE_LOG_LINES]})
-    return clean[-BATTLE_LOG_ROUNDS:]
-
-
-def log_battle_line(state, round_number, text, replace_prefix=None):
-    """Дописывает строку в лог текущего раунда боя. Единственный путь пополнения.
-
-    Строки те же, что уходят игрокам в чат, и это не экономия усилий, а тот же принцип,
-    по которому mechanics живёт готовыми фразами: одна формулировка на чат, на память
-    тактика и на прозу рассказчика. Разойтись трём описаниям одного удара просто негде,
-    когда описание одно.
-
-    Раунды не заводятся заранее: строка приходит — раунд появляется. Иначе лог полнился
-    бы пустыми раундами мирных сцен.
-
-    replace_prefix — заменить строку текущего раунда, начинающуюся так же. Нужно ровно
-    для перемещения игрока: клетку он примеряет сколько угодно раз, пока не заявил
-    действие, и десять кликов дали бы десять строк «перешёл» об одном шаге. Заменяется
-    ТОЛЬКО в текущем раунде: прошлые раунды — уже история, править её нельзя.
-    """
-    if not isinstance(state, dict) or not isinstance(round_number, int):
-        return
-    text = " ".join(str(text or "").split())
-    if not text:
-        return
-    log = state.get("battle_log")
-    if not isinstance(log, list):
-        log = []
-        state["battle_log"] = log
-    if log and log[-1].get("round") == round_number:
-        lines = log[-1].setdefault("lines", [])
-        if replace_prefix:
-            for index, existing in enumerate(lines):
-                if existing.startswith(replace_prefix):
-                    lines[index] = text
-                    state["battle_log"] = clean_battle_log(log)
-                    return
-        lines.append(text)
-    else:
-        log.append({"round": round_number, "lines": [text]})
-    state["battle_log"] = clean_battle_log(log)
 
 
 def clean_private(private):
