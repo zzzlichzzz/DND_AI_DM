@@ -310,7 +310,8 @@ check("вне vitals.py карточку читают только character, st
       state_readers <= {"dnd/character.py", "dnd/state.py", "dnd/gear.py", "dnd/battle/stats.py",
                         "dnd/battle/calcs.py", "dnd/battle/rounds.py",
                         "dnd/battle/motion.py", "dnd/inventory.py",
-                         SERVER_MODULE, HEALTH_MODULE, CHARACTER_MODULE, ITEMS_MODULE,
+                         SERVER_MODULE, "dnd/server_logic/battlefield.py",
+                         HEALTH_MODULE, CHARACTER_MODULE, ITEMS_MODULE,
                           GEAR_MODULE, ACTION_ECONOMY_MODULE, ITEM_ACTIONS_MODULE}, state_readers)
 check("поле gold карточки по-прежнему пишут только grant_gold, spend_gold и normalize",
       SRC.writers_of("gold") == {"grant_gold", "spend_gold", "normalize"},
