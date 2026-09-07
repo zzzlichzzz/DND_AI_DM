@@ -542,8 +542,8 @@ check("постройка поля тоже: одно правило приро�
 # и grant_gold. Сторожа этапа 23 при этом остались на месте — проверяется, что они
 # не ослаблены новым кодом.
 check("сторож сумки этапа 23 не ослаблен",
-      "apply_items" in SRC.source("dnd/server.py")
-      and "grant_gold" in SRC.source("dnd/server.py"))
+      "apply_items" in SRC.calls_in("award_loot")
+      and "grant_gold" in SRC.calls_in("award_loot"))
 
 print("\n=== N. клиент правил снаряжения врага не знает")
 client_source = SRC.source("ui/client.py")

@@ -636,8 +636,8 @@ for module, tree in SRC.trees():
 check("кошелёк пополняет только grant_gold", gold_writers == [], gold_writers)
 # Добыча обязана ходить через apply_items: свой append в сумку обошёл бы и заряды,
 # и предел. Проверяется, что award_loot зовёт именно его и ничего не добавляет сам.
-tree = SRC.tree("dnd/server.py")
-award = next((node for node in ast.walk(tree)
+package_nodes = [node for _, tree in SRC.trees() for node in ast.walk(tree)]
+award = next((node for node in package_nodes
               if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
               and node.name == "award_loot"), None)
 check("функция выдачи добычи существует", award is not None)
@@ -650,7 +650,7 @@ check("добыча идёт через apply_items и grant_gold, а не св�
 # и тест на это не поймал бы ничего — поэтому проверяется сама последовательность.
 # По номерам строк, а не порядком обхода: ast.walk идёт в ширину, и вызов под await
 # лежит глубже обычного, то есть встречается позже независимо от места в коде.
-closer = next((node for node in ast.walk(tree)
+closer = next((node for node in package_nodes
                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                and node.name == "close_if_won"), None)
 order = [node.func.attr for node in sorted(

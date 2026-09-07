@@ -311,6 +311,7 @@ check("вне vitals.py карточку читают только character, st
                         "dnd/battle/calcs.py", "dnd/battle/rounds.py",
                         "dnd/battle/motion.py", "dnd/inventory.py",
                          SERVER_MODULE, "dnd/server_logic/battlefield.py",
+                         "dnd/server_logic/battle_completion.py",
                          HEALTH_MODULE, CHARACTER_MODULE, ITEMS_MODULE,
                           GEAR_MODULE, ACTION_ECONOMY_MODULE, ITEM_ACTIONS_MODULE}, state_readers)
 check("поле gold карточки по-прежнему пишут только grant_gold, spend_gold и normalize",

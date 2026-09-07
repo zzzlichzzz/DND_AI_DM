@@ -557,7 +557,7 @@ async def scenario():
           torch is not None and torch["damaged"] is False, torch)
     # Порча идёт через apply_items признаком дельты: своей «положить трофей» нет,
     # иначе путь в сумку раздвоился бы.
-    hand_node = next(node for node in ast.walk(SRC.tree("dnd/server.py"))
+    hand_node = next(node for _, tree in SRC.trees() for node in ast.walk(tree)
                      if isinstance(node, ast.FunctionDef) and node.name == "hand")
     check("трофей кладётся тем же apply_items, что покупка и передача",
           "apply_items" in {inner.func.id for inner in ast.walk(hand_node)
