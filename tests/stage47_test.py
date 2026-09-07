@@ -192,11 +192,11 @@ check("свой общий круг у stats и intent — правила, сл�
       {"stats": sorted(deps), "intent": sorted(echo)})
 importers = [p for p in SRC.files() if p != "dnd/battle/stats.py"
              and any(a in imports_of(p) for a in ("stats", ".stats", "battle.stats"))]
-# Этап 51: применение боя (combat.py) спрашивает числа юнита и формулу через те же
-# stats — верхний слой пакета боя. Дверь по-прежнему одна снаружи пакета боя.
-check("импортёр stats — фасад state и соседи calcs, combat, motion (этапы 48, 50, 51), больше никто",
+# Этап 52: сборка сцены (scene.py) спрашивает числа нового врага у stats. Дверь
+# по-прежнему одна снаружи пакета боя.
+check("импортёр stats — фасад и боевые слои calcs, combat, motion, scene, больше никто",
       importers == ["dnd/battle/calcs.py", "dnd/battle/combat.py",
-                    "dnd/battle/motion.py", "dnd/state.py"],
+                    "dnd/battle/motion.py", "dnd/battle/scene.py", "dnd/state.py"],
       importers)
 
 print("\n=== C. связки вызовов: числа не дублируются в фасаде")

@@ -14,7 +14,8 @@ attacks_view (витрина атак для клиента, всегда с к�
 продолжает отвечать на те же вопросы, что и раньше.
 
 ГРАНИЦА. Кто правит КАРТОЧКУ героя (cast_spell, sync_derived, spell_save_dc) и кто
-строит поле/сейв (clean_battle, apply_map_block, normalize) — остался в state.py.
+чистит сейв (clean_battle, normalize) — остался в state.py. apply_map_block
+этапом 52 уехал в dnd/battle/scene.py.
 Добыча (loot_pool, roll_loot) тоже осталась: она про павшие тела по сейву, а не
 про бой с ними.
 
@@ -140,8 +141,8 @@ check("дом каждого имени — dnd/battle/combat.py",
       all(SRC.module_of(n) == "dnd/battle/combat.py" for n in ROSTER))
 importers = [p for p in SRC.files()
              if any(a in imports_of(p) for a in ("combat", ".combat", "battle.combat"))]
-check("combat импортирует только dnd/state.py (фасад)",
-      importers == ["dnd/state.py"], importers)
+check("combat импортируют только фасад state и верхний слой scene",
+      importers == ["dnd/battle/scene.py", "dnd/state.py"], importers)
 
 print("\n=== B. слой")
 deps = inside_only("dnd/battle/combat.py")

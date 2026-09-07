@@ -17,15 +17,14 @@ default_battle). Остальное боя (пути, расчёты, юниты
 geometry.py — нижний, зависимостей внутри dnd нет ВОВСЕ (чистая математика над
 [x, y] и стенами); field.py — верхний, стоит на геометрии соседа (line_cells) и
 на dnd/rules.py (BATTLE_FIXED_SIZE). Признак верного места прежний: путь ровно
-один, вниз. apply_map_block остался в state.py — он правит юнитов и ведёт отчёт
-построения, это вопросы сцены, а не поля.
+один, вниз. apply_map_block этапом 52 уехал в scene.py — он правит юнитов и ведёт
+отчёт построения, это вопросы сцены, а не чистого поля.
 
 ГРАНИЦА. Уехало всё, что отвечает «какая клетка от какой и как далеко» и «какой
-бывает поле и как оно строится». Остались в state.py: apply_map_block (строит
-поло под сцену), пути и рейндж, расчёты удара/заклинания, юниты, добыча,
-намерения, сам размен. Поле сейва пишут: в пакете — carve_paths и
-clear_breathing_room (ключ walls, постройка поля); вне пакета — _resolve_round,
-apply_map_block, battle_cmd (сцена и раунд, свой вопрос).
+бывает поле и как оно строится». apply_map_block этапом 52 присоединился к пакету
+как верхний слой scene.py; чистка сейва и normalize остались в state.py. Поле
+сейва пишут: в пакете — carve_paths, clear_breathing_room и apply_map_block;
+вне пакета — _resolve_round и battle_cmd (раунд и команды, свой вопрос).
 
 ДОСЛОВНОСТЬ ТЕЛ доказана ВНЕ этого набора тремя способами (MEASUREMENTS 5):
 1. дамп AST + дословный текст блока с комментариями: 25 из 25 имён против снимка
@@ -123,7 +122,7 @@ MOVED = GEO + FLD
 # дом по уроку MEASUREMENTS 5.1, как адреса add_condition и enemy_units.
 # bfs_path и validate_move уехали этапом 50 в dnd/battle/motion.py (маршрут и ход по
 # карте) — сторож формы переведён на новый дом тем же уроком 5.1.
-STAYED = ["apply_map_block", "normalize", "clean_battle"]
+STAYED = ["normalize", "clean_battle"]
 # enemy_units уехал этапом 45 в dnd/battle/intent.py — сторож формы переведён на
 # новый дом по уроку MEASUREMENTS 5.1, а не выключен.
 SERVER_MODULE = "dnd/server.py"
@@ -220,6 +219,9 @@ check("пакет боя импортирует только state.py", importer
 for name in STAYED:
     check(f"«{name}» остался в dnd/state.py", SRC.module_of(name) == "dnd/state.py",
           SRC.module_of(name))
+check("«apply_map_block» живёт в dnd/battle/scene.py (перенос этапа 52)",
+      SRC.module_of("apply_map_block") == "dnd/battle/scene.py",
+      SRC.module_of("apply_map_block"))
 check("«roll_damage» живёт в dnd/battle/stats.py (перенос этапа 47)",
       SRC.module_of("roll_damage") == "dnd/battle/stats.py",
       SRC.module_of("roll_damage"))
