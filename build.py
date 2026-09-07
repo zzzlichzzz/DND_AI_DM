@@ -42,28 +42,28 @@ TARGETS = [
            # dnd.world и dnd.content в списке с этапов 35-36: исключение "dnd" убирает и
            # вложенные пакеты, но проверка перечисляет имена, а не пакеты, — новый подпакет
            # механик мог бы просочиться мимо старого списка и остаться незамеченным. То же
-            # и с модулями механик верхнего уровня: dnd.money (этап 39), dnd.trade (этап 40),
-            # dnd.journal (этап 41), dnd.effects (этап 42), dnd.vitals (этап 43),
-            # dnd.battle (этап 44).
-            absent=["dnd.config", "dnd.server", "dnd.google_backend", "dnd.world",
-                    "dnd.content", "dnd.money", "dnd.trade", "dnd.journal", "dnd.effects",
-                    "dnd.vitals", "dnd.battle", "secrets.json"]),
+             # и с модулями механик верхнего уровня: dnd.money (этап 39), dnd.trade (этап 40),
+             # dnd.journal (этап 41), dnd.effects (этап 42), dnd.vitals (этап 43),
+             # dnd.battle (этап 44), dnd.gear (этап 46).
+             absent=["dnd.config", "dnd.server", "dnd.google_backend", "dnd.world",
+                     "dnd.content", "dnd.money", "dnd.trade", "dnd.journal", "dnd.effects",
+                     "dnd.vitals", "dnd.battle", "dnd.gear", "secrets.json"]),
     # Серверу не нужен tkinter, зато нужны ssl и http.client для Google API.
     dict(name="DND-server", script="server.py", console=True,
          excludes=["tkinter", "unittest", "pydoc", "doctest", "pdb",
                    "lib2to3", "distutils", "setuptools", "pip"],
-            # dnd.world.places, dnd.content.items, dnd.content.bestiary, dnd.content.spells.book,
-             # dnd.money, dnd.trade, dnd.journal, dnd.effects, dnd.vitals и dnd.battle —
-             # позитивный контроль подпакетов и модулей механик (этапы 35-45): импорты
-             # PyInstaller ищет сам, и если он однажды не увидит вложенный пакет, сервер
-             # соберётся молча, а упадёт уже у хоста — на первом визите места, предмете,
-             # враге, заклинании, первой сумме в кошельке, первой лавке, первой записи
-             # в журнале отряда, первом наложенном эффекте, первом спасброске смерти,
-             # первом построении поля боя или первом намерении врага.
-            present=["dnd.google_backend", "dnd.world.places", "dnd.content.items",
-                     "dnd.content.bestiary", "dnd.content.spells.book", "dnd.money",
-                     "dnd.trade", "dnd.journal", "dnd.effects", "dnd.vitals",
-                     "dnd.battle", "diag"],
+             # dnd.world.places, dnd.content.items, dnd.content.bestiary, dnd.content.spells.book,
+              # dnd.money, dnd.trade, dnd.journal, dnd.effects, dnd.vitals, dnd.battle
+              # и dnd.gear — позитивный контроль подпакетов и модулей механик (этапы 35-46):
+              # импорты PyInstaller ищет сам, и если он однажды не увидит вложенный пакет, сервер
+              # соберётся молча, а упадёт уже у хоста — на первом визите места, предмете,
+              # враге, заклинании, первой сумме в кошельке, первой лавке, первой записи
+              # в журнале отряда, первом наложенном эффекте, первом спасброске смерти,
+              # первом построении поля боя, первом намерении врага или первом надевании щита.
+             present=["dnd.google_backend", "dnd.world.places", "dnd.content.items",
+                      "dnd.content.bestiary", "dnd.content.spells.book", "dnd.money",
+                      "dnd.trade", "dnd.journal", "dnd.effects", "dnd.vitals",
+                      "dnd.battle", "dnd.gear", "diag"],
          absent=["secrets.json"]),
 ]
 

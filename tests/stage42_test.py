@@ -228,7 +228,10 @@ MOVED_FUNCS = ["clean_conditions", "add_condition", "tick_conditions", "rounds_w
                "conditions_line"]
 # Осталось в state.py: снятие по приметам предмета (вопрос сумки), сборка сейва и читатели —
 # они отвечают на СВОИ вопросы: броня, путь, заклинание, предмет.
-STAYED = ["normalize", "cured_conditions", "use_inventory", "armor_class", "bfs_path",
+# armor_class уехал этапом 46 в dnd/gear.py (сумка и надетое) — сторож формы переведён
+# на новый дом по уроку MEASUREMENTS 5.1, а не выключен (прецеденты: add_condition,
+# suggest_grid, enemy_units).
+STAYED = ["normalize", "cured_conditions", "use_inventory", "bfs_path",
           "cast_spell"]
 
 print("=== A. состав модуля и фасад state.py")
@@ -274,12 +277,12 @@ check("читатели и снятие остались в state.py", not staye
 importers = sorted(path for path in SRC.files()
                    if any(name.endswith("effects") for name in imports_of(path))
                    and path != "dnd/effects.py")
-check("дверь одна: эффекты импортирует только dnd/state.py", importers == ["dnd/state.py"],
-      importers)
+check("дверь одна: эффекты импортирует только state.py (и стоящий НАД ним gear этапа 46)",
+      importers == ["dnd/gear.py", "dnd/state.py"], importers)
 state_readers = {owner for name in MOVED for owner in readers_of(name)
                  if owner_module(owner) == "dnd/state.py"}
 check("в state.py эффектные имена читают только читатели, а не новые законы",
-      state_readers == {"use_inventory", "cast_spell", "armor_class", "bfs_path",
+      state_readers == {"use_inventory", "cast_spell", "bfs_path",
                         "cured_conditions", "normalize"}, sorted(state_readers))
 
 print("\n=== B. слой: зависимостей нет ВОВСЕ, путь вниз нулевой длины")
@@ -294,7 +297,10 @@ check("справочники эффектам не нужны вовсе: ни 
               for name in deps), sorted(deps))
 below = {path: sorted(inside_only(path)) for path in SRC.files()
          if path not in ("dnd/effects.py", "dnd/state.py")
-         and any(name.endswith("effects") for name in imports_of(path))}
+         and any(name.endswith("effects") for name in imports_of(path))
+         # gear.py — слой НАД эффектами (этап 46), он импортирует их законно,
+         # как state.py; «ниже» значит «импортирует, но сам стоит ниже».
+         and path != "dnd/gear.py"}
 check("ни один модуль НИЖЕ эффектов на него не смотрит", not below, below)
 client = SRC.source("ui/client.py") if "ui/client.py" in SRC.files() else \
     open(os.path.join(ROOT, "ui", "client.py"), encoding="utf-8").read()

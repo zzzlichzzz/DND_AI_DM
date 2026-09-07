@@ -166,7 +166,9 @@ LIFE_NAMES = ["ALIVE", "DYING", "DEAD", "HP_DEAD", "HP_TOO_BIG", "HP_NO_CHANGE",
 MOVED = STATS_NAMES + DERIVED_NAMES + LIFE_NAMES
 MOVED_CONSTS = [n for n in MOVED if not SRC.defs(n)]
 MOVED_FUNCS = [n for n in MOVED if SRC.defs(n)]
-STAYED = ["apply_stats", "set_stat", "sync_derived", "armor_class", "normalize",
+# armor_class уехал этапом 46 в dnd/gear.py — сторож формы переведён на новый дом
+# по уроку MEASUREMENTS 5.1 (прецеденты: add_condition, suggest_grid, enemy_units).
+STAYED = ["apply_stats", "set_stat", "sync_derived", "normalize",
           "_normalize_death", "new_player", "default_state"]
 SERVER_MODULE = "dnd/server.py"
 
@@ -203,9 +205,11 @@ check("применение характеристик и сборка сейв�
       all(p == "dnd/state.py" for p in stayed_home.values()), stayed_home)
 importers = [p for p in SRC.files() if p != "dnd/vitals.py"
              and "vitals" in imports_of(p)]
-check("единственный импортёр vitals — dnd/state.py", importers == ["dnd/state.py"], importers)
+check("импортёры vitals — state.py и стоящий НАД ним gear (этап 46)",
+      importers == ["dnd/gear.py", "dnd/state.py"], importers)
 below = [p for p in SRC.files()
-         if p not in ("dnd/state.py", "dnd/vitals.py") and "vitals" in imports_of(p)]
+         if p not in ("dnd/state.py", "dnd/vitals.py", "dnd/gear.py")
+         and "vitals" in imports_of(p)]
 check("ни один модуль ниже не импортирует карточку", not below, below)
 
 print("=== B. слой: вниз только rules, наверх никто")
@@ -283,8 +287,8 @@ state_readers = {owner_module(o) for n in ["ALIVE", "DYING", "DEAD", "effective_
                                            "can_act", "stats_line"]
                  for o in readers_of(n)}
 state_readers -= {"dnd/vitals.py"}
-check("вне vitals.py карточку читают только state.py и server.py",
-      state_readers <= {"dnd/state.py", SERVER_MODULE}, state_readers)
+check("вне vitals.py карточку читают только state.py, gear (этап 46) и server.py",
+      state_readers <= {"dnd/state.py", "dnd/gear.py", SERVER_MODULE}, state_readers)
 check("поле gold карточки по-прежнему пишут только grant_gold, spend_gold и normalize",
       SRC.writers_of("gold") == {"grant_gold", "spend_gold", "normalize"},
       SRC.writers_of("gold"))

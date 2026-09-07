@@ -144,7 +144,9 @@ MOVED_FUNCS = ["town_size", "town_stock_limit", "trader_key", "clean_stock", "tr
                "stock_trade", "restock_trader"]
 MOVED = MOVED_CONSTS + MOVED_FUNCS
 # Осталось в state.py: всё, что правит КАРТОЧКУ, плюс сборка сейва целиком.
-STAYED = ["grant_gold", "spend_gold", "split_gold", "apply_items", "clean_inventory",
+# clean_inventory уехал этапом 46 в dnd/gear.py (сумка и надетое) — сторож формы
+# переведён на новый дом по уроку MEASUREMENTS 5.1, а не выключен.
+STAYED = ["grant_gold", "spend_gold", "split_gold", "apply_items",
           "normalize"]
 
 
