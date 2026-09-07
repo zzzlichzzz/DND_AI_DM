@@ -205,16 +205,18 @@ check("применение характеристик и сборка сейв�
       all(p == "dnd/state.py" for p in stayed_home.values()), stayed_home)
 importers = [p for p in SRC.files() if p != "dnd/vitals.py"
              and "vitals" in imports_of(p)]
-check("импортёры vitals — state.py, стоящий НАД ним gear и оба слоя боя (этапы 47-48)",
-      importers == ["dnd/battle/calcs.py", "dnd/battle/stats.py", "dnd/gear.py",
-                    "dnd/state.py"], importers)
+check("импортёры vitals — state.py, стоящий НАД ним gear и слои боя (этапы 47-49)",
+      importers == ["dnd/battle/calcs.py", "dnd/battle/rounds.py",
+                    "dnd/battle/stats.py", "dnd/gear.py", "dnd/state.py"], importers)
 below = [p for p in SRC.files()
          if p not in ("dnd/state.py", "dnd/vitals.py", "dnd/gear.py",
-                      "dnd/battle/stats.py", "dnd/battle/calcs.py")
+                      "dnd/battle/stats.py", "dnd/battle/calcs.py",
+                      "dnd/battle/rounds.py")
          and "vitals" in imports_of(p)]
-# Этап 47-48: stats.py переводит карточку в боевые числа, calcs.py считает бонус
-# урона через ability_mod — оба законно читают карточку, как и gear. Никто другой
-# в пакет боя карточку не тянет — список закрытый.
+# Этап 47-49: stats.py переводит карточку в боевые числа, calcs.py считает бонус
+# урона через ability_mod, rounds.py — средний модификатор Ловкости для инициативы
+# — все законно читают карточку, как и gear. Никто другой в пакет боя карточку не
+# тянет — список закрытый.
 check("ни один другой модуль карточку не импортирует", not below, below)
 
 print("=== B. слой: вниз только rules, наверх никто")
@@ -292,9 +294,10 @@ state_readers = {owner_module(o) for n in ["ALIVE", "DYING", "DEAD", "effective_
                                            "can_act", "stats_line"]
                  for o in readers_of(n)}
 state_readers -= {"dnd/vitals.py"}
-check("вне vitals.py карточку читают только state.py, gear, слои боя (этапы 47-48) и server.py",
+check("вне vitals.py карточку читают только state.py, gear, слои боя (этапы 47-49) и server.py",
       state_readers <= {"dnd/state.py", "dnd/gear.py", "dnd/battle/stats.py",
-                        "dnd/battle/calcs.py", SERVER_MODULE}, state_readers)
+                        "dnd/battle/calcs.py", "dnd/battle/rounds.py",
+                        SERVER_MODULE}, state_readers)
 check("поле gold карточки по-прежнему пишут только grant_gold, spend_gold и normalize",
       SRC.writers_of("gold") == {"grant_gold", "spend_gold", "normalize"},
       SRC.writers_of("gold"))

@@ -26,7 +26,7 @@ try:
     from . import journal
     from . import effects
     from . import vitals
-    from .battle import calcs, field, geometry, intent, stats
+    from .battle import calcs, field, geometry, intent, rounds, stats
     from . import gear
 except ImportError:
     import config
@@ -45,6 +45,7 @@ except ImportError:
     import battle.intent as intent
     import battle.stats as stats
     import battle.calcs as calcs
+    import battle.rounds as rounds
     import gear
 
 # ---------------------------------------------------------------------------
@@ -53,7 +54,7 @@ except ImportError:
 # dnd/content/bestiary.py, книга заклинаний с манной — в пакете dnd/content/spells,
 # торговля — в dnd/trade.py, журнал знаний отряда — в dnd/journal.py, эффекты (навязанные
 # состояния) — в dnd/effects.py, деньги (номиналы и арифметика суммы) — в dnd/money.py,
-# поле боя и бросок атаки — в dnd/battle/, снаряжение — в dnd/gear.py, слой русского слова — в dnd/text.py. Атака и урон читаются из dnd/battle/calcs.py (этап 48).
+# поле боя, бросок атаки и инициатива — в dnd/battle/, снаряжение — в dnd/gear.py, слой русского слова — в dnd/text.py. Атака и урон читаются из dnd/battle/calcs.py (этап 48), инициатива и ход — из dnd/battle/rounds.py (этап 49).
 # Имена остаются
 # видны здесь, потому что state —
 # единственная дверь к состоянию для сервера, промпта и тестов: переписать все места,
@@ -466,6 +467,14 @@ match_inventory = gear.match_inventory
 attack_hit_bonus = calcs.attack_hit_bonus
 damage_bonus = calcs.damage_bonus
 resolve_attack = calcs.resolve_attack
+
+# инициатива и ход группы: кто действует первым (этап 49)
+SIDE_PLAYERS = rounds.SIDE_PLAYERS
+SIDE_ENEMIES = rounds.SIDE_ENEMIES
+clean_initiative = rounds.clean_initiative
+side_average_mod = rounds.side_average_mod
+roll_initiative = rounds.roll_initiative
+enemies_act_first = rounds.enemies_act_first
 
 # журнал знаний: запись, склейка пересказов и приватность
 KNOWLEDGE_LIMIT = journal.KNOWLEDGE_LIMIT
@@ -894,86 +903,14 @@ def set_stat(player, code, value):
 
 # Кто действует первым. Строки, а не флаг: в промпт и в объявление уходит слово, и третья
 # сторона (нейтралы, звери) когда-нибудь встанет рядом без правки схемы.
-SIDE_PLAYERS = "players"
-SIDE_ENEMIES = "enemies"
 
 
-def clean_initiative(value):
-    """Валидирует групповую инициативу. Мусор — пустой словарь, то есть «не кидали».
-
-    Хранятся только ИТОГИ и сторона: разложение броска (кубик и модификатор) нужно ровно
-    один раз — в объявлении и в журнале в момент броска, — а держать его в сейве значило бы
-    показывать игрокам числа, которые уже нельзя перепроверить.
-    """
-    if not isinstance(value, dict):
-        return {}
-    first = value.get("first")
-    if first not in (SIDE_PLAYERS, SIDE_ENEMIES):
-        return {}
-    totals = {}
-    for side in (SIDE_PLAYERS, SIDE_ENEMIES):
-        number = value.get(side)
-        if not isinstance(number, int) or isinstance(number, bool):
-            return {}
-        # Итог d20 с модификатором: разумные пределы, всё вне них — порча сейва.
-        totals[side] = max(-20, min(40, number))
-    return {"first": first, SIDE_PLAYERS: totals[SIDE_PLAYERS],
-            SIDE_ENEMIES: totals[SIDE_ENEMIES]}
 
 
-def side_average_mod(players, names=None):
-    """Средний модификатор Ловкости стороны игроков. Дробь не округляется здесь.
-
-    Считается по тем, кто РЕАЛЬНО в бою: имена приходят от сервера (юниты на карте),
-    а не берутся из всех карточек, иначе игрок, вошедший в лобби и не вставший на поле,
-    менял бы инициативу отряда. Мёртвых отсекает сервер тем же списком.
-
-    Пустая сторона даёт ноль, а не исключение: бой с одним хостом на карте — законный бой.
-    """
-    if not isinstance(players, dict):
-        return 0.0
-    chosen = [player for name, player in players.items()
-              if isinstance(player, dict) and (names is None or name in names)]
-    if not chosen:
-        return 0.0
-    return sum(ability_mod(player, rules.INITIATIVE_STAT) for player in chosen) / len(chosen)
 
 
-def roll_initiative(battle, players, names=None, rng=None):
-    """Кидает групповую инициативу и кладёт итог в battle["initiative"].
-
-    Возвращает разложенный отчёт для объявления и журнала:
-    {"first", "players": {"roll", "mod", "total"}, "enemies": {...}}.
-
-    Групповая, а не пошаговая — решение пользователя. Каждый участник со своим кубиком
-    потребовал бы очереди ходов, то есть отдельного обращения к модели на каждого
-    противника: N запросов и N×токенов там, где сейчас весь раунд стоит один вызов.
-    Сторона с большей суммой действует первой.
-
-    У врагов модификатор НУЛЕВОЙ, и это не забывчивость: карточек и характеристик у них
-    нет вовсе (враги живут только на карте, см. enemy_cmd), а выдумывать им Ловкость код
-    не имеет права — числа берутся из данных, а не из воздуха. Когда этап 19д даст врагам
-    характеристики, бонус придёт оттуда и менять придётся только эту строку.
-
-    НИЧЬЯ — за игроками. Проигрывать при равенстве значило бы наказывать отряд за
-    совпадение, у которого нет причины; перебрасывать — тратить кубики на то, что
-    в групповой схеме всё равно решается одним числом.
-    """
-    party_mod = side_average_mod(players, names)
-    party = rules.initiative_roll(party_mod, rng)
-    enemies = rules.initiative_roll(0, rng)
-    first = SIDE_PLAYERS if party["total"] >= enemies["total"] else SIDE_ENEMIES
-    if isinstance(battle, dict):
-        battle["initiative"] = {"first": first, SIDE_PLAYERS: party["total"],
-                                SIDE_ENEMIES: enemies["total"]}
-    return {"first": first, SIDE_PLAYERS: party, SIDE_ENEMIES: enemies}
 
 
-def enemies_act_first(battle):
-    """Инициатива за врагами? Небросанная инициатива значит «нет»: бой играется как раньше."""
-    if not isinstance(battle, dict):
-        return False
-    return (battle.get("initiative") or {}).get("first") == SIDE_ENEMIES
 
 
 def sync_unit_speeds(state):

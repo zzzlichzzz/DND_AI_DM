@@ -44,9 +44,10 @@ TARGETS = [
            # механик мог бы просочиться мимо старого списка и остаться незамеченным. То же
              # и с модулями механик верхнего уровня: dnd.money (этап 39), dnd.trade (этап 40),
              # dnd.journal (этап 41), dnd.effects (этап 42), dnd.vitals (этап 43),
-              # dnd.battle (этап 44), dnd.gear (этап 46). Внутри dnd.battle — слой чисел
-              # юнита dnd.battle.stats (этап 47) и слой атаки dnd.battle.calcs (этап 48):
-              # их уносит то же исключение пакета.
+# dnd.battle (этап 44), dnd.gear (этап 46). Внутри dnd.battle — слой чисел
+               # юнита dnd.battle.stats (этап 47), слой атаки dnd.battle.calcs (этап 48)
+               # и слой инициативы dnd.battle.rounds (этап 49):
+               # их уносит то же исключение пакета.
              absent=["dnd.config", "dnd.server", "dnd.google_backend", "dnd.world",
                      "dnd.content", "dnd.money", "dnd.trade", "dnd.journal", "dnd.effects",
                      "dnd.vitals", "dnd.battle", "dnd.gear", "secrets.json"]),
@@ -56,17 +57,18 @@ TARGETS = [
                    "lib2to3", "distutils", "setuptools", "pip"],
              # dnd.world.places, dnd.content.items, dnd.content.bestiary, dnd.content.spells.book,
               # dnd.money, dnd.trade, dnd.journal, dnd.effects, dnd.vitals, dnd.battle
-              # и dnd.gear — позитивный контроль подпакетов и модулей механик (этапы 35-48):
+              # и dnd.gear — позитивный контроль подпакетов и модулей механик (этапы 35-49):
               # импорты PyInstaller ищет сам, и если он однажды не увидит вложенный пакет, сервер
               # соберётся молча, а упадёт уже у хоста — на первом визите места, предмете,
               # враге, заклинании, первой сумме в кошельке, первой лавке, первой записи
               # в журнале отряда, первом наложенном эффекте, первом спасброске смерти,
               # первом построении поля боя, первом намерении врага, первом надевании щита,
-              # первом прочтении числа юнита или первом ударе в бою.
+              # первом прочтении числа юнита, первом ударе в бою или первом броске инициативы.
               present=["dnd.google_backend", "dnd.world.places", "dnd.content.items",
                        "dnd.content.bestiary", "dnd.content.spells.book", "dnd.money",
                        "dnd.trade", "dnd.journal", "dnd.effects", "dnd.vitals",
-                       "dnd.battle", "dnd.battle.calcs", "dnd.gear", "diag"],
+                       "dnd.battle", "dnd.battle.calcs", "dnd.battle.rounds",
+                       "dnd.gear", "diag"],
          absent=["secrets.json"]),
 ]
 
