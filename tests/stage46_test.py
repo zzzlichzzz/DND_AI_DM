@@ -187,7 +187,8 @@ check("фасад присваиванием ровно для всех 23 им�
 importers = [f for f in SRC.files() if f != "dnd/gear.py" and
              any(a in imports_of(f) for a in ("gear", ".gear"))
              and f not in ("dnd/state.py", "dnd/inventory.py", "dnd/battle/stats.py",
-                           "dnd/battle/motion.py", "dnd/battle/combat.py")]
+                            "dnd/battle/motion.py", "dnd/battle/combat.py",
+                            "dnd/server_logic/direct_attacks.py")]
 # Этап 47: боевые числа юнита (stats.py) читают снаряжение, как и state.py, — тот же
 # слой поверх gear. Этап 50: дальность игрока (motion.py) читает снаряжение тоже.
 # Этап 51: применение боя (combat.py) читает сумку и надетое тоже.

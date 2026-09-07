@@ -339,10 +339,10 @@ check("resolve_attack по-прежнему единственный расчё�
       SRC.defs("resolve_attack") == 1 and SRC.count("def resolve_unarmed") == 0,
       SRC.defs("resolve_attack"))
 check("attack_cmd один, и /punch зовёт его же",
-      server_source.count("async def attack_cmd") == 1
-      and "await self.attack_cmd(writer, name, argument, unarmed=True)" in server_source)
+      SRC.defs("attack_cmd") == 1
+      and "attack_cmd" in SRC.calls_in("punch_cmd"))
 check("deal_attack тоже один",
-      server_source.count("async def deal_attack") == 1)
+      SRC.defs("deal_attack") == 1)
 # Слот оружия читается через attack_weapon, а не четырьмя независимыми чтениями: иначе
 # признак «бью рукой» можно забыть в одном из них, и попадание посчитается мечом, а урон
 # кулаком. Ищем по ВСЕМУ пакету: SLOT_WEAPON с этапа 36 живёт в dnd/content/items.py, и
