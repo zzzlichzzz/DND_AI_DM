@@ -19,6 +19,7 @@ os.environ["DND_SECRETS"] = os.path.join(TMP, "no-key.json")
 from dnd import parse as PA, prompt as P, rules as R, state as S  # noqa: E402
 from dnd.parse import parse_scene  # noqa: E402
 from dnd.server import GameServer  # noqa: E402
+from _sources import SRC  # noqa: E402
 
 bad = []
 
@@ -836,10 +837,9 @@ print("\n=== Z. единственный путь изменения здоро�
 # поиском подстроки: комментарии и строки документации не должны срабатывать.
 HP_FIELDS = ("hp", "dead", "stable", "death_successes", "death_failures")
 offenders = []
-for module in ("server.py", "prompt.py", "google_backend.py", "parse.py", "rules.py"):
-    path = os.path.join(ROOT, "dnd", module)
-    with open(path, encoding="utf-8") as handle:
-        tree = ast.parse(handle.read(), filename=module)
+for path, tree in SRC.trees():
+    if path in {"dnd/state.py", "dnd/vitals.py"}:
+        continue
     for node in ast.walk(tree):
         targets = []
         if isinstance(node, ast.Assign):
@@ -852,7 +852,7 @@ for module in ("server.py", "prompt.py", "google_backend.py", "parse.py", "rules
                        and target.slice.value in HP_FIELDS)
             attribute = isinstance(target, ast.Attribute) and target.attr in HP_FIELDS
             if literal or attribute:
-                offenders.append(f"{module}:{node.lineno}")
+                offenders.append(f"{path}:{node.lineno}")
 check("здоровье нигде не правится в обход apply_hp", offenders == [], offenders)
 # Позитивный контроль: та же проверка на заведомо виновном коде должна сработать.
 # Проверка, которая не может упасть, опаснее её отсутствия.
@@ -892,5 +892,3 @@ if bad:
         print("   провал:", name)
     sys.exit(1)
 print("этап 9: смерть по правилам 5e в порядке")
-
-

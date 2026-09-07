@@ -467,16 +467,16 @@ check("предел мирного урона объявлен в состоян
       SRC.defs("cap_peace_damage") == 1
       and SRC.module_of("cap_peace_damage") != "dnd/server.py",
       (SRC.defs("cap_peace_damage"), SRC.module_of("cap_peace_damage")))
-check("и зовётся из сервера один раз",
-      server_source.count("cap_peace_damage(") == 1,
-      server_source.count("cap_peace_damage("))
+check("и зовётся из серверной логики один раз",
+      SRC.callers_of("cap_peace_damage") == {"apply_scene_hp"},
+      SRC.callers_of("cap_peace_damage"))
 check("доля запаса — одна константа",
       SRC.module_of("PEACE_DAMAGE_SHARE") == "dnd/vitals.py",
       SRC.module_of("PEACE_DAMAGE_SHARE"))
 # Единственный путь применения дельт рассказчика остался единственным.
 check("apply_scene_hp зовётся из одного места",
-      server_source.count("self.apply_scene_hp(") == 1,
-      server_source.count("self.apply_scene_hp("))
+      SRC.count("self.apply_scene_hp(") == 1,
+      SRC.count("self.apply_scene_hp("))
 # Слова-схемы места проверяются в одном месте — внутри clean_place. Ищется во всём пакете
 # dnd (реестр tests/_sources.py), а не в state.py: с этапа 35 имя места живёт в
 # dnd/world/naming.py, и сторож по одному файлу перестал бы что-либо охранять.
