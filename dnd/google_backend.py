@@ -354,13 +354,17 @@ async def generate_scene(state, actions, rolls, model_override=None, secret=(),
     if model_override:
         settings = settings._replace(model=model_override)
     names = list((state.get("players") or {}).keys())
+    condition_names = [name for name, unit
+                       in (((state.get("battle") or {}).get("units") or {}).items())
+                       if isinstance(unit, dict) and not unit.get("is_player")]
     if not settings.api_key:
         # Строкой в журнал, потому что снаружи это выглядит как «нейросеть отвечает
         # чепухой»: без ключа сцену собирает заглушка, и первый вопрос при разборе —
         # дошёл ли до сервера ключ вообще.
         diag.info("ключа Google нет: сцену собирает локальная заглушка")
         diag.count("раундов без ключа")
-        return parse_scene(local_scene(actions, rolls, state), names), None, "локальный режим"
+        return parse_scene(local_scene(actions, rolls, state), names,
+                           condition_names=condition_names), None, "локальный режим"
     text, _overflow = prompt_builder.build(state, actions, rolls,
                                            budget=settings.context_budget_tokens,
                                            max_turns=settings.history_turns, secret=secret,
@@ -378,7 +382,7 @@ async def generate_scene(state, actions, rolls, model_override=None, secret=(),
         # него вопрос «модель ошиблась или её ответ неправильно разобрали» не решается.
         diag.block(f"сырой ответ {model} ({role or 'рассказчик'}, {len(raw)} симв., "
                    f"{time.monotonic() - started:.1f} с)", raw)
-        return parse_scene(raw, names), None, model
+        return parse_scene(raw, names, condition_names=condition_names), None, model
     except (SceneError, net.NetError) as error:
         diag.warn(f"генерация ({role or 'рассказчик'}) не удалась за "
                   f"{time.monotonic() - started:.1f} с: {error}")

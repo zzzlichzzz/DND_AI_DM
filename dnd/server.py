@@ -76,7 +76,7 @@ try:
                         STATS_BAD_SET, STATS_BAD_VALUE, STATS_LOCKED, STATS_NO_OFFER,
                         STATS_NOT_SAVED, add_condition, apply_death_save, apply_hp,
                         apply_items, cap_peace_damage, peace_damage_limit,
-                       apply_main_stats, apply_stats, armor_class, can_act, clean_conditions, clean_place,
+                        apply_main_stats, apply_stats, armor_class, blocks_actions, can_act, clean_conditions, clean_place,
                        town_size, town_stock_limit,
                         BATTLE_DEFAULT_SPEED, MOVE_CELL_TAKEN, roll_initiative,
                         SIDE_ENEMIES, SIDE_PLAYERS,
@@ -165,7 +165,7 @@ except ImportError:
                        STATS_BAD_SET, STATS_BAD_VALUE, STATS_LOCKED, STATS_NO_OFFER,
                        STATS_NOT_SAVED, add_condition, apply_death_save, apply_hp,
                        apply_items, cap_peace_damage, peace_damage_limit,
-                       apply_main_stats, apply_stats, armor_class, can_act, clean_conditions, clean_place,
+                        apply_main_stats, apply_stats, armor_class, blocks_actions, can_act, clean_conditions, clean_place,
                        town_size, town_stock_limit,
                        apply_move, BATTLE_DEFAULT_SPEED, default_battle,
                        MOVE_CELL_TAKEN, roll_initiative,
@@ -359,6 +359,7 @@ class GameServer(DebugMixin, EffectsMixin, JournalMixin, TradeMixin, BattleCompl
         # в двух реализациях — верный способ показать игроку клетку, по которой
         # придёт отказ. Один источник правил, клиент только рисует.
         battle_now = self.state.get("battle") or {}
+        player = (self.state.get("players") or {}).get(name)
         if battle_now.get("active") and name in (battle_now.get("units") or {}) \
                 and name not in self.actions:
             # От якоря, а не от текущей позиции: подсветка обязана оставаться той же,
@@ -372,7 +373,7 @@ class GameServer(DebugMixin, EffectsMixin, JournalMixin, TradeMixin, BattleCompl
             anchor = self.move_anchor.get(name)
             view["reach"] = [[x, y] for (x, y) in
                              reachable_cells(battle_now, name, origin=anchor,
-                                             budget=self.movement_left(name))]
+                                             budget=self.movement_left(name), entity=player)]
         else:
             view["reach"] = []
         view["private"] = (self.state.get("private") or {}).get(name, "")
@@ -392,11 +393,11 @@ class GameServer(DebugMixin, EffectsMixin, JournalMixin, TradeMixin, BattleCompl
         # Производные статы считает сервер и рассылает готовыми: у клиента нет доступа
         # к правилам, и дублировать формулы в двух местах — верный способ разъехаться.
         players_view = {}
-        for pname, player in (view.get("players") or {}).items():
-            if isinstance(player, dict):
-                enriched = dict(player)
-                enriched["eff_max_hp"] = effective_max_hp(player)
-                enriched["ac"] = armor_class(player)
+        for pname, card in (view.get("players") or {}).items():
+            if isinstance(card, dict):
+                enriched = dict(card)
+                enriched["eff_max_hp"] = effective_max_hp(card)
+                enriched["ac"] = armor_class(card)
                 # Сумка ВЫРЕЗАЕТСЯ из публичных карточек (этап 22): свою игрок получает
                 # отдельным полем view["inventory"], а чужая не его дело. Пустой список,
                 # а не удаление ключа: клиент рисует карточку по схеме, и отсутствие поля
@@ -406,22 +407,22 @@ class GameServer(DebugMixin, EffectsMixin, JournalMixin, TradeMixin, BattleCompl
                 # число «1250» в карточке игрок прочитал бы как 1250 золотых. Формат
                 # собирает сервер по той же причине, по которой он считает КД и reach:
                 # правила единиц знает только он, клиент dnd не импортирует.
-                enriched["purse"] = money_line(player.get("gold"))
+                enriched["purse"] = money_line(card.get("gold"))
                 # Надетое СТРОКОЙ («длинный меч, кольчуга, щит»): клиент печатает его
                 # в карточке рядом с КД, потому что КД теперь объясняется доспехом, а не
                 # одной Ловкостью, и число без причины выглядело бы взявшимся из воздуха.
                 # Собирает сервер по тем же слотам, по которым считает КД, — иначе
                 # карточка показывала бы одно, а бросок считался бы от другого.
-                enriched["worn"] = worn_line(player)
+                enriched["worn"] = worn_line(card)
                 players_view[pname] = enriched
             else:
-                players_view[pname] = player
+                players_view[pname] = card
         view["players"] = players_view
         # Разложенный spellbook ТОЛЬКО адресата: каталог заклинаний, стоимости кругов
         # и уровни открытия знает лишь сервер (клиент не импортирует dnd). Клиент рисует
         # витрину «Скиллы» из этого списка, доступность по манне считает сам. Чужие
         # книги не шлём — вкладка показывает только свои способности.
-        me = (self.state.get("players") or {}).get(name)
+        me = player
         view["spellbook"] = spellbook_view(me) if isinstance(me, dict) else []
         # Витрина АТАК того же адресата (этап 29): чем он бьёт прямо сейчас и что даёт
         # каждый вариант. Собирает сервер по той же причине, что spellbook: каталог
@@ -631,7 +632,8 @@ class GameServer(DebugMixin, EffectsMixin, JournalMixin, TradeMixin, BattleCompl
         for name in dict.fromkeys(self.clients.values()):
             if not name or name in self.actions:
                 continue
-            if can_act(self.state["players"].get(name, {})):
+            player = self.state["players"].get(name, {})
+            if can_act(player) and not blocks_actions(player):
                 waiting.append(name)
         return waiting
 
@@ -964,11 +966,17 @@ class GameServer(DebugMixin, EffectsMixin, JournalMixin, TradeMixin, BattleCompl
         должен понимать, что происходит и чего ждать.
         """
         player = self.state["players"].get(name)
-        if player is None or can_act(player):
+        if player is None:
             return True
         keyword = command.partition(" ")[0]
+        if can_act(player) and not blocks_actions(player):
+            return True
         if keyword in UNCONSCIOUS_ALLOWED:
             return True
+        if blocks_actions(player):
+            await self.send(writer, {"type": "error",
+                                     "message": f"{name} парализован и не может действовать."})
+            return False
         await self.send(writer, {"type": "error", "message": self.unconscious_refusal(name, player)})
         return False
 
@@ -1255,7 +1263,8 @@ class GameServer(DebugMixin, EffectsMixin, JournalMixin, TradeMixin, BattleCompl
             # рассказчика меняют состояние между заявкой и запуском раунда. Проверяем ещё
             # раз здесь, потому что состояние на момент РАЗРЕШЕНИЯ важнее, чем на момент ввода.
             refused = [name for name in self.actions
-                       if not can_act(self.state["players"].get(name, {}))]
+                       if not can_act(self.state["players"].get(name, {}))
+                       or blocks_actions(self.state["players"].get(name, {}))]
             for name in refused:
                 self.actions.pop(name, None)
                 self.secret.discard(name)
@@ -1740,6 +1749,10 @@ class GameServer(DebugMixin, EffectsMixin, JournalMixin, TradeMixin, BattleCompl
                 self.state["knowledge"] = knowledge
                 if dropped:
                     print(f"вытеснено записей журнала по лимиту: {dropped}")
+                # Старые эффекты уже повлияли на механику этого раунда. Уменьшаем их
+                # срок до добавления новых, чтобы состояние на один раунд успело
+                # подействовать в следующем раунде, а не исчезло в момент появления.
+                expired = self.expire_conditions()
                 effects = self.apply_conditions(conditions)
                 # Лавки из блока ТОРГОВЕЦ (этап 26). Строго ПОСЛЕ разбора места: город
                 # торговца берётся из МЕСТО этой же сцены, и до его применения привязывать
@@ -1878,9 +1891,6 @@ class GameServer(DebugMixin, EffectsMixin, JournalMixin, TradeMixin, BattleCompl
                     moved_enemies, rejected_moves = \
                         self.apply_enemy_moves(scene.get("moves") or [])
                     self.log_enemy_moves(moved_enemies, rejected_moves)
-                # Сроки эффектов тикают ПОСЛЕ навешивания новых: иначе эффект, выданный
-                # в этой же сцене на один раунд, исчез бы, не дожив до следующей.
-                expired = self.expire_conditions()
                 # Ход помечается местом (этап 31), чтобы свёрнутое событие знало, ГДЕ оно
                 # произошло. В промпт штамп НЕ печатается: место сцены и так стоит строкой,
                 # а сорок ходов по два токена стоили бы дороже, чем весь блок знакомых мест.

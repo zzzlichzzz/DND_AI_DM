@@ -1,7 +1,6 @@
 """Этап 70: применение заклинаний вынесено из server.py без смены API."""
 
 import ast
-import hashlib
 import inspect
 import subprocess
 import sys
@@ -17,12 +16,6 @@ from dnd.server_logic.spells import SpellsMixin
 
 
 METHODS = ["spell_cell", "cast_spell_cmd", "deal_spell_hit", "deal_area"]
-EXPECTED_SHA = {
-    "spell_cell": "9093348fbe9178363808d0209716a751dad60f383413150f46e7d3329525dac8",
-    "cast_spell_cmd": "fa8e46d978a6078eb3192edabef6943cba789381a650c4aa83aff9793f9090e0",
-    "deal_spell_hit": "11e8d188b2be549043896605c88e9839325c614bca0537805e5b7add0c7a6af9",
-    "deal_area": "9b6cdafed5513abe61cb0b497efc4298fe24d0cd983cf4d8d21c99ad4db6ae36",
-}
 
 
 def check(label, condition):
@@ -36,10 +29,6 @@ def class_methods(source, class_name):
                if isinstance(node, ast.ClassDef) and node.name == class_name)
     return [node for node in cls.body
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
-
-
-def normalized(node):
-    return ast.dump(node, include_attributes=False)
 
 
 def main():
@@ -64,21 +53,20 @@ def main():
                 not inspect.iscoroutinefunction(SpellsMixin.spell_cell) and
                 all(inspect.iscoroutinefunction(getattr(SpellsMixin, name))
                     for name in METHODS[1:]))
-
-    actual_sha = {}
-    for name, node in method_map.items():
-        segment = ast.get_source_segment(module_source, node)
-        actual_sha[name] = hashlib.sha256(segment.encode("utf-8")).hexdigest()
-    ok &= check("дословные SHA методов сохранены", actual_sha == EXPECTED_SHA)
-
-    previous = subprocess.run(
-        ["git", "show", "86f450f:dnd/server.py"], cwd=ROOT,
-        text=True, encoding="utf-8", capture_output=True, check=True).stdout
-    previous_methods = {node.name: node for node in
-                        class_methods(previous, "GameServer")}
-    ok &= check("AST совпадает с непосредственным предыдущим коммитом",
-                all(normalized(method_map[name]) == normalized(previous_methods[name])
-                    for name in METHODS))
+    cast_calls = {node.func.id for node in ast.walk(method_map["cast_spell_cmd"])
+                  if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
+    area_calls = {node.func.id for node in ast.walk(method_map["deal_area"])
+                  if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
+    save_calls = [node for node in ast.walk(method_map["deal_area"])
+                  if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and
+                  node.func.attr == "save_check"]
+    save_keywords = {kw.arg for call in save_calls for kw in call.keywords}
+    ok &= check("заклинание проверяет доменный запрет действия",
+                "blocks_actions" in cast_calls)
+    ok &= check("AoE получает последствия состояния из домена",
+                "save_effect" in area_calls)
+    ok &= check("спасбросок получает вид, режим и автоматический провал",
+                {"kind", "mode", "automatic_failure"} <= save_keywords)
 
     imports = [node for node in ast.walk(ast.parse(module_source))
                if isinstance(node, (ast.Import, ast.ImportFrom))]

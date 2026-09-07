@@ -61,21 +61,18 @@ def main():
                     (name in ASYNC) for name in METHODS))
     ok &= check("initiative_phrase сохранил staticmethod",
                 isinstance(BattlefieldMixin.__dict__["initiative_phrase"], staticmethod))
-
-    previous = subprocess.run(
-        ["git", "show", "98e6044:dnd/server.py"], cwd=ROOT,
-        text=True, encoding="utf-8", capture_output=True, check=True).stdout
-    previous_map = {node.name: node for node in class_methods(previous, "GameServer")}
-    ast_mismatch = [name for name in METHODS
-                    if ast.dump(method_map[name], include_attributes=False) !=
-                    ast.dump(previous_map[name], include_attributes=False)]
-    text_mismatch = [name for name in METHODS
-                     if ast.get_source_segment(module_source, method_map[name]) !=
-                     ast.get_source_segment(previous, previous_map[name])]
-    ok &= check("AST совпадает с непосредственным предыдущим коммитом: " +
-                ", ".join(ast_mismatch), not ast_mismatch)
-    ok &= check("TEXT совпадает с непосредственным предыдущим коммитом: " +
-                ", ".join(text_mismatch), not text_mismatch)
+    battle_calls = {node.func.id for node in ast.walk(method_map["battle_cmd"])
+                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
+    enemy_calls = {node.func.id for node in ast.walk(method_map["enemy_attacks"])
+                   if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
+    move_calls = [node for node in ast.walk(method_map["battle_cmd"])
+                  if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and
+                  node.func.id == "validate_move"]
+    move_keywords = {kw.arg for call in move_calls for kw in call.keywords}
+    ok &= check("ход игрока передаёт карточку владельцу движения",
+                "validate_move" in battle_calls and "entity" in move_keywords)
+    ok &= check("атаки врагов используют запрет действий и единый расчёт",
+                {"blocks_actions", "resolve_attack"} <= enemy_calls)
 
     ok &= check("round/model orchestration осталось в core", CORE <= set(core_methods))
     build_calls = {node.func.id for node in ast.walk(core_methods["build_battle_field"])

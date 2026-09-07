@@ -2,12 +2,14 @@
 
 try:
     from .. import rules
-    from ..state import (BATTLE_DEFAULT_SPEED, can_act, can_reach_cell,
-                         is_enemy_unit, move_cost, resolve_attack, save_state)
+    from ..state import (BATTLE_DEFAULT_SPEED, blocks_actions, can_act,
+                          can_opportunity_attack, can_reach_cell, is_enemy_unit,
+                          move_cost, resolve_attack, save_state)
 except ImportError:
     import rules
-    from state import (BATTLE_DEFAULT_SPEED, can_act, can_reach_cell,
-                       is_enemy_unit, move_cost, resolve_attack, save_state)
+    from state import (BATTLE_DEFAULT_SPEED, blocks_actions, can_act,
+                       can_opportunity_attack, can_reach_cell, is_enemy_unit,
+                       move_cost, resolve_attack, save_state)
 
 
 class ActionEconomyMixin:
@@ -57,7 +59,8 @@ class ActionEconomyMixin:
             self.move_anchor[name] = here
             return
         spent = move_cost(battle, name, here, origin=anchor,
-                          budget=self.movement_left(name))
+                          budget=self.movement_left(name),
+                          entity=(self.state.get("players") or {}).get(name))
         if spent is None:
             # Клетка недостижима от якоря (перестройка поля, правка сейва). Считаем
             # движение израсходованным целиком: выдумать цену пути честнее нельзя,
@@ -104,6 +107,10 @@ class ActionEconomyMixin:
         player = self.state["players"].get(name)
         if player is None:
             await self.send(writer, {"type": "error", "message": "Тебя нет в списке игроков."})
+            return
+        if blocks_actions(player):
+            await self.send(writer, {"type": "error",
+                                     "message": f"{name} парализован и не может действовать."})
             return
         _battle, _units, me, refusal = self.battle_stand(name)
         if refusal:
@@ -201,9 +208,10 @@ class ActionEconomyMixin:
                     continue  # свои друг друга не провоцируют
                 if watcher.get("is_player"):
                     card = players.get(watcher_name)
-                    if not isinstance(card, dict) or not can_act(card):
+                    if not isinstance(card, dict) or not can_act(card) \
+                            or not can_opportunity_attack(card):
                         continue  # лежащий не бьёт в ответ
-                elif not is_enemy_unit(watcher):
+                elif not is_enemy_unit(watcher) or not can_opportunity_attack(watcher):
                     continue  # у врага нет боевых чисел — бить ему нечем
                 if watcher_name in used:
                     continue  # реакция за раунд одна, и она общая с Щитом
@@ -274,7 +282,8 @@ class ActionEconomyMixin:
             card = players.get(mover)
             if not isinstance(card, dict):
                 continue
-            result = resolve_attack(watcher, card, ranged=False)
+            result = resolve_attack(watcher, card, ranged=False,
+                                    distance=rules.MELEE_REACH)
             attack = result["attack"]
             head = (f"{watcher_name}, удар в спину по {mover}: "
                     f"d20={attack['roll']}{attack['modifier']:+d} = {attack['total']} "
@@ -286,7 +295,7 @@ class ActionEconomyMixin:
                 self.log_battle(f"{watcher_name}: удар вслед по {mover} — промах.")
                 done.append((watcher_name, mover))
                 continue
-            crit = " — КРИТ!" if attack["crit_success"] else ""
+            crit = " — КРИТ!" if result["critical"] else ""
             await self.system(f"{head}{crit} — попадание.")
             await self.hurt_player(mover, result["damage"], watcher_name)
             self.log_battle(f"{watcher_name}: удар вслед по {mover} — "

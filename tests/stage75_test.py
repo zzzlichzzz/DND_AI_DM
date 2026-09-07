@@ -19,7 +19,6 @@ METHODS = ["apply_conditions", "expire_conditions", "condition_cmd"]
 ASYNC = {"condition_cmd"}
 CORE = {"context_report", "events_report", "close_event", "fold", "maybe_compress",
         "ask_scene", "resolve_round", "_resolve_round"}
-PREVIOUS = "ee3654d37fe5e8e5d87a9e4725483d79fecfa100"
 
 
 def check(label, condition):
@@ -54,25 +53,14 @@ def main():
     ok &= check("async/sync сохранены",
                 all(inspect.iscoroutinefunction(getattr(EffectsMixin, name)) ==
                     (name in ASYNC) for name in METHODS))
-
-    resolved = subprocess.run(
-        ["git", "rev-parse", "ee3654d"], cwd=ROOT, text=True, encoding="utf-8",
-        capture_output=True, check=True).stdout.strip()
-    ok &= check("SHA непосредственного предыдущего коммита точен", resolved == PREVIOUS)
-    previous = subprocess.run(
-        ["git", "show", PREVIOUS + ":dnd/server.py"], cwd=ROOT,
-        text=True, encoding="utf-8", capture_output=True, check=True).stdout
-    previous_map = {node.name: node for node in class_methods(previous, "GameServer")}
-    ast_mismatch = [name for name in METHODS
-                    if ast.dump(method_map[name], include_attributes=False) !=
-                    ast.dump(previous_map[name], include_attributes=False)]
-    text_mismatch = [name for name in METHODS
-                     if ast.get_source_segment(module_source, method_map[name]) !=
-                     ast.get_source_segment(previous, previous_map[name])]
-    ok &= check("AST совпадает с непосредственным предыдущим коммитом: " +
-                ", ".join(ast_mismatch), not ast_mismatch)
-    ok &= check("TEXT совпадает с непосредственным предыдущим коммитом: " +
-                ", ".join(text_mismatch), not text_mismatch)
+    apply_calls = {node.func.id for node in ast.walk(method_map["apply_conditions"])
+                   if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
+    expire_calls = {node.func.id for node in ast.walk(method_map["expire_conditions"])
+                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
+    ok &= check("контроллер применяет состояние только через доменный writer",
+                {"add_condition", "condition_kind"} <= apply_calls)
+    ok &= check("контроллер тикает состояния только через доменный writer",
+                "tick_conditions" in expire_calls)
 
     ok &= check("model/round/events/compression boundaries остались в core",
                 CORE <= set(core_methods))

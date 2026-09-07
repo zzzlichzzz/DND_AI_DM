@@ -253,8 +253,9 @@ check("перечень врагов зовут раунд, конец боя, �
                                          "note_battle_foes", "save_summary"})
 check("конец боя спрашивает только завершение раунда",
       SRC.callers_of("battle_over") == {"battle_finished"})
-check("дистанцию клетки зовут поход, атаки врага и сверка намерения",
-      SRC.callers_of("cell_distance") == {"can_reach_cell", "enemy_attacks",
+check("дистанцию клетки зовут геометрия атак, бросков, поход и сверка намерения",
+      SRC.callers_of("cell_distance") == {"can_reach_cell", "deal_attack",
+                                           "enemy_attacks", "throw_item",
                                            "verify_intent"})
 
 print("=== D. граница")

@@ -4,7 +4,7 @@ try:
     from ..state import (HP_DEAD, ITEM_AMBIGUOUS, ITEM_CURE, ITEM_HEAL,
                          ITEM_LIGHT, ITEM_NEEDS_EQUIP, ITEM_NEEDS_TARGET,
                          ITEM_NOT_USABLE, ITEM_THROW, ITEM_VALUABLE,
-                         apply_unit_hp, can_reach_cell,
+                          apply_unit_hp, blocks_actions, can_reach_cell, cell_distance,
                          inventory_line, inventory_names, item_info, item_kind,
                          item_range, resolve_attack, roll_damage, rounds_word,
                          save_state, spend_item, unit_undead, use_inventory)
@@ -13,7 +13,7 @@ except ImportError:
     from state import (HP_DEAD, ITEM_AMBIGUOUS, ITEM_CURE, ITEM_HEAL,
                        ITEM_LIGHT, ITEM_NEEDS_EQUIP, ITEM_NEEDS_TARGET,
                        ITEM_NOT_USABLE, ITEM_THROW, ITEM_VALUABLE,
-                       apply_unit_hp, can_reach_cell,
+                        apply_unit_hp, blocks_actions, can_reach_cell, cell_distance,
                        inventory_line, inventory_names, item_info, item_kind,
                        item_range, resolve_attack, roll_damage, rounds_word,
                        save_state, spend_item, unit_undead, use_inventory)
@@ -46,6 +46,10 @@ class ItemActionsMixin:
         player = self.state["players"].get(name)
         if player is None:
             await self.send(writer, {"type": "error", "message": "Тебя нет в списке игроков."})
+            return
+        if blocks_actions(player):
+            await self.send(writer, {"type": "error",
+                                     "message": f"{name} парализован и не может действовать."})
             return
         argument = " ".join(argument.split())
         if not argument:
@@ -231,7 +235,8 @@ class ItemActionsMixin:
         # Иначе промах оставлял бы склянку в сумке, и бросать можно было бы до попадания.
         self.spend_action(name, f"бросил {item_name}")
         spent = spend_item(player, index)
-        hit = resolve_attack(player, foe, ranged=True)
+        distance = cell_distance(me.get("pos"), foe.get("pos"))
+        hit = resolve_attack(player, foe, ranged=True, distance=distance)
         kind = info.get("damage_kind") or ""
         if not hit["ok"]:
             # Ключ разложенного броска — modifier, а НЕ bonus (rules.attack_check): под
@@ -245,7 +250,12 @@ class ItemActionsMixin:
             self.log_battle(f"{name}: {item_name} в {victim} — промах.")
             await self.system(f"{name} метнул {item_name} в {victim} и промахнулся.")
         else:
-            total, dice = roll_damage(str(info.get("damage") or "1d4"))
+            formula = str(info.get("damage") or "1d4")
+            total, dice = roll_damage(formula)
+            if hit["critical"]:
+                extra, extra_dice = roll_damage(formula)
+                total += extra
+                dice += extra_dice
             result = apply_unit_hp(battle, victim, -max(1, total))
             hp_left = result.get("hp", 0) if result.get("ok") else 0
             dead = bool(result.get("ok") and result.get("dead"))

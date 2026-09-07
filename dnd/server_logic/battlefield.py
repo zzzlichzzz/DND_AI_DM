@@ -4,7 +4,7 @@ try:
     from .. import prompt as prompt_builder
     from ..state import (AWAY_INTENTS, BATTLE_DEFAULT_SPEED, DEAD,
                          MOVE_CELL_TAKEN, SIDE_ENEMIES, SIDE_PLAYERS,
-                         apply_move, can_act, can_attack, cell_distance,
+                          apply_move, blocks_actions, can_act, can_attack, cell_distance,
                          clean_mechanics, default_battle, enemy_intent,
                          enemy_mood, enemy_stats, is_enemy_unit,
                          log_battle_line, party_level, player_start_cells,
@@ -16,7 +16,7 @@ except ImportError:
     import prompt as prompt_builder
     from state import (AWAY_INTENTS, BATTLE_DEFAULT_SPEED, DEAD,
                        MOVE_CELL_TAKEN, SIDE_ENEMIES, SIDE_PLAYERS,
-                       apply_move, can_act, can_attack, cell_distance,
+                        apply_move, blocks_actions, can_act, can_attack, cell_distance,
                        clean_mechanics, default_battle, enemy_intent,
                        enemy_mood, enemy_stats, is_enemy_unit,
                        log_battle_line, party_level, player_start_cells,
@@ -343,7 +343,8 @@ class BattlefieldMixin:
             dash = "dash" in argument.lower()
             ok, reason = validate_move(battle, unit_name, [tx, ty], dash=dash,
                                        origin=anchor,
-                                       budget=self.movement_left(unit_name))
+                                       budget=self.movement_left(unit_name),
+                                       entity=(self.state.get("players") or {}).get(unit_name))
             if not ok:
                 await self.send(writer, {"type": "error",
                                          "message": f"Ход отклонён: {reason}."})
@@ -466,7 +467,7 @@ class BattlefieldMixin:
         players = self.state.get("players") or {}
         done = []
         for foe_name, foe in list(units.items()):
-            if foe.get("is_player") or not is_enemy_unit(foe):
+            if foe.get("is_player") or not is_enemy_unit(foe) or blocks_actions(foe):
                 continue
             ranged = bool(foe.get("ranged"))
             # Намерение ЭТОГО раунда: с этапа 26 ходы применяются раньше ударов, поэтому
@@ -508,9 +509,9 @@ class BattlefieldMixin:
             # Ближайший, при равенстве — первый по порядку юнитов. Детерминированно:
             # иначе один и тот же расклад давал бы разные цели в двух прогонах.
             reachable.sort(key=lambda pair: pair[0])
-            target_name = reachable[0][1]
+            distance, target_name = reachable[0]
             target = players[target_name]
-            result = resolve_attack(foe, target, ranged=ranged)
+            result = resolve_attack(foe, target, ranged=ranged, distance=distance)
             attack = result["attack"]
             weapon = "выстрел" if ranged else "удар"
             head = (f"{foe_name}, {weapon} по {target_name}: "
@@ -526,7 +527,7 @@ class BattlefieldMixin:
                 self.log_battle(f"{foe_name}: {weapon} по {target_name} — промах.")
                 done.append((foe_name, target_name, False))
                 continue
-            crit = " — КРИТ!" if attack["crit_success"] else ""
+            crit = " — КРИТ!" if result["critical"] else ""
             await self.system(f"{head}{crit} — попадание.")
             diag.info(f"{head}{crit} — попадание")
             await self.hurt_player(target_name, result["damage"], foe_name)

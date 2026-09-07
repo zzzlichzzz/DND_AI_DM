@@ -35,6 +35,11 @@ AID_DC = 10
 # Натуральные 20 и 1 — единственные значения кубика, у которых есть особый смысл.
 CRIT_SUCCESS = 20
 CRIT_FAIL = 1
+# Режим броска d20. Строки нужны как закрытый контракт между будущими состояниями,
+# тактическим AI и правилами: источник режима решает снаружи, а выбор кубика живёт здесь.
+ROLL_NORMAL = "normal"
+ROLL_ADVANTAGE = "advantage"
+ROLL_DISADVANTAGE = "disadvantage"
 # Виды проверок. Строки, а не флаги: modifier() будет разбирать именно вид, и новый вид
 # не должен требовать правки сигнатуры check().
 DEATH_SAVE = "death_save"
@@ -43,6 +48,7 @@ AID = "aid"
 # у него своя таблица характеристики и свой порог (spell_save_dc), и когда появятся
 # спасброски Телосложения от яда, они станут ещё одним видом, а не параметром.
 SAVE_DEX = "save_dex"
+SAVE_STR = "save_str"
 # Атака (шаг 3). Два вида, а не один с параметром: характеристика за бросок задаётся
 # именно видом, и таблица CHECK_STATS ниже остаётся единственным местом, где написано,
 # от чего считается бонус. Ближний бой от Силы, дальний от Ловкости — как в 5e.
@@ -79,7 +85,7 @@ STAT_DICE, STAT_KEEP, STAT_SETS = 4, 3, 6
 # проверка способности, а балансирование на грани, — и так должно остаться после любых
 # новых видов проверок. Отсутствие ключа и есть правило.
 CHECK_STATS = {AID: "МДР", ATTACK_MELEE: "СИЛ", ATTACK_RANGED: "ЛОВ",
-               SAVE_DEX: "ЛОВ"}
+               SAVE_DEX: "ЛОВ", SAVE_STR: "СИЛ"}
 # Дальность атак в КЛЕТКАХ. Ближний бой достаёт на одну клетку (включая диагональ),
 # дальний — одним числом для всех (решение пользователя: «давай тогда одним числом»).
 # Разряды оружия (лук далеко, дротик близко) добавятся позже одной строкой таблицы:
@@ -188,8 +194,8 @@ def modifier(actor, kind):
     (старые вызовы и тесты этапа 9 передают строку) или карточкой без характеристик —
     оба случая означают «бонуса нет», и подменять его выдуманным числом нельзя.
 
-    Преимущество/помеха сюда НЕ входят намеренно: они меняют способ броска (два кубика
-    вместо одного), поэтому когда появятся, то будут отдельным аргументом check().
+    Преимущество/помеха сюда НЕ входят намеренно: они меняют способ броска через
+    отдельный аргумент mode у check(), а не числовой модификатор.
     """
     code = CHECK_STATS.get(kind)
     # Неизвестный вид проверки — ноль по той же причине, что и отсутствие ключа выше:
@@ -203,7 +209,30 @@ def roll_d20(rng=None):
     return (rng or random).randint(1, 20)
 
 
-def check(actor, kind, dc, rng=None):
+def combine_roll_modes(*modes):
+    """Объединяет источники преимущества и помехи по правилу 5e.
+
+    Несколько одинаковых источников не дают дополнительных кубиков. Если присутствуют
+    оба режима, они отменяют друг друга независимо от их количества.
+    """
+    known = {mode for mode in modes
+             if mode in (ROLL_ADVANTAGE, ROLL_DISADVANTAGE)}
+    if len(known) != 1:
+        return ROLL_NORMAL
+    return known.pop()
+
+
+def roll_d20_mode(rng=None, mode=ROLL_NORMAL):
+    """Кидает один d20 либо два и выбирает больший/меньший по режиму."""
+    first = roll_d20(rng)
+    if mode not in (ROLL_ADVANTAGE, ROLL_DISADVANTAGE):
+        return {"roll": first, "rolls": [first]}
+    second = roll_d20(rng)
+    selected = max(first, second) if mode == ROLL_ADVANTAGE else min(first, second)
+    return {"roll": selected, "rolls": [first, second]}
+
+
+def check(actor, kind, dc, rng=None, mode=ROLL_NORMAL):
     """Проверка d20 против порога. Возвращает разложенный результат, а не просто bool.
 
     Разложенный — потому что и игроку, и промпту нужно ВИДЕТЬ бросок: «спасброск 14 —
@@ -214,29 +243,31 @@ def check(actor, kind, dc, rng=None):
     Порог сравнивается с ИТОГОМ (кубик + модификатор), а натуральность — с самим кубиком.
     Так и в правилах: критичность определяет кубик, успех определяет сумма.
     """
-    roll = roll_d20(rng)
+    rolled = roll_d20_mode(rng, mode)
+    roll = rolled["roll"]
     bonus = modifier(actor, kind)
     total = roll + bonus
-    return {"roll": roll, "modifier": bonus, "total": total, "dc": int(dc),
+    return {"roll": roll, "rolls": rolled["rolls"], "mode": combine_roll_modes(mode),
+            "modifier": bonus, "total": total, "dc": int(dc),
             "ok": total >= int(dc),
             "crit_success": roll == CRIT_SUCCESS, "crit_fail": roll == CRIT_FAIL}
 
 
-def death_save(actor="", rng=None, dc=None):
+def death_save(actor="", rng=None, dc=None, mode=ROLL_NORMAL):
     """Спасбросок от смерти. Обёртка над check, чтобы порог не переписывали на местах.
 
     dc — порог сложности от сервера: таблица DIFFICULTIES живёт здесь, а решает, каким
     числом играть, состояние. None значит «средняя», то есть каноничная десятка.
     """
-    return check(actor, DEATH_SAVE, int(dc or DEATH_SAVE_DC), rng)
+    return check(actor, DEATH_SAVE, int(dc or DEATH_SAVE_DC), rng, mode)
 
 
-def aid_check(actor="", rng=None, dc=None):
+def aid_check(actor="", rng=None, dc=None, mode=ROLL_NORMAL):
     """Бросок помогающего товарища. Именно здесь живёт шов под характеристики."""
-    return check(actor, AID, int(dc or AID_DC), rng)
+    return check(actor, AID, int(dc or AID_DC), rng, mode)
 
 
-def attack_check(actor, ac, ranged=False, rng=None, bonus=None):
+def attack_check(actor, ac, ranged=False, rng=None, bonus=None, mode=ROLL_NORMAL):
     """Бросок попадания: d20 + бонус против КД. Возвращает разложенный результат.
 
     Не обёртка над check(), потому что у атаки ДРУГОЕ правило успеха. У обычной проверки
@@ -257,11 +288,13 @@ def attack_check(actor, ac, ranged=False, rng=None, bonus=None):
     kind = ATTACK_RANGED if ranged else ATTACK_MELEE
     mod = int(bonus) if isinstance(bonus, int) and not isinstance(bonus, bool) \
         else modifier(actor, kind)
-    roll = roll_d20(rng)
+    rolled = roll_d20_mode(rng, mode)
+    roll = rolled["roll"]
     total = roll + mod
     crit_success = roll == CRIT_SUCCESS
     crit_fail = roll == CRIT_FAIL
-    return {"roll": roll, "modifier": mod, "total": total, "dc": int(ac),
+    return {"roll": roll, "rolls": rolled["rolls"], "mode": combine_roll_modes(mode),
+            "modifier": mod, "total": total, "dc": int(ac),
             "ok": crit_success or (total >= int(ac) and not crit_fail),
             "crit_success": crit_success, "crit_fail": crit_fail,
             "kind": kind, "reach": RANGED_REACH if ranged else MELEE_REACH}
@@ -283,7 +316,8 @@ def spell_save_dc(caster, stat=""):
     return SPELL_SAVE_BASE + PROFICIENCY_BONUS + bonus
 
 
-def save_check(actor, dc, kind=SAVE_DEX, rng=None, bonus=None):
+def save_check(actor, dc, kind=SAVE_DEX, rng=None, bonus=None, mode=ROLL_NORMAL,
+               automatic_failure=False):
     """Спасбросок против порога заклинания. Возвращает разложенный результат.
 
     Обёртка над check() именно потому, что правило успеха у спасброска ОБЫЧНОЕ: решает
@@ -292,13 +326,24 @@ def save_check(actor, dc, kind=SAVE_DEX, rng=None, bonus=None):
     готовым числом из бестиария или таблицы тиров — как в attack_check, чтобы у сторон
     не разошлась математика.
     """
+    if automatic_failure:
+        return {"roll": None, "rolls": [], "mode": combine_roll_modes(mode),
+                "modifier": 0, "total": None, "dc": int(dc), "ok": False,
+                "crit_success": False, "crit_fail": False,
+                "automatic_failure": True}
     if isinstance(bonus, int) and not isinstance(bonus, bool):
-        roll = roll_d20(rng)
+        rolled = roll_d20_mode(rng, mode)
+        roll = rolled["roll"]
         total = roll + int(bonus)
-        return {"roll": roll, "modifier": int(bonus), "total": total, "dc": int(dc),
+        return {"roll": roll, "rolls": rolled["rolls"],
+                "mode": combine_roll_modes(mode), "modifier": int(bonus),
+                "total": total, "dc": int(dc),
                 "ok": total >= int(dc),
-                "crit_success": roll == CRIT_SUCCESS, "crit_fail": roll == CRIT_FAIL}
-    return check(actor, kind, dc, rng)
+                "crit_success": roll == CRIT_SUCCESS, "crit_fail": roll == CRIT_FAIL,
+                "automatic_failure": False}
+    result = check(actor, kind, dc, rng, mode)
+    result["automatic_failure"] = False
+    return result
 
 
 # Подсказки характеристик для общих бросков за действие (этап 16). Сервер ищет их
@@ -349,7 +394,7 @@ def detect_ability(action_text):
     return None
 
 
-def action_roll(actor, action_text, rng=None):
+def action_roll(actor, action_text, rng=None, mode=ROLL_NORMAL):
     """d20 за заявленное действие с модификатором характеристики.
 
     Возвращает разложенный бросок: сырой кубик, какая характеристика применена,
@@ -357,10 +402,12 @@ def action_roll(actor, action_text, rng=None):
     и итог. Без распознанной характеристики модификатор нулевой, и бросок ничем
     не отличается от прежнего голого d20 — старые партии продолжают считаться так же.
     """
-    roll = roll_d20(rng)
+    rolled = roll_d20_mode(rng, mode)
+    roll = rolled["roll"]
     code = detect_ability(action_text)
     bonus = ability_bonus(actor, code) if code else 0
-    return {"roll": roll, "code": code or "", "mod": int(bonus),
+    return {"roll": roll, "rolls": rolled["rolls"], "mode": combine_roll_modes(mode),
+            "code": code or "", "mod": int(bonus),
             "total": roll + int(bonus)}
 
 

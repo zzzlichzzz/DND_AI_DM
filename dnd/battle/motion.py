@@ -17,9 +17,11 @@ import heapq
 
 try:
     from .. import rules
+    from ..effects import MOVEMENT_BLOCKED, blocks_movement
 except ImportError:
     # Плоская ветка для запуска из каталога dnd и сборки без пакета (этап 35).
     import rules
+    from effects import MOVEMENT_BLOCKED, blocks_movement
 
 try:
     from ..content.items import SLOT_WEAPON
@@ -120,7 +122,7 @@ def can_attack(battle, attacker_pos, target_pos, entity=None, ranged=None):
                           attack_reach(entity, ranged))
 
 
-def reachable_cells(battle, unit_name, dash=False, origin=None, budget=None):
+def reachable_cells(battle, unit_name, dash=False, origin=None, budget=None, entity=None):
     """Клетки, достижимые юнитом за один ход, с ценой пути до каждой.
 
     Возвращает {(x, y): цена}. Клетка отсчёта в результат НЕ входит.
@@ -155,6 +157,8 @@ def reachable_cells(battle, unit_name, dash=False, origin=None, budget=None):
     units = battle.get("units") or {}
     unit = units.get(unit_name)
     if not isinstance(unit, dict):
+        return {}
+    if blocks_movement(entity if entity is not None else unit):
         return {}
     pos = origin if origin is not None else (unit.get("pos") or [0, 0])
     speed = unit.get("speed")
@@ -213,7 +217,8 @@ def reachable_cells(battle, unit_name, dash=False, origin=None, budget=None):
     return {cell: cost for cell, cost in reached.items() if cell not in occupied}
 
 
-def validate_move(battle, unit_name, target_pos, dash=False, origin=None, budget=None):
+def validate_move(battle, unit_name, target_pos, dash=False, origin=None, budget=None,
+                  entity=None):
     """Проверяет ход юнита на карте. Возвращает (ok, причина).
 
     Дальность считается тем же аппаратом, что рисует подсветку у клиента
@@ -243,7 +248,11 @@ def validate_move(battle, unit_name, target_pos, dash=False, origin=None, budget
     anchor = origin if origin is not None else (unit.get("pos") or [0, 0])
     if [tx, ty] == [anchor[0], anchor[1]]:
         return True, ""
-    reach = reachable_cells(battle, unit_name, dash=dash, origin=anchor, budget=budget)
+    actor = entity if entity is not None else unit
+    if blocks_movement(actor):
+        return False, MOVEMENT_BLOCKED
+    reach = reachable_cells(battle, unit_name, dash=dash, origin=anchor, budget=budget,
+                            entity=actor)
     if (tx, ty) not in reach:
         if isinstance(budget, int) and not isinstance(budget, bool):
             # Остаток называется числом: «слишком далеко» после потраченного движения
@@ -255,7 +264,7 @@ def validate_move(battle, unit_name, target_pos, dash=False, origin=None, budget
     return True, ""
 
 
-def move_cost(battle, unit_name, target_pos, origin=None, budget=None):
+def move_cost(battle, unit_name, target_pos, origin=None, budget=None, entity=None):
     """Во сколько клеток обошёлся ход в эту точку. Недостижимая — None.
 
     Нужна учёту остатка движения (этап 21): сервер должен ЗНАТЬ цену уже сделанного
@@ -270,7 +279,7 @@ def move_cost(battle, unit_name, target_pos, origin=None, budget=None):
         anchor = (unit or {}).get("pos") or [0, 0]
     if [target_pos[0], target_pos[1]] == [anchor[0], anchor[1]]:
         return 0
-    reach = reachable_cells(battle, unit_name, origin=anchor, budget=budget)
+    reach = reachable_cells(battle, unit_name, origin=anchor, budget=budget, entity=entity)
     return reach.get((target_pos[0], target_pos[1]))
 
 

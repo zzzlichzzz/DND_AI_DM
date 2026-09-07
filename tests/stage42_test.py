@@ -222,6 +222,12 @@ def foreign_names(path):
 MOVED = ["CONDITIONS_LIMIT", "CONDITION_CHARS", "CONDITION_DEFAULT_ROUNDS",
          "CONDITION_ROUNDS_MAX", "clean_conditions", "add_condition", "tick_conditions",
          "rounds_word", "conditions_line"]
+MECHANICAL = ["BLINDED", "RESTRAINED", "PARALYZED", "MECHANICAL_CONDITIONS",
+              "MOVEMENT_BLOCKED", "condition_kind", "condition_kinds", "has_condition",
+              "blocks_movement", "blocks_actions", "blocks_reactions",
+              "can_opportunity_attack", "attack_roll_mode", "save_effect"]
+PUBLIC = MOVED + MECHANICAL
+EXPECTED = MOVED[:4] + MECHANICAL[:5] + ["_CONDITION_ALIASES"] + MECHANICAL[5:] + MOVED[4:]
 MOVED_CONSTS = ["CONDITIONS_LIMIT", "CONDITION_CHARS", "CONDITION_DEFAULT_ROUNDS",
                 "CONDITION_ROUNDS_MAX"]
 MOVED_FUNCS = ["clean_conditions", "add_condition", "tick_conditions", "rounds_word",
@@ -239,14 +245,14 @@ INVENTORY_MOVED = ["cured_conditions", "use_inventory"]
 
 print("=== A. состав модуля и фасад state.py")
 names = top_names("dnd/effects.py")
-check("в dnd/effects.py ровно 9 имён верхнего уровня", len(names) == 9, len(names))
-check("состав модуля поимённо и в том же порядке, что в файле", names == MOVED, names)
+check("состав effects.py закрыт и включает механические состояния",
+      names == EXPECTED, names)
 check("пределов 4, функций 5",
       len(MOVED_CONSTS) == 4 and len(MOVED_FUNCS) == 5 and
       sorted(MOVED_CONSTS + MOVED_FUNCS) == sorted(MOVED), len(MOVED))
-missing = [name for name in MOVED if not hasattr(S, name)]
-check("все 9 имён видны через фасад dnd.state", not missing, missing)
-other = [name for name in MOVED if getattr(S, name, None) is not getattr(effects, name)]
+missing = [name for name in PUBLIC if not hasattr(S, name)]
+check("все публичные имена видны через фасад dnd.state", not missing, missing)
+other = [name for name in PUBLIC if getattr(S, name, None) is not getattr(effects, name)]
 check("и видны ТЕМ ЖЕ объектом, а не копией", not other, other)
 # Слабая модель этапа 42 оставила две константы объявленными в state.py ОРИГИНАЛОМ рядом
 # с фасадом остальных: двойной источник правды, правка потолка разъехалась бы по домам.
@@ -272,7 +278,7 @@ check("все 9 имён стоят в фасаде присваиванием",
 # Фасад «Имя = effects.Имя» ТИХО перекрыл бы одноимённую функцию state.py (или был бы
 # перекрыт ею — по порядку строк), и сервер получил бы не то тело, которое читает человек.
 # Считается по факту состава файлов, а не по списку (урок пробы на отказ этапа 40).
-collisions = sorted(set(names) & (state_declared - set(MOVED)))
+collisions = sorted(set(PUBLIC) & (state_declared - set(PUBLIC)))
 check("ни одно имя эффектов не двойник имени из state.py", not collisions, collisions)
 stayed_home = {name: SRC.module_of(name) for name in STAYED
                if SRC.module_of(name) != "dnd/state.py"}
@@ -285,19 +291,21 @@ check("применение предметов уехало в inventory.py", no
 importers = sorted(path for path in SRC.files()
                    if any(name in (".effects", "effects") for name in imports_of(path))
                    and path != "dnd/effects.py")
-check("эффекты импортируют character, gear, inventory и фасад",
-      importers == ["dnd/character.py", "dnd/gear.py", "dnd/inventory.py", "dnd/state.py"], importers)
+check("эффекты импортируют только их боевые потребители, домены карточки и фасад",
+      importers == ["dnd/battle/calcs.py", "dnd/battle/motion.py", "dnd/character.py",
+                    "dnd/gear.py", "dnd/inventory.py", "dnd/state.py"], importers)
 state_readers = {owner for name in MOVED for owner in readers_of(name)
                  if owner_module(owner) == "dnd/state.py"}
-check("в state.py эффектные имена читает только сборка сейва",
-      state_readers == {"normalize"}, sorted(state_readers))
+check("в state.py старые имена читают только normalize и очистка enemy conditions",
+      state_readers == {"clean_battle", "normalize"}, sorted(state_readers))
 
-print("\n=== B. слой: зависимостей нет ВОВСЕ, путь вниз нулевой длины")
+print("\n=== B. слой: эффекты зависят только от общих правил d20")
 deps = inside_only("dnd/effects.py")
-check("ни одного импорта из пакета — только встроенные", deps == set(), sorted(deps))
-check("наверх не смотрит никто: ни state, ни сервер, ни промпт, ни разбор, ни правила, ни слово",
+check("единственная зависимость — нижний домен общих правил",
+      deps == {".rules", "rules"}, sorted(deps))
+check("наверх не смотрит никто: ни state, ни сервер, ни prompt, ни parser",
       not (deps & {".state", "state", ".server", "server", ".prompt", "prompt", ".parse",
-                   "parse", ".rules", "rules", ".config", "config", ".text", "text", "."}),
+                   "parse", ".config", "config", ".text", "text", "."}),
       sorted(deps))
 check("справочники эффектам не нужны вовсе: ни каталог, ни бестиарий, ни карта, ни деньги",
       not any("content" in name or "world" in name or "money" in name or "trade" in name
@@ -305,10 +313,11 @@ check("справочники эффектам не нужны вовсе: ни 
 below = {path: sorted(inside_only(path)) for path in SRC.files()
          if path not in ("dnd/effects.py", "dnd/state.py")
          and any(name in (".effects", "effects") for name in imports_of(path))
-          # character.py, gear.py и inventory.py — слои НАД эффектами, импорт законен;
+          # Боевые расчёты, character.py, gear.py и inventory.py — слои НАД эффектами;
          # как state.py; «ниже» значит «импортирует, но сам стоит ниже».
-          and path not in ("dnd/character.py", "dnd/gear.py", "dnd/inventory.py")}
-check("ниже effects никто не смотрит; character, gear и inventory — верхние слои",
+          and path not in ("dnd/battle/calcs.py", "dnd/battle/motion.py",
+                           "dnd/character.py", "dnd/gear.py", "dnd/inventory.py")}
+check("ниже effects никто не смотрит; боевые и карточные потребители стоят выше",
       not below, below)
 client = SRC.source("ui/client.py") if "ui/client.py" in SRC.files() else \
     open(os.path.join(ROOT, "ui", "client.py"), encoding="utf-8").read()
@@ -335,6 +344,7 @@ check("и копия склонения в клиенте дословна те�
 print("\n=== C. единственный путь")
 check("список приводит в порядок один clean_conditions",
       SRC.callers_of("clean_conditions") == {"add_condition", "armor_class", "bfs_path",
+                                             "clean_battle", "condition_kinds",
                                              "conditions_line", "cured_conditions",
                                              "normalize", "tick_conditions"},
       sorted(SRC.callers_of("clean_conditions")))

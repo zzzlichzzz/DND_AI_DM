@@ -3,7 +3,8 @@
 try:
     from .. import rules
     from ..state import (TARGET_CELL, TARGET_UNIT, apply_unit_hp, area_cells,
-                         can_cast, can_reach_cell, cast_spell, match_spell,
+                          blocks_actions, can_cast, can_reach_cell, cast_spell, match_spell,
+                          save_effect,
                          save_state, spell_friendly_fire, spell_radius,
                          spell_range, spell_save_dc, spell_target,
                          unit_save_bonus, units_in_area)
@@ -11,7 +12,8 @@ try:
 except ImportError:
     import rules
     from state import (TARGET_CELL, TARGET_UNIT, apply_unit_hp, area_cells,
-                       can_cast, can_reach_cell, cast_spell, match_spell,
+                        blocks_actions, can_cast, can_reach_cell, cast_spell, match_spell,
+                        save_effect,
                        save_state, spell_friendly_fire, spell_radius,
                        spell_range, spell_save_dc, spell_target,
                        unit_save_bonus, units_in_area)
@@ -64,6 +66,10 @@ class SpellsMixin:
         player = self.state["players"].get(name)
         if player is None:
             await self.send(writer, {"type": "error", "message": "Тебя нет в списке игроков."})
+            return
+        if blocks_actions(player):
+            await self.send(writer, {"type": "error",
+                                     "message": f"{name} парализован и не может действовать."})
             return
         argument = " ".join(argument.split())
         if not argument:
@@ -299,19 +305,28 @@ class SpellsMixin:
             target_card = players.get(unit_name) if is_player else unit
             saved = False
             if save_stat:
+                save_kind = {"ЛОВ": rules.SAVE_DEX, "СИЛ": rules.SAVE_STR}.get(
+                    save_stat, rules.SAVE_DEX)
                 bonus = None if is_player else unit_save_bonus(unit)
                 if not is_player and bonus is None:
                     # У врага нет числа спасброска (старый сейв): считаем провал.
                     # Выдумать ему модификатор код не имеет права — так же, как он не
                     # выдумывает бонус атаки врагу без чисел.
                     bonus = 0
+                effect = save_effect(target_card, save_kind)
                 check = rules.save_check(target_card if is_player else None, dc,
-                                         bonus=bonus)
+                                          kind=save_kind, bonus=bonus,
+                                          mode=effect["mode"],
+                                          automatic_failure=effect["automatic_failure"])
                 saved = bool(check["ok"])
-                await self.system(f"{unit_name}, спасбросок {save_stat}: "
-                                  f"d20={check['roll']}{check['modifier']:+d} = "
-                                  f"{check['total']} против {dc} — "
-                                  f"{'успех, половина урона' if saved else 'провал'}.")
+                if check["automatic_failure"]:
+                    await self.system(f"{unit_name}, спасбросок {save_stat}: "
+                                      f"автоматический провал из-за паралича.")
+                else:
+                    await self.system(f"{unit_name}, спасбросок {save_stat}: "
+                                      f"d20={check['roll']}{check['modifier']:+d} = "
+                                      f"{check['total']} против {dc} — "
+                                      f"{'успех, половина урона' if saved else 'провал'}.")
             hit = max(1, damage // rules.SAVE_HALVES) if saved else damage
             if is_player:
                 # Урон площадью законно бывает больше запаса здоровья (8d6 против

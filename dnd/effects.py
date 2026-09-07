@@ -1,24 +1,30 @@
-"""Эффекты: навязанные состояния (ранен, отравлен, напуган).
+"""Эффекты: навязанные состояния и их механические последствия.
 
 Что здесь лежит. Всё, что отвечает на вопрос «какой эффект на персонаже и сколько ему
 осталось»: пределы записи и срока, чистка навязанного списка, навешивание с обновлением
 срока, истечение за раунд, склонение «2 раунда» и строка эффектов для промпта и карточки.
 
 ДОМ — ВЕРХНИЙ УРОВЕНЬ, рядом со state.py, и это не «место, где было свободно». Эффекты —
-не справочник о мире и не место, а состояние ПЕРСОНАЖА: внутрь dnd/content их класть
+не справочник о мире и не место, а состояние СУЩЕСТВА: внутрь dnd/content их класть
 нельзя (каталог отвечает «что это за вещь», а не «что с героем»), внутрь dnd/world тоже
-(эффекты не про место). Зависимостей нет ВООБСЕ: ни одного импорта из пакета, только
-встроенные. Признак верного места: путь вниз нулевой длины.
+(эффекты не про место). Единственная зависимость — нижний слой rules: он задаёт закрытые
+режимы d20 и виды спасбросков, а effects компонует их из состояний.
 
 ГРАНИЦА. Правила записи эффекта живут здесь: схема {text, rounds}, обрезка, потолки,
-склонение. Поле карточки conditions пишут add_condition и tick_conditions (оба здесь:
-навешивание и истечение), снятие — игрок командой /cond (condition_cmd в сервере) и
-лечение (cured_conditions в inventory.py), миграцию старых сейвов делает normalize. Всё
-остальное в карточке — hp, gold, inventory, equipped — этому модулю не принадлежит.
+склонение и механические последствия точных закрытых подписей. Поле conditions пишут
+add_condition и tick_conditions (оба здесь: навешивание и истечение), снятие — игрок
+командой /cond (condition_cmd в сервере) и лечение (cured_conditions в inventory.py),
+миграцию старых сейвов делает normalize. Всё остальное — hp, gold, inventory, equipped —
+этому модулю не принадлежит.
 
 Порядок внутри файла идёт сверху вниз (пределы, потом функции), поэтому деление на
 модули остаётся возможным в любой день и ни одной строки кода не изменится.
 """
+
+try:
+    from . import rules
+except ImportError:
+    import rules
 
 
 # Навязанные эффекты (ранен, отравлен, напуган). С этого этапа — список записей
@@ -37,6 +43,79 @@ CONDITION_DEFAULT_ROUNDS = 1
 # в прозе, а не строка в карточке. Игрок своим /cond ставит бессрочный эффект — ему можно,
 # он сам его и снимет.
 CONDITION_ROUNDS_MAX = 10
+
+BLINDED = "blinded"
+RESTRAINED = "restrained"
+PARALYZED = "paralyzed"
+MECHANICAL_CONDITIONS = (BLINDED, RESTRAINED, PARALYZED)
+MOVEMENT_BLOCKED = "состояние запрещает движение"
+_CONDITION_ALIASES = {
+    "blinded": BLINDED,
+    "ослеплен": BLINDED, "ослеплена": BLINDED, "ослеплено": BLINDED,
+    "ослеплены": BLINDED,
+    "restrained": RESTRAINED,
+    "опутан": RESTRAINED, "опутана": RESTRAINED, "опутано": RESTRAINED,
+    "опутаны": RESTRAINED,
+    "paralyzed": PARALYZED, "paralysed": PARALYZED,
+    "парализован": PARALYZED, "парализована": PARALYZED,
+    "парализовано": PARALYZED, "парализованы": PARALYZED,
+}
+
+
+def condition_kind(text):
+    """Закрытый механический вид точной подписи эффекта или None."""
+    word = " ".join(str(text or "").strip().casefold().replace("ё", "е").split())
+    return _CONDITION_ALIASES.get(word)
+
+
+def condition_kinds(entity):
+    """Множество механических состояний существа из общего поля conditions."""
+    if not isinstance(entity, dict):
+        return set()
+    return {kind for entry in clean_conditions(entity.get("conditions"))
+            for kind in [condition_kind(entry.get("text"))] if kind}
+
+
+def has_condition(entity, kind):
+    return kind in condition_kinds(entity)
+
+
+def blocks_movement(entity):
+    return bool(condition_kinds(entity) & {RESTRAINED, PARALYZED})
+
+
+def blocks_actions(entity):
+    return has_condition(entity, PARALYZED)
+
+
+def blocks_reactions(entity):
+    return has_condition(entity, PARALYZED)
+
+
+def can_opportunity_attack(entity):
+    kinds = condition_kinds(entity)
+    return PARALYZED not in kinds and BLINDED not in kinds
+
+
+def attack_roll_mode(attacker, defender):
+    """Режим атаки из состояний обеих сторон по 5e."""
+    attack_kinds = condition_kinds(attacker)
+    defend_kinds = condition_kinds(defender)
+    sources = []
+    if attack_kinds & {BLINDED, RESTRAINED}:
+        sources.append(rules.ROLL_DISADVANTAGE)
+    if defend_kinds & {BLINDED, RESTRAINED, PARALYZED}:
+        sources.append(rules.ROLL_ADVANTAGE)
+    return rules.combine_roll_modes(*sources)
+
+
+def save_effect(entity, kind):
+    """Режим и автоматический провал спасброска из состояний."""
+    kinds = condition_kinds(entity)
+    automatic = PARALYZED in kinds and kind in (rules.SAVE_STR, rules.SAVE_DEX)
+    mode = (rules.ROLL_DISADVANTAGE
+            if RESTRAINED in kinds and kind == rules.SAVE_DEX else rules.ROLL_NORMAL)
+    return {"mode": mode, "automatic_failure": automatic}
 
 
 def clean_conditions(value):
@@ -73,12 +152,19 @@ def clean_conditions(value):
         text = " ".join(text.split())[:CONDITION_CHARS]
         # Повтор того же эффекта не копится, а обновляет срок: модель охотно навешивает
         # «ранен» каждый раунд, и без этого четыре слота забились бы одним словом.
-        same = next((item for item in clean if item["text"].casefold() == text.casefold()), None)
+        kind = condition_kind(text)
+        same = next((item for item in clean
+                     if item["text"].casefold() == text.casefold()
+                     or (kind and condition_kind(item["text"]) == kind)), None)
         if same is None:
             clean.append({"text": text, "rounds": rounds})
         elif same["rounds"] is not None:
             same["rounds"] = None if rounds is None else max(same["rounds"], rounds)
-    return clean[:CONDITIONS_LIMIT]
+    if len(clean) <= CONDITIONS_LIMIT:
+        return clean
+    mechanical = [item for item in clean if condition_kind(item["text"])]
+    decorative = [item for item in clean if not condition_kind(item["text"])]
+    return (mechanical + decorative)[:CONDITIONS_LIMIT]
 
 
 def add_condition(player, text, rounds=CONDITION_DEFAULT_ROUNDS):

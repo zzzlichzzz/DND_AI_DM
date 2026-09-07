@@ -3,14 +3,16 @@
 try:
     from ..gear import match_inventory
     from ..inventory import spend_item
-    from ..state import (apply_unit_hp, attack_reach, can_attack, player_ranged,
-                         resolve_attack, save_state, unit_wound_word, weapon_ammo)
+    from ..state import (apply_unit_hp, attack_reach, blocks_actions, can_attack,
+                          cell_distance, player_ranged, resolve_attack, save_state,
+                          unit_wound_word, weapon_ammo)
     from .names import enemy_unit_name
 except ImportError:
     from gear import match_inventory
     from inventory import spend_item
-    from state import (apply_unit_hp, attack_reach, can_attack, player_ranged,
-                       resolve_attack, save_state, unit_wound_word, weapon_ammo)
+    from state import (apply_unit_hp, attack_reach, blocks_actions, can_attack,
+                       cell_distance, player_ranged, resolve_attack, save_state,
+                       unit_wound_word, weapon_ammo)
     from server_logic.names import enemy_unit_name
 
 
@@ -73,6 +75,10 @@ class DirectAttacksMixin:
         player = self.state["players"].get(name)
         if player is None:
             await self.send(writer, {"type": "error", "message": "Тебя нет в списке игроков."})
+            return
+        if blocks_actions(player):
+            await self.send(writer, {"type": "error",
+                                     "message": f"{name} парализован и не может действовать."})
             return
         battle, units, me, refusal = self.battle_stand(name)
         if refusal:
@@ -154,7 +160,12 @@ class DirectAttacksMixin:
         Отдельно от команды, потому что тем же путём пойдут заклинания с атакой: команда
         занимается правом на удар, а этот метод — самим ударом.
         """
-        result = resolve_attack(attacker, defender, ranged=ranged, unarmed=unarmed)
+        units = ((self.state.get("battle") or {}).get("units") or {})
+        attacker_unit = units.get(attacker_name) or {}
+        defender_unit = units.get(target) or {}
+        distance = cell_distance(attacker_unit.get("pos"), defender_unit.get("pos"))
+        result = resolve_attack(attacker, defender, ranged=ranged, unarmed=unarmed,
+                                distance=distance)
         attack = result["attack"]
         weapon = "удар кулаком" if unarmed else ("выстрел" if ranged else "удар")
         head = (f"{attacker_name}, {weapon} по {target}: "
@@ -170,7 +181,7 @@ class DirectAttacksMixin:
                                     f"раны у {target} нет.")
             self.log_battle(f"{attacker_name}: {weapon} по {target} — промах.")
             return result
-        crit = " — КРИТ!" if attack["crit_success"] else ""
+        crit = " — КРИТ!" if result["critical"] else ""
         dice = "+".join(str(d) for d in result["damage_dice"])
         bonus = f"{result['damage_bonus']:+d}" if result["damage_bonus"] else ""
         hurt = apply_unit_hp(self.state.get("battle") or {}, target, -result["damage"])

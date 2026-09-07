@@ -327,6 +327,20 @@ CONDITIONS_LIMIT = effects.CONDITIONS_LIMIT
 CONDITION_CHARS = effects.CONDITION_CHARS
 CONDITION_DEFAULT_ROUNDS = effects.CONDITION_DEFAULT_ROUNDS
 CONDITION_ROUNDS_MAX = effects.CONDITION_ROUNDS_MAX
+BLINDED = effects.BLINDED
+RESTRAINED = effects.RESTRAINED
+PARALYZED = effects.PARALYZED
+MECHANICAL_CONDITIONS = effects.MECHANICAL_CONDITIONS
+MOVEMENT_BLOCKED = effects.MOVEMENT_BLOCKED
+condition_kind = effects.condition_kind
+condition_kinds = effects.condition_kinds
+has_condition = effects.has_condition
+blocks_movement = effects.blocks_movement
+blocks_actions = effects.blocks_actions
+blocks_reactions = effects.blocks_reactions
+can_opportunity_attack = effects.can_opportunity_attack
+attack_roll_mode = effects.attack_roll_mode
+save_effect = effects.save_effect
 clean_conditions = effects.clean_conditions
 add_condition = effects.add_condition
 tick_conditions = effects.tick_conditions
@@ -815,11 +829,14 @@ def clean_battle(value):
             # Чистка идёт через clean_unit_combat, потому что потолки КД и атаки должны
             # держаться и на загрузке сейва, а не только при постройке поля: иначе
             # «гоблин с КД 25» приезжал бы правкой save.json.
+            is_player = bool(unit.get("is_player"))
             units[name.strip()[:32]] = {
                 "pos": [pos[0], pos[1]],
                 "speed": speed,
-                "is_player": bool(unit.get("is_player")),
-                **({} if unit.get("is_player") else clean_unit_combat(unit)),
+                "is_player": is_player,
+                **({} if is_player else clean_unit_combat(unit)),
+                **({} if is_player else {"conditions": clean_conditions(
+                    unit.get("conditions"))}),
             }
     active = bool(value.get("active"))
     return {"active": active, "ready": bool(value.get("ready")),

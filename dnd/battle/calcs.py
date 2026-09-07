@@ -1,8 +1,8 @@
 """Бросок попадания и урон одним кубиком: бонус попадания, прибавка урона и сам удар.
 
 Дом — НИЖНИЙ слой пакета dnd/battle, как stats и intent: знает правила броска
-(rules), карточку героя и боевые числа юнита (.stats), но не поле боя и не
-состояние. Разбор броска здесь не зависит от геометрии: дальность и прямую
+(rules), механические эффекты, карточку героя и боевые числа юнита (.stats), но не
+поле боя и не корневое состояние. Разбор броска здесь не зависит от геометрии: дальность и прямую
 видимость проверяет вызывающий ДО обращения сюда (can_attack живёт в
 dnd/battle/motion.py), потому что бросок обязан быть проверяемым без карты.
 
@@ -23,6 +23,11 @@ try:
     from ..vitals import ability_mod
 except ImportError:
     from vitals import ability_mod
+
+try:
+    from ..effects import PARALYZED, attack_roll_mode, has_condition
+except ImportError:
+    from effects import PARALYZED, attack_roll_mode, has_condition
 
 from .stats import (is_enemy_unit, roll_damage, unit_ac, unit_attack_bonus,
                     unit_damage_formula, weapon_stat)
@@ -55,7 +60,8 @@ def damage_bonus(entity, ranged=False, unarmed=False):
     return ability_mod(entity, weapon_stat(entity, ranged, unarmed))
 
 
-def resolve_attack(attacker, defender, ranged=False, rng=None, roller=None, unarmed=False):
+def resolve_attack(attacker, defender, ranged=False, rng=None, roller=None, unarmed=False,
+                   mode=rules.ROLL_NORMAL, distance=None):
     """Атака: бросок попадания, затем урон. Один путь для игрока и для врага.
 
     Возвращает разложенный результат: {"ok", "attack": {…}, "damage", "damage_dice",
@@ -74,17 +80,25 @@ def resolve_attack(attacker, defender, ranged=False, rng=None, roller=None, unar
     unarmed=True — удар кулаком вместо надетого оружия (этап 29). Признак идёт СКВОЗЬ,
     к формуле урона и к характеристике, а не подменяет числа после броска: иначе
     попадание считалось бы мечом, а урон рукой.
+
+    mode проходит сквозь к rules.attack_check: источник преимущества знает вызывающий,
+    а выбор одного из двух d20 остаётся общим правилом.
     """
+    mode = rules.combine_roll_modes(mode, attack_roll_mode(attacker, defender))
     ac = unit_ac(defender)
     attack = rules.attack_check(attacker, ac, ranged=ranged, rng=rng,
-                               bonus=unit_attack_bonus(attacker, ranged, unarmed))
+                                bonus=unit_attack_bonus(attacker, ranged, unarmed), mode=mode)
     formula = unit_damage_formula(attacker, unarmed)
+    forced_critical = bool(attack["ok"] and has_condition(defender, PARALYZED)
+                           and isinstance(distance, int) and distance <= rules.MELEE_REACH)
+    critical = bool(attack["crit_success"] or forced_critical)
     result = {"ok": attack["ok"], "attack": attack, "formula": formula,
-              "damage": 0, "damage_dice": [], "damage_bonus": 0}
+              "damage": 0, "damage_dice": [], "damage_bonus": 0,
+              "critical": critical, "forced_critical": forced_critical}
     if not attack["ok"]:
         return result
     total, dice = roll_damage(formula, roller)
-    if attack["crit_success"]:
+    if critical:
         for _ in range(rules.CRIT_DICE_MULTIPLIER - 1):
             extra, extra_dice = roll_damage(formula, roller)
             total += extra

@@ -21,14 +21,19 @@ config.STATE_FILE = tmp
 state_mod.STATE_FILE = tmp
 
 CALLS = []
+SCENE_NUMBER = 0
 
 
 async def fake_scene(state, actions, rolls, model=None, secret=(), roll_details=None, thinking_budget=0, role=None):
     # secret появился на этапе 3 (/secret), разобранная сцена вместо строки — тоже.
+    global SCENE_NUMBER
+    SCENE_NUMBER += 1
     CALLS.append({"actions": actions, "rolls": rolls, "model": model, "round": state["round"],
                   "secret": set(secret)})
     await asyncio.sleep(0.05)
     text = f"[СЦЕНА r{state['round']}] " + "; ".join(f"{n}:{a}" for n, a in actions.items())
+    if SCENE_NUMBER == 1:
+        text += "\n### СОСТОЯНИЕ: Аня\nпарализована, 2 раунда"
     return parse_scene(text, list(state["players"])), None, model
 
 
@@ -171,7 +176,33 @@ async def main():
         check("автозапуск: история записана", len(game.state["history"]) == 1, game.state["history"])
         check("автозапуск: клиент получил счётчик истории", st["history_rounds"] == 1, st)
         check("автозапуск: сцена сохранена в state", st["story"].startswith("[СЦЕНА r1]"), st["story"])
-        await b.drain_msgs(timeout=2)
+        check("состояние модели доехало игроку по TCP",
+              st["players"]["Аня"]["conditions"] ==
+              [{"text": "парализована", "rounds": 2}], st["players"]["Аня"]["conditions"])
+        check("состояние объявлено обоим клиентам",
+              any("парализована" in x.get("message", "") for x in ma), ma)
+        mb = await b.drain_msgs(timeout=2)
+        check("второй клиент получил состояние и объявление",
+              any(x.get("type") == "state" and
+                  x["state"]["players"]["Аня"]["conditions"] ==
+                  [{"text": "парализована", "rounds": 2}] for x in mb) and
+              any("парализована" in x.get("message", "") for x in mb), mb)
+        saved = state_mod.load_state()
+        check("состояние после сетевого раунда сохранено на диск",
+              saved["players"]["Аня"]["conditions"] ==
+              [{"text": "парализована", "rounds": 2}],
+              saved["players"]["Аня"]["conditions"])
+        await a.cmd("пытаюсь двигаться")
+        ma = await a.drain_msgs()
+        check("механический запрет действует на следующую TCP-команду",
+              any("парализован" in x.get("message", "").lower() for x in ma) and
+              "Аня" not in game.actions, (ma, game.actions))
+        await a.cmd("/cond нет")
+        await a.drain_msgs()
+        await b.drain_msgs()
+        check("тестовое состояние снято через разрешённую сетевую команду",
+              game.state["players"]["Аня"]["conditions"] == [],
+              game.state["players"]["Аня"]["conditions"])
 
         # 5. /go остался ручным запуском «без опоздавших»: без заявок ему нечего делать.
         await a.cmd("/go")

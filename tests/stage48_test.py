@@ -136,8 +136,9 @@ check("calcs импортирует только state.py (фасад) и вер
 
 print("\n=== B. слой")
 deps = inside_only("dnd/battle/calcs.py")
-check("зависимости ровно: правила, карточка и боевые числа юнита",
-      deps == {"..rules", "..vitals", ".stats", "rules", "vitals"},
+check("зависимости ровно: правила, эффекты, карточка и боевые числа юнита",
+      deps == {"..effects", "..rules", "..vitals", ".stats",
+               "effects", "rules", "vitals"},
       sorted(deps))
 check("наверх (state, server) и вниз по пакету (поле, геометрия, намерения) — никто",
       not [m for m in deps

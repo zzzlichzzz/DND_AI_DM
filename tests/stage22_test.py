@@ -507,6 +507,11 @@ async def scenario():
     field = battle_reset(Скелет=[4, 6])
     check("признак нежити переехал в юнит при постройке поля",
           S.unit_undead(field["units"]["Скелет"], "Скелет"), field["units"]["Скелет"])
+    # Проверяем именно урон святой воды, а не завершение боя: случайный стартовый запас
+    # скелета иногда был ниже критического урона, и apply_unit_hp законно снимал последнюю
+    # фигурку с поля до следующей проверки.
+    field["units"]["Скелет"]["hp"] = 100
+    field["units"]["Скелет"]["max_hp"] = 100
     was = field["units"]["Скелет"]["hp"]
     saved_r, saved_s = R.random, S.random
     R.random, S.random = Fixed(20), Fixed(4)

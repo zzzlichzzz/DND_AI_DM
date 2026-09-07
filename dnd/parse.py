@@ -564,7 +564,7 @@ def parse_event(text):
         return "", " ".join(str(text or "").split())
 
 
-def parse_scene(text, names):
+def parse_scene(text, names, condition_names=None):
     """Разбирает ответ модели. Никогда не бросает исключений.
 
     Возвращает словарь: public, private {имя: текст}, scene_type (сырое слово типа или
@@ -588,7 +588,8 @@ def parse_scene(text, names):
              "traders": [], "conditions": {}, "items": {}, "hp": {}, "dropped": [],
              "warnings": warnings}
     try:
-        return _parse(str(text or ""), list(names or []), warnings)
+        return _parse(str(text or ""), list(names or []),
+                      list(condition_names or []), warnings)
     except Exception as error:
         # Сюда попасть не должно, но раунд важнее чистоты: отдаём текст как общий.
         warnings.append(f"парсер упал ({type(error).__name__}: {error}), весь ответ стал общим")
@@ -1034,7 +1035,7 @@ def parse_trader_block(argument, lines):
     return traders
 
 
-def _parse(text, names, warnings):
+def _parse(text, names, condition_names, warnings):
     # Четвёртый элемент — исходная строка маркера. Нужна для случая «маркер оказался
     # прозой»: тогда строку возвращают в общий текст, а не теряют.
     chunks = [(PUBLIC, "", [], "")]
@@ -1125,7 +1126,8 @@ def _parse(text, names, warnings):
             # напоминает, значит маркером опознана проза: «### ХП: Аня встала и пошла
             # к двери». Применить тут нечего в любом случае, а терять текст запрещено.
             if kind in (PRIVATE, KNOWLEDGE, CONDITION, ITEMS, HP) and argument and source:
-                if not match_names(argument, names)[0]:
+                addressable = names + condition_names if kind == CONDITION else names
+                if not match_names(argument, addressable)[0]:
                     warnings.append(f"строка «{source.strip()}» опознана как маркер, но под ним "
                                     f"ничего нет — считаю это текстом сцены")
                     public_parts.append(source.strip())
@@ -1202,7 +1204,7 @@ def _parse(text, names, warnings):
                     continue
                 hp[name] = delta
         elif kind == CONDITION:
-            matched, _unknown = match_names(argument, names)
+            matched, _unknown = match_names(argument, names + condition_names)
             if not matched:
                 # Приписать «отравлен» не тому игроку хуже, чем не приписать никому:
                 # состояние держится раундами, а текст сцены и так всё описал.

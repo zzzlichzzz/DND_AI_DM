@@ -146,10 +146,10 @@ check("motion импортирует только state.py (фасад) и ве�
 
 print("\n=== B. слой")
 deps = inside_only("dnd/battle/motion.py")
-check("зависимости ровно: правила, снаряжение, каталог, текст и низ пакета",
-      deps == {"..rules", "..content.items", "..gear", "..text",
+check("зависимости ровно: правила, эффекты, снаряжение, каталог, текст и низ пакета",
+      deps == {"..rules", "..effects", "..content.items", "..gear", "..text",
                ".field", ".geometry", ".stats",
-               "rules", "content.items", "gear", "text"}, sorted(deps))
+               "rules", "effects", "content.items", "gear", "text"}, sorted(deps))
 check("наверх (state, server) и вбок по своим (calcs, intent, rounds, vitals) — никто",
       not [m for m in deps
            if "state" in m or "server" in m or "calcs" in m

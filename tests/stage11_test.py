@@ -243,15 +243,15 @@ async def scenario():
           and not any("свежие следы" in e["text"]
                       for e in srv.state_for("Борис")["knowledge"]),
           srv.state_for("Борис")["knowledge"])
-    check("эффект навешен со сроком и уже отсчитал раунд",
-          srv.state["players"]["Аня"]["conditions"] == [{"text": "напугана", "rounds": 1}],
+    check("новый эффект не тикает в момент появления",
+          srv.state["players"]["Аня"]["conditions"] == [{"text": "напугана", "rounds": 2}],
           srv.state["players"]["Аня"]["conditions"])
     check("появление эффекта объявлено",
           "получает состояние: напугана" in anya.texts(), anya.texts())
     check("урон применён", srv.state["players"]["Борис"]["hp"] == 8,
           srv.state["players"]["Борис"]["hp"])
 
-    print("\n=== G. следующий раунд снимает эффект сам")
+    print("\n=== G. следующие раунды отсчитывают и снимают эффект")
     srv.actions["Аня"] = "прислушиваюсь"
     anya.sent.clear()
     module.generate_scene = legacy
@@ -264,7 +264,18 @@ async def scenario():
         await srv.resolve_round()
     finally:
         module.generate_scene = saved
-    check("эффект снят кодом", srv.state["players"]["Аня"]["conditions"] == [],
+    check("следующий раунд уменьшает срок старого эффекта",
+          srv.state["players"]["Аня"]["conditions"] == [{"text": "напугана", "rounds": 1}],
+          srv.state["players"]["Аня"]["conditions"])
+    srv.actions["Аня"] = "прислушиваюсь ещё раз"
+    anya.sent.clear()
+    module.generate_scene = quiet
+    try:
+        await srv.resolve_round()
+    finally:
+        module.generate_scene = saved
+    check("эффект снят кодом после двух полных раундов",
+          srv.state["players"]["Аня"]["conditions"] == [],
           srv.state["players"]["Аня"]["conditions"])
     check("снятие объявлено игроку",
           "больше не «напугана»" in anya.texts(), anya.texts())

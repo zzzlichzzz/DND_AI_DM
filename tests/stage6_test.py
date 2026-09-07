@@ -177,7 +177,7 @@ check("ROLE велит играть от настроения, а не пере�
 check("FORMAT запрещает мастеру писать эмоции",
       "Эмоции и намерения персонажа тоже не пиши" in P.FORMAT, P.FORMAT[:0])
 check("FORMAT описывает СОСТОЯНИЕ", "### СОСТОЯНИЕ: Имя" in P.FORMAT)
-check("FORMAT требует срок", "НА СКОЛЬКО РАУНДОВ" in P.FORMAT)
+check("FORMAT требует срок", "Срок обязателен" in P.FORMAT)
 check("FORMAT говорит про дефолт в один раунд",
       "продержится один раунд" in P.FORMAT)
 check("FORMAT запрещает снимать эффекты словом «нет»",
@@ -270,9 +270,9 @@ async def scenario():
         await srv2.resolve_round()
     finally:
         module.generate_scene = saved
-    # Тик идёт в том же раунде ПОСЛЕ навешивания, поэтому от двух раундов остался один.
-    check("эффект применён и уже отсчитал этот раунд",
-          srv2.state["players"]["Аня"]["conditions"] == [{"text": "ранена", "rounds": 1}],
+    # Новый эффект не тикает в момент появления: сначала действует полный заявленный срок.
+    check("эффект применён и не потерял раунд при появлении",
+          srv2.state["players"]["Аня"]["conditions"] == [{"text": "ранена", "rounds": 2}],
           srv2.state["players"]["Аня"]["conditions"])
     check("появление эффекта объявлено игрокам",
           any("получает состояние: ранена" in m.get("message", "") for m in w2.of("system")),
@@ -282,6 +282,16 @@ async def scenario():
     check("эффект уехал в сейв",
           "ранена" in open(os.environ["DND_SAVE"], encoding="utf-8").read())
 
+    srv2.actions["Аня"] = "отдыхаю"
+    w2.sent.clear()
+    module.generate_scene = faker("### ВСЕМ\nтишина")
+    try:
+        await srv2.resolve_round()
+    finally:
+        module.generate_scene = saved
+    check("следующий раунд уменьшил срок старого эффекта",
+          srv2.state["players"]["Аня"]["conditions"] == [{"text": "ранена", "rounds": 1}],
+          srv2.state["players"]["Аня"]["conditions"])
     srv2.actions["Аня"] = "отдыхаю"
     w2.sent.clear()
     module.generate_scene = faker("### ВСЕМ\nтишина")
@@ -308,12 +318,12 @@ async def scenario():
         await srv3.resolve_round()
     finally:
         module.generate_scene = saved
-    check("эффект без срока исчез в том же раунде",
-          srv3.state["players"]["Аня"]["conditions"] == [],
+    check("эффект без срока живёт заявленный один раунд",
+          srv3.state["players"]["Аня"]["conditions"] == [{"text": "оглушена", "rounds": 1}],
           srv3.state["players"]["Аня"]["conditions"])
-    check("но игрок увидел и появление, и снятие",
+    check("игрок увидел появление без преждевременного снятия",
           any("получает состояние: оглушена" in m.get("message", "") for m in w3.of("system"))
-          and any("больше не «оглушена»" in m.get("message", "") for m in w3.of("system")),
+          and not any("больше не «оглушена»" in m.get("message", "") for m in w3.of("system")),
           [m.get("message") for m in w3.of("system")])
 
     print("\n=== J. рассказчик снимать эффекты не умеет")
