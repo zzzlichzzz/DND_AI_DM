@@ -730,28 +730,16 @@ check("сама проверка слотов работоспособна",
       any(isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Subscript)
           and n.targets[0].slice.value == "equipped" for n in ast.walk(probe)))
 
-tree = SRC.tree("dnd/server.py")
-by_name = {node.name: node for node in ast.walk(tree)
-           if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
-
-
-def calls_of(func_name):
-    node = by_name.get(func_name)
-    return {inner.func.id if isinstance(inner.func, ast.Name) else
-            (inner.func.attr if isinstance(inner.func, ast.Attribute) else "")
-            for inner in ast.walk(node) if isinstance(inner, ast.Call)} if node else set()
-
-
 check("equip_cmd ходит через equip_item и синхронизирует скорость",
-      {"equip_item", "sync_unit_speeds"} <= calls_of("equip_cmd"),
-      sorted(calls_of("equip_cmd")))
+      {"equip_item", "sync_unit_speeds"} <= SRC.calls_in("equip_cmd"),
+      sorted(SRC.calls_in("equip_cmd")))
 check("unequip_cmd ходит через unequip_item и синхронизирует скорость",
-      {"unequip_item", "sync_unit_speeds"} <= calls_of("unequip_cmd"),
-      sorted(calls_of("unequip_cmd")))
+      {"unequip_item", "sync_unit_speeds"} <= SRC.calls_in("unequip_cmd"),
+      sorted(SRC.calls_in("unequip_cmd")))
 # Боеприпас тратится ЕДИНСТВЕННЫМ путём расхода зарядов — тем же, что у зелья.
 check("выстрел тратит боеприпас через spend_item, а не своей арифметикой",
-      {"weapon_ammo", "spend_item"} <= calls_of("attack_cmd"),
-      sorted(calls_of("attack_cmd")))
+      {"weapon_ammo", "spend_item"} <= SRC.calls_in("attack_cmd"),
+      sorted(SRC.calls_in("attack_cmd")))
 # КД считается в ОДНОМ месте. Если второе появится, «10 +» всплывёт вне armor_class.
 # Область поиска — весь пакет: с этапа 36 поле dex_max описано в dnd/content/items.py, и
 # новый счёт КД мог бы поселиться там же. Записи каталога под проверку не попадают: она
@@ -822,5 +810,4 @@ if bad:
         print("  - " + name)
     sys.exit(1)
 print("Все проверки этапа 25 (шаг 1) зелёные.")
-
 

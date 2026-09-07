@@ -258,8 +258,9 @@ outside = sorted((readers_of("armor_class") | readers_of("worn_info")) - set(ROS
 # читатель снаряжения на том же слое боя, список разрешённых пополнен его адресом.
 # Этап 51: применение боя (apply_unit_hp, attacks_view, weapon_ammo, player_speed)
 # читает снаряжение из combat.py — тот же верхний слой пакета боя.
-check("вне gear.py снаряжение читают только state.py, server.py и их функции",
+check("вне gear.py снаряжение читают только state.py, сервер и их функции",
       all(x in ("<модуль dnd/server.py>", "<модуль dnd/state.py>",
+                "<модуль dnd/server_logic/gear.py>",
                 "<модуль dnd/battle/stats.py>",
                 "<модуль dnd/battle/motion.py>",
                 "<модуль dnd/battle/combat.py>") or
