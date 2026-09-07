@@ -7,9 +7,8 @@
 карточку героя и боевые числа юнита (.stats), но не поле боя (geometry, field),
 не намерения (intent) и не состояние (state).
 
-ГРАНИЦА. Дальность и прямая видимость остались в state.py с геометрией поля:
-can_attack, attack_reach и attacks_view вместе с боеприпасами (weapon_ammo) ждут
-этапа 50, применение урона к юниту с записью павшего (apply_unit_hp) — этапа 51.
+ГРАНИЦА. Дальность и прямая видимость этапом 50 перенесены в motion.py;
+attacks_view, weapon_ammo и apply_unit_hp этапом 51 — в combat.py.
 Здесь только разложенный результат броска: здоровье применяет тот, кто знает,
 кого бьют. Фасад dnd/state.py пере-экспортирует троицу, и сервер, промпт и
 витрина продолжают звать её через фасад, как звали.
@@ -174,7 +173,7 @@ check("resolve_attack зовёт всю стат-тройку и сам себе
 check("resolve_attack не щупает поле и состояние",
       not {"can_attack", "attacks_view", "unit_wound_word"} & SRC.calls_in("resolve_attack"))
 
-print("\n=== D. граница: что осталось в state.py")
+print("\n=== D. граница после последующих переносов")
 # attacks_view, weapon_ammo, apply_unit_hp и player_speed уехали этапом 51 в
 # dnd/battle/combat.py (слой применения боя) — сторож формы переведён на новый дом
 # по уроку MEASUREMENTS 5.1.

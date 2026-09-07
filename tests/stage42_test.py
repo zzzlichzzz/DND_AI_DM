@@ -23,9 +23,9 @@
 верного места: путь вниз нулевой длины.
 
 ГРАНИЦА. Уехало всё, что отвечает «какой эффект на персонаже и сколько ему осталось».
-Осталось в state.py: cured_conditions (снятие по приметам предмета — это вопрос СУМКИ),
-normalize (миграция при сборке сейва) и читатели — use_inventory (предмет навешивает
-состояние), cast_spell, armor_class, bfs_path. Поле карточки conditions пишут
+Позднее cured_conditions/use_inventory уехали в inventory.py, cast_spell — в
+character.py, armor_class — в gear.py, bfs_path — в battle/motion.py. В state.py
+остался normalize как миграция при сборке сейва. Поле карточки conditions пишут
 add_condition и tick_conditions — обе живут здесь, как stock у торговли: справочник
 отвечает, состояние меняет. Снятие чужими руками — condition_cmd в сервере.
 
@@ -276,7 +276,7 @@ collisions = sorted(set(names) & (state_declared - set(MOVED)))
 check("ни одно имя эффектов не двойник имени из state.py", not collisions, collisions)
 stayed_home = {name: SRC.module_of(name) for name in STAYED
                if SRC.module_of(name) != "dnd/state.py"}
-check("читатели и снятие остались в state.py", not stayed_home, stayed_home)
+check("корневая сборка осталась в state.py", not stayed_home, stayed_home)
 check("применение заклинания уехало в character.py",
       all(SRC.module_of(name) == "dnd/character.py" for name in CHARACTER_MOVED))
 inventory_home = {name: SRC.module_of(name) for name in INVENTORY_MOVED
@@ -531,7 +531,7 @@ check("бессрочный — без срока, несколько — чер
                                         {"text": "Отравлен", "rounds": 5}]}) ==
       "Слеп, Отравлен (5 раундов)")
 # ЖИВОЙ ПУТЬ: предмет с kind=light навешивает состояние через use_inventory, который
-# остался в state.py и читает обе константы срока оттуда же.
+# теперь живёт в inventory.py и читает обе константы срока из effects.py.
 bag, _ = S.apply_items([], [{"add": True, "item": "факел"}])
 torch = {"name": "Гром", "inventory": bag}
 used = S.use_inventory(torch, "факел")

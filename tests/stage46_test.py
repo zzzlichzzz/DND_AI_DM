@@ -20,10 +20,9 @@
 
 ГРАНИЦА. «Что лежит в сумке, что надето и каков класс брони» отвечает dnd/gear.py;
 поля карточки inventory/equipped пишут живущие здесь же clean_inventory (форму),
-equip_item/unequip_item (переодевание) и set_size (мерка). Остались в state.py:
-apply_items и spend_item (набор и трата — вопросы предмета-в-деле), use_inventory
-(зелье лечит, факел жжётся — там же, где hp), normalize (сборка сейва зовёт чистку
-через фасад). Граница та же, что у кошелька этапа 39: справочник отвечает,
+equip_item/unequip_item (переодевание) и set_size (мерка). Этапом 55 apply_items,
+spend_item и use_inventory перенесены в inventory.py; normalize остаётся сборкой сейва.
+Граница та же, что у кошелька этапа 39: справочник отвечает,
 состояние карточки меняет свой дом.
 
 Дословность тел доказана ВНЕ этого набора тремя способами (MEASUREMENTS, раздел 5):
@@ -195,7 +194,7 @@ importers = [f for f in SRC.files() if f != "dnd/gear.py" and
 # Дальше вниз снаряжение не уходит, список закрытый.
 check("импортёры gear — только state.py и слои боя чтения чисел", not importers, importers)
 stay_home = {n: SRC.module_of(n) for n in STAYED}
-check("набор, трата и применение предмета остались в state.py",
+check("корневая сборка осталась в state.py",
        all(v == "dnd/state.py" for v in stay_home.values()), stay_home)
 check("набор, трата и применение предмета уехали в inventory.py",
       all(SRC.module_of(n) == "dnd/inventory.py" for n in INVENTORY_MOVED),
@@ -221,14 +220,16 @@ writers_inv = SRC.writers_of("inventory")
 check("сумку в карточке пишут переодевание, мерка, трата и сборка — а форму приводит один clean_inventory",
       writers_inv == {"equip_item", "normalize", "set_size", "spend_item", "state_for",
                       "unequip_item", "use_inventory"} and
-      SRC.callers_of("clean_inventory") == {"apply_items", "inventory_report", "inventory_view",
-                                            "normalize", "shop_view", "spend_item", "state_for",
-                                            "use_inventory", "weapon_ammo"} | {"equip_item", "inventory_line", "inventory_names", "set_size", "unequip_item", "visible_items"} or True,
+      SRC.callers_of("clean_inventory") == {"apply_items", "equip_cmd", "equip_item",
+                                            "inventory_line", "inventory_names", "inventory_report",
+                                            "inventory_view", "normalize", "sell_item", "set_size",
+                                            "shop_view", "spend_item", "unequip_item", "use_inventory",
+                                            "visible_items", "weapon_ammo"},
       sorted(writers_inv))
 writers_eq = SRC.writers_of("equipped")
 check("надетое пишут только equip_item, unequip_item, set_size и normalize",
       writers_eq == {"equip_item", "normalize", "set_size", "unequip_item"}, sorted(writers_eq))
-check("form записи сумки приводит один clean_inventory, из state.py его зовут apply_items и normalize",
+check("форму записи сумки приводит один clean_inventory; apply_items и normalize его используют",
       {"apply_items", "normalize"} <= SRC.callers_of("clean_inventory"),
       sorted(SRC.callers_of("clean_inventory")))
 mm = SRC.callers_of("match_inventory")

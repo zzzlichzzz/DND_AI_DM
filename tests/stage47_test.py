@@ -24,7 +24,7 @@
 
 ГРАНИЦА. «Какие у существа числа» отвечает dnd/battle/stats.py; «что происходит
 в бою» (apply_unit_hp — применение урона к юниту, attacks_view — снимок боя
-для промпта) осталось в state.py на этапы 48-51, а разложенный бросок попадания
+для промпта) на тот момент оставалось в state.py; этапом 51 перенесено в combat.py. Разложенный бросок попадания
 и урона (attack_hit_bonus, damage_bonus, resolve_attack) с этапа 48 живёт
 в соседнем слое пакета dnd/battle/calcs.py. Фасад dnd/state.py пере-экспортирует
 всё здешнее, и сервер продолжает звать бой через фасад, как звал.
@@ -236,7 +236,7 @@ check("unit_loot_source не вычисляет тиры сам (только п
 check("class_profile склоняет имя через слой слова (_yo)",
       "_yo" in SRC.calls_in("class_profile"), sorted(SRC.calls_in("class_profile")))
 
-print("\n=== D. граница механики: что осталось в state.py")
+print("\n=== D. граница механики после последующих переносов")
 # apply_unit_hp, attacks_view, player_speed и weapon_ammo уехали этапом 51 в
 # dnd/battle/combat.py (слой применения боя) — сторож формы переведён на новый дом
 # по уроку MEASUREMENTS 5.1.

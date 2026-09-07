@@ -5,9 +5,9 @@
 модули боя (field, geometry, stats, calcs, motion). Здесь собирается ВИТРИНА
 атаки для клиента и ЕДИНСТВЕННЫЙ путь урона по врагу на карте.
 
-Граница: кто правит КАРТОЧКУ героя (cast_spell, sync_derived, apply_hp) и кто
-чистит сейв (clean_battle, normalize) — остался в state.py. Построение готовой
-сцены (apply_map_block) этапом 52 вынесено в scene.py.
+Граница: карточная композиция (cast_spell, sync_derived) живёт в character.py,
+здоровье героя (apply_hp) — в vitals.py, а чистка сейва (clean_battle, normalize)
+остаётся в state.py. Построение готовой сцены находится в scene.py.
 Здесь — бой с существами на карте: нанести удар, показать, чем бьёт, и посчитать
 шквал.
 

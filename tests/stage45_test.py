@@ -20,7 +20,7 @@ TOWARD_INTENTS, enemy_intent, enemy_mood, verify_intent (сверка слова
 ГРАНИЦА. Поле юнита намерением не правится: слово живёт в памяти раунда на
 сервере (enemy_intents), а не в сейве. battle_over отвечает «кончился ли бой»,
 а снимает бой сервер — вопрос сцены. enemy_stats, apply_unit_hp и боевые
-расчёты остались в state.py: следующий слой.
+расчёты на тот момент оставались в state.py; этапами 47-51 они разнесены по слоям боя.
 
 Дословность тел доказана ВНЕ этого набора тремя способами против снимка
 дерева ДО переноса: дамп AST и дословный текст 27/27; сверка оставшегося —
@@ -205,7 +205,7 @@ check("модуль intent импортирует только dnd/state.py",
       imp == ["dnd/state.py"], imp)
 check("соседние модули боя intent не импортируют",
       "dnd/battle/field.py" not in imp and "dnd/battle/geometry.py" not in imp)
-check("следующие слои остались в state.py",
+check("корневая сборка осталась в state.py",
       all(SRC.module_of(n) == "dnd/state.py" for n in STAYED))
 check("сборка сцены уехала в dnd/battle/scene.py (перенос этапа 52)",
       SRC.module_of("apply_map_block") == "dnd/battle/scene.py",

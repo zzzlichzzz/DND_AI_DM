@@ -1,6 +1,5 @@
 import json
 import os
-import re
 
 try:
     import diag
@@ -30,6 +29,7 @@ try:
     from . import character
     from . import battle_log
     from . import events
+    from . import scene_type
     from .battle import calcs, combat, field, geometry, intent, motion, rounds, scene, stats
     from . import gear
 except ImportError:
@@ -51,6 +51,7 @@ except ImportError:
     import character
     import battle_log
     import events
+    import scene_type
     import battle.field as field, battle.geometry as geometry
     import battle.intent as intent
     import battle.stats as stats
@@ -66,7 +67,7 @@ except ImportError:
 random = loot.random
 
 # ---------------------------------------------------------------------------
-# ФАСАД ПЕРЕНЕСЁННЫХ МЕХАНИК (этапы 35-46). Карта края и память мест живут в dnd/world,
+# ФАСАД ПЕРЕНЕСЁННЫХ МЕХАНИК (этапы 35-59). Карта края и память мест живут в dnd/world,
 # каталог предметов — в dnd/content/items.py, справочник существ — в
 # dnd/content/bestiary.py, книга заклинаний с манной — в пакете dnd/content/spells,
 # торговля — в dnd/trade.py, журнал знаний отряда — в dnd/journal.py, эффекты (навязанные
@@ -578,6 +579,13 @@ clean_events = events.clean_events
 trim_events = events.trim_events
 _migrate_digest = events._migrate_digest
 
+# тип сцены: канон, синонимы и распознавание слова модели
+SCENE_TYPES = scene_type.SCENE_TYPES
+DEFAULT_SCENE_TYPE = scene_type.DEFAULT_SCENE_TYPE
+_SCENE_SYNONYMS = scene_type._SCENE_SYNONYMS
+_word_distance = scene_type._word_distance
+correct_scene_type = scene_type.correct_scene_type
+
 # журнал знаний: запись, склейка пересказов и приватность
 KNOWLEDGE_LIMIT = journal.KNOWLEDGE_LIMIT
 FACT_CHARS = journal.FACT_CHARS
@@ -704,65 +712,6 @@ def clean_count(value):
     return min(value, MONEY_MAX)
 
 
-# Типы событий (этап 14). Слова нарочно непохожие друг на друга: опечатка в «бой» не
-# должна проскользнуть в «торговлю». Канон — то, что лежит в состоянии и печатается
-# в надстройку промпта; синонимы — то, как модель реально называет происходящее.
-SCENE_TYPES = ("покой", "бой", "торговля")
-DEFAULT_SCENE_TYPE = "покой"
-_SCENE_SYNONYMS = {
-    "бой": ("битва", "сражение", "драка", "схватка", "стычка", "нападение", "засада"),
-    "торговля": ("магазин", "торговец", "купец", "лавка", "сделка", "торг", "рынок"),
-    "покой": ("отдых", "привал", "лагерь", "трактир", "разговор", "сон", "дорога",
-              "путь", "тишина"),
-}
-
-
-def _word_distance(first, second):
-    """Расстояние Левенштейна для опечаток в слове типа. Локальная копия: state.py
-    не импортирует parse (парсер — про ответы модели, здесь — нормализация данных)."""
-    if first == second:
-        return 0
-    previous = list(range(len(second) + 1))
-    for index, left in enumerate(first, 1):
-        current = [index]
-        for position, right in enumerate(second, 1):
-            current.append(min(previous[position] + 1, current[position - 1] + 1,
-                               previous[position - 1] + (left != right)))
-        previous = current
-    return previous[-1]
-
-
-def correct_scene_type(raw):
-    """Приводит сырой ответ модели к каноническому типу или None.
-
-    Лестница признания — та же, что у имён игроков: точное слово, синоним, уникальный
-    префикс (от трёх букв), опечатка до двух правок с совпадающей первой буквой. Модель
-    пишет «сражение» и «нападение», но должна получить ровно тот тип, ради которого
-    существует надстройка промпта; нераспознанное — None, и сервер оставит прежний тип.
-
-    None НЕ значит «ошибка»: это «я не понял, а гадать нельзя» — неправильное признание
-    дало бы сцене чужой формат.
-    """
-    word = _yo(str(raw or "")).strip().strip(".,!?:;-_— ")
-    if not word:
-        return None
-    if word in SCENE_TYPES:
-        return word
-    for canonical in SCENE_TYPES:
-        if word in (_yo(item) for item in _SCENE_SYNONYMS[canonical]):
-            return canonical
-    matches = [item for item in SCENE_TYPES
-               if len(word) >= 3 and item.startswith(word)]
-    if len(matches) == 1:
-        return matches[0]
-    for canonical in SCENE_TYPES:
-        candidates = [canonical] + [ _yo(item) for item in _SCENE_SYNONYMS[canonical]]
-        for candidate in candidates:
-            if word[0] == candidate[0] and _word_distance(word, candidate) <= 2:
-                return canonical
-    return None
-
-
 # Временная шкала событий этапом 58 перенесена в dnd/events.py. Здесь остаётся поле
 # корневого сейва и строгий порядок миграции/чистки при сборке в normalize.
 # Механические факты текущего раунда и долговременный лог боя этапом 57 перенесены
@@ -772,20 +721,17 @@ def correct_scene_type(raw):
 # ОДНО хранилище предметов и почему сумка приватна: это причины самого каталога, и место
 # им рядом с ним.
 #
-# Здесь остались механики, которые каталогом ПОЛЬЗУЮТСЯ и правят состояние партии: сумка
-# (clean_inventory, apply_items, spend_item, use_inventory, match_inventory), слоты
-# (equip_item, unequip_item, clean_equipped, worn_*, set_size), числа боя (armor_class,
-# player_speed, attack_weapon, weapon_ammo, attacks_view), видимость для рассказчика
-# (item_visible, visible_items) и добыча (roll_loot, creature_kit, kit_words).
+# Сумка и слоты живут в dnd/gear.py, предметы в действии — в dnd/inventory.py,
+# числа боя — в dnd/battle/, видимость предметов — в gear.py, добыча — в dnd/loot.py.
+# Здесь остаётся только фасад этих имён и сборка их полей в корневом сейве.
 #
 # Торговля тоже стояла в этом списке, но этапом 40 уехала целиком в dnd/trade.py: цену и
 # полку лавки можно назвать, ничего не зная о партии, — это справочник, а не состояние.
 # Кошелёк карточки этапом 54 уехал в dnd/wallet.py, а применение предметов этапом 55 —
 # в dnd/inventory.py.
 #
-# Граница проходит ровно здесь и не случайно: каталог отвечает на вопрос «что это за
-# вещь», state.py — на вопрос «у кого она и что с ним стало». Первый ответ от партии
-# не зависит вовсе, второй без партии не существует.
+# Граница проходит по вопросу: каталог отвечает «что это за вещь», доменные модули —
+# «как она меняет карточку», а state.py — «как поля карточки входят в корневой сейв».
 
 
 # ---------------------------------------------------------------------------
@@ -806,17 +752,6 @@ def correct_scene_type(raw):
 
 # Наведение по слову (match_item) с этапа 36 живёт в dnd/text.py и видно в фасаде выше:
 # оно работает со СПИСКОМ названий и про сумку не знает ничего.
-
-
-# Причины отказа. Коды, а не готовые фразы: state.py не знает, кому он объясняет —
-# игроку в чат, хосту в консоль или панели в интерфейсе. Формулировки живут в server.py.
-# Предмет требует наведения: исход считает сервер по карте (дальность, видимость, КД),
-# а не use_item. Не ошибка игрока, а разделение ответственности, поэтому отдельный код.
-# Снаряжение не «применяют», его НАДЕВАЮТ (этап 25). Код отдельный, а не деградация
-# в tool: молчаливое «Аня использует длинный меч» без единого следствия — ровно тот
-# лудонарративный диссонанс, против которого этот этап и делался. Игроку надо сказать,
-# что команда другая.
-# Боеприпас не применяется вовсе: его тратит выстрел. Отдельный код по той же причине.
 
 
 # Кто действует первым. Строки, а не флаг: в промпт и в объявление уходит слово, и третья
@@ -936,30 +871,27 @@ def clean_fallen(value):
 # Пакетом, а не одним файлом, — по просьбе пользователя: заклинания правятся отдельно от
 # правил их чтения, и дописать заклинание значит тронуть только book.py.
 #
-# Здесь остались те, кто правит КАРТОЧКУ: sync_derived собирает пул и книгу игрока от
-# класса и уровня, cast_spell списывает манну и вешает «щит» через add_condition,
-# normalize чинит поле mana в старом сейве. Граница та же, что у предметов и бестиария:
-# справочник — «что это за заклинание», состояние — «кто его знает и чем заплатил».
+# Карточную композицию (sync_derived, cast_spell) этапом 56 перенесли в
+# dnd/character.py. Здесь normalize только чинит и собирает сохраняемые поля карточки.
 # ---------------------------------------------------------------------------
 
 
-# Возврат манны за раунд (regen_mana) и сама книга лежат там же, в dnd/content/spells.
-# Ниже — бросок кубика: он нужен и заклинанию, и оружию, и добыче, поэтому остался здесь.
+# Возврат манны за раунд и книга лежат в dnd/content/spells, общий бросок кубика —
+# в dnd/battle/stats.py.
 
 
 # Разбор названия и наведение (match_spell, spell_info, spell_target, spell_range,
 # spell_radius, spell_friendly_fire, spell_save_stat) с этапа 38 живут в
-# dnd/content/spells/reading.py и видны в фасаде наверху файла. Ниже — площадь на КАРТЕ:
-# она про геометрию поля и стены, а не про книгу, и осталась здесь.
+# dnd/content/spells/reading.py и видны в фасаде наверху файла. Площадь на карте
+# рассчитывает dnd/battle/combat.py.
 
 
 # Круги, их цена и витрина для клиента (circle_unlock_level, spell_circle_cost,
 # spellbook_view) — там же, в dnd/content/spells/reading.py.
 
 
-# Право применить заклинание (can_cast) уехало в dnd/content/spells/reading.py: оно
-# ничего не меняет, только отвечает. Применение осталось здесь — оно списывает манну и
-# вешает состояние, то есть правит карточку.
+# Право применить заклинание читает dnd/content/spells/reading.py, а применение,
+# списание манны и эффекты карточки выполняет dnd/character.py.
 
 
 # ---------------------------------------------------------------------------

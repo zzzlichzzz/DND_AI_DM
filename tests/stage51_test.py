@@ -13,8 +13,8 @@ attacks_view (витрина атак для клиента, всегда с к�
 модули боя (field, geometry, stats, calcs, motion). Через фасад state бой
 продолжает отвечать на те же вопросы, что и раньше.
 
-ГРАНИЦА. Кто правит КАРТОЧКУ героя (cast_spell, sync_derived, spell_save_dc) и кто
-чистит сейв (clean_battle, normalize) — остался в state.py. apply_map_block
+ГРАНИЦА. Карточная композиция этапом 56 уехала в dnd/character.py; чистка сейва
+(clean_battle, normalize) осталась в state.py. apply_map_block
 этапом 52 уехал в dnd/battle/scene.py.
 Добыча (loot_pool, roll_loot) этапом 53 уехала в dnd/loot.py: она про павшие
 тела по сейву, а не про бой с ними.
@@ -214,7 +214,7 @@ check("apply_unit_hp пишет урон через чистку боевых п
       and not {"loot_pool", "roll_loot"} & SRC.calls_in("apply_unit_hp"),
       sorted(SRC.calls_in("apply_unit_hp")))
 
-print("\n=== D. граница: что осталось в state.py")
+print("\n=== D. граница после последующих переносов")
 # Применение боя к карте уехало этапом 51; карточка и сейв — на месте. Сторож
 # формы каждого переноса переводится на новый дом по уроку MEASUREMENTS 5.1.
 for name in ("normalize", "clean_battle"):

@@ -15,9 +15,8 @@ move_cost, apply_move, _terrain_set, _occupied_set и bfs_path (BFS-маршру
 (.geometry), поле (.field) и числа юнитов (.stats), но не состояние (state) и не
 сервер. Через фасад state бой продолжает отвечать на те же вопросы, что и раньше.
 
-ГРАНИЦА. Применение урона к юниту (apply_unit_hp) и витрина атак (attacks_view)
-вместе с боеприпасами (weapon_ammo) и скоростью (player_speed) остались в
-state.py и ждут этапа 51. В bfs_path переехал и мёртвый хвост (после return None)
+ГРАНИЦА. Применение урона к юниту, витрина атак, боеприпасы и скорость этапом 51
+перенесены в dnd/battle/combat.py. В bfs_path переехал и мёртвый хвост (после return None)
 — дословно, та же мёртвая ветка чистки условий, что не исполняется ни здесь, ни там.
 
 Дословность тел доказана ВНЕ этого набора: дамп AST и дословный текст 12/12 имён
@@ -208,7 +207,7 @@ check("bfs_path обвязывает два множества",
 check("мёртвый хвост bfs_path переехал дословно",
       "bonus_shield = any" in SRC.source("dnd/battle/motion.py"))
 
-print("\n=== D. граница: что осталось в state.py")
+print("\n=== D. граница после последующего переноса combat")
 # weapon_ammo, player_speed, attacks_view и apply_unit_hp уехали этапом 51 в
 # dnd/battle/combat.py (слой применения боя) — сторож формы переведён на новый дом
 # по уроку MEASUREMENTS 5.1.
