@@ -170,6 +170,7 @@ STAYED = ["normalize", "_normalize_death", "new_player", "default_state"]
 CHARACTER_MOVED = ["apply_stats", "set_stat", "sync_derived"]
 SERVER_MODULE = "dnd/server.py"
 HEALTH_MODULE = "dnd/server_logic/health.py"
+CHARACTER_MODULE = "dnd/server_logic/character.py"
 
 print("=== A. состав vitals.py и фасад")
 names = top_names("dnd/vitals.py")
@@ -305,7 +306,7 @@ check("вне vitals.py карточку читают только character, st
       state_readers <= {"dnd/character.py", "dnd/state.py", "dnd/gear.py", "dnd/battle/stats.py",
                         "dnd/battle/calcs.py", "dnd/battle/rounds.py",
                         "dnd/battle/motion.py", "dnd/inventory.py",
-                         SERVER_MODULE, HEALTH_MODULE}, state_readers)
+                         SERVER_MODULE, HEALTH_MODULE, CHARACTER_MODULE}, state_readers)
 check("поле gold карточки по-прежнему пишут только grant_gold, spend_gold и normalize",
       SRC.writers_of("gold") == {"grant_gold", "spend_gold", "normalize"},
       SRC.writers_of("gold"))

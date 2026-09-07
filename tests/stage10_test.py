@@ -13,6 +13,7 @@ import tempfile
 
 ROOT = r"D:\vajno\Godot\DND"
 sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "tests"))
 TMP = tempfile.mkdtemp(prefix="dnd_stage10_")
 os.environ["DND_SAVE"] = os.path.join(TMP, "save.json")
 os.environ["DND_SECRETS"] = os.path.join(TMP, "no-key.json")
@@ -20,6 +21,7 @@ os.environ["DND_SECRETS"] = os.path.join(TMP, "no-key.json")
 from dnd import parse as _unused_parse_guard  # noqa: E402,F401
 from dnd import prompt as P, rules as R, state as S  # noqa: E402
 from dnd.server import GameServer, LIMITS_MESSAGE, HELP_TEXT, SHEET_COMMANDS, UNCONSCIOUS_ALLOWED  # noqa: E402
+from _sources import SRC  # noqa: E402
 
 bad = []
 
@@ -434,10 +436,9 @@ print("\n=== M. структурная ast-проверка пути в хара
 # вне разрешённых функций запрещён. Проверяем исходники через ast, а не строки документации.
 STAT_FIELDS = ("stats", "stat_offer", "main_stats")
 offenders = []
-for module in ("server.py", "prompt.py", "google_backend.py", "parse.py", "rules.py"):
-    path = os.path.join(ROOT, "dnd", module)
-    with open(path, encoding="utf-8") as handle:
-        tree = ast.parse(handle.read(), filename=module)
+for module, tree in SRC.trees():
+    if module in {"dnd/state.py", "dnd/character.py", "dnd/vitals.py"}:
+        continue
     for node in ast.walk(tree):
         targets = []
         if isinstance(node, ast.Assign):
