@@ -192,8 +192,11 @@ check("свой общий круг у stats и intent — правила, сл�
       {"stats": sorted(deps), "intent": sorted(echo)})
 importers = [p for p in SRC.files() if p != "dnd/battle/stats.py"
              and any(a in imports_of(p) for a in ("stats", ".stats", "battle.stats"))]
-check("импортёр stats — фасад state и сосед calcs (этап 48), больше никто",
-      importers == ["dnd/battle/calcs.py", "dnd/state.py"], importers)
+# Этап 50: дальность удара (motion.py) спрашивает числа юнита через is_enemy_unit —
+# тот же слой боя рядом с calcs. Дверь по-прежнему одна снаружи пакета боя.
+check("импортёр stats — фасад state и соседи calcs, motion (этапы 48, 50), больше никто",
+      importers == ["dnd/battle/calcs.py", "dnd/battle/motion.py", "dnd/state.py"],
+      importers)
 
 print("\n=== C. связки вызовов: числа не дублируются в фасаде")
 check("unit_ac спрашивает КД у armor_class",
@@ -232,10 +235,15 @@ check("class_profile склоняет имя через слой слова (_yo
       "_yo" in SRC.calls_in("class_profile"), sorted(SRC.calls_in("class_profile")))
 
 print("\n=== D. граница механики: что осталось в state.py")
-for name in ("apply_unit_hp", "attacks_view", "player_ranged",
-             "player_speed", "weapon_ammo", "can_attack"):
+for name in ("apply_unit_hp", "attacks_view",
+             "player_speed", "weapon_ammo"):
     check("«%s» остался в dnd/state.py" % name,
           SRC.module_of(name) == "dnd/state.py", SRC.module_of(name))
+# player_ranged и can_attack уехали этапом 50 в dnd/battle/motion.py (слой движения) —
+# сторож формы переведён на новый дом по уроку MEASUREMENTS 5.1.
+for name in ("player_ranged", "can_attack"):
+    check("«%s» живёт в dnd/battle/motion.py (перенос этапа 50)" % name,
+          SRC.module_of(name) == "dnd/battle/motion.py", SRC.module_of(name))
 # Бросок попадания и урон с этапа 48 живут в dnd/battle/calcs.py — слое того же
 # пакета; граница «атака/урон не в state.py» сторожится здесь же.
 for name in ("attack_hit_bonus", "damage_bonus", "resolve_attack"):

@@ -231,8 +231,9 @@ MOVED_FUNCS = ["clean_conditions", "add_condition", "tick_conditions", "rounds_w
 # armor_class уехал этапом 46 в dnd/gear.py (сумка и надетое) — сторож формы переведён
 # на новый дом по уроку MEASUREMENTS 5.1, а не выключен (прецеденты: add_condition,
 # suggest_grid, enemy_units).
-STAYED = ["normalize", "cured_conditions", "use_inventory", "bfs_path",
-          "cast_spell"]
+# bfs_path уехал этапом 50 в dnd/battle/motion.py (маршрут по карте) — сторож формы
+# переведён на новый дом по той же мере 5.1.
+STAYED = ["normalize", "cured_conditions", "use_inventory", "cast_spell"]
 
 print("=== A. состав модуля и фасад state.py")
 names = top_names("dnd/effects.py")
@@ -282,7 +283,7 @@ check("дверь одна: эффекты импортирует только s
 state_readers = {owner for name in MOVED for owner in readers_of(name)
                  if owner_module(owner) == "dnd/state.py"}
 check("в state.py эффектные имена читают только читатели, а не новые законы",
-      state_readers == {"use_inventory", "cast_spell", "bfs_path",
+      state_readers == {"use_inventory", "cast_spell",
                         "cured_conditions", "normalize"}, sorted(state_readers))
 
 print("\n=== B. слой: зависимостей нет ВОВСЕ, путь вниз нулевой длины")

@@ -121,8 +121,9 @@ FLD = ["BATTLE_DEFAULT_SPEED", "BATTLE_MAX_SIZE", "MOVE_CELL_TAKEN", "BATTLE_STA
 MOVED = GEO + FLD
 # roll_damage уехал этапом 47 в dnd/battle/stats.py — сторож формы переведён на новый
 # дом по уроку MEASUREMENTS 5.1, как адреса add_condition и enemy_units.
-STAYED = ["apply_map_block", "bfs_path", "validate_move",
-          "normalize", "clean_battle"]
+# bfs_path и validate_move уехали этапом 50 в dnd/battle/motion.py (маршрут и ход по
+# карте) — сторож формы переведён на новый дом тем же уроком 5.1.
+STAYED = ["apply_map_block", "normalize", "clean_battle"]
 # enemy_units уехал этапом 45 в dnd/battle/intent.py — сторож формы переведён на
 # новый дом по уроку MEASUREMENTS 5.1, а не выключен.
 SERVER_MODULE = "dnd/server.py"

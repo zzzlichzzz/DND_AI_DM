@@ -173,10 +173,15 @@ check("resolve_attack не щупает поле и состояние",
       not {"can_attack", "attacks_view", "unit_wound_word"} & SRC.calls_in("resolve_attack"))
 
 print("\n=== D. граница: что осталось в state.py")
-for name in ("can_attack", "attack_reach", "attacks_view", "weapon_ammo",
-             "apply_unit_hp", "player_ranged", "player_speed"):
+for name in ("attacks_view", "weapon_ammo",
+             "apply_unit_hp", "player_speed"):
     check("«%s» остался в dnd/state.py" % name,
           SRC.module_of(name) == "dnd/state.py", SRC.module_of(name))
+# can_attack, attack_reach и player_ranged уехали этапом 50 в dnd/battle/motion.py
+# (слой движения) — сторож формы переведён на новый дом по уроку MEASUREMENTS 5.1.
+for name in ("can_attack", "attack_reach", "player_ranged"):
+    check("«%s» живёт в dnd/battle/motion.py (перенос этапа 50)" % name,
+          SRC.module_of(name) == "dnd/battle/motion.py", SRC.module_of(name))
 check("UNARMED_NAME и вид урона остались там же, где витрина атак",
       SRC.module_of("UNARMED_NAME") == "dnd/state.py"
       and SRC.module_of("UNARMED_DAMAGE_KIND") == "dnd/state.py",

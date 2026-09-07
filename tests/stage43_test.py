@@ -294,9 +294,12 @@ state_readers = {owner_module(o) for n in ["ALIVE", "DYING", "DEAD", "effective_
                                            "can_act", "stats_line"]
                  for o in readers_of(n)}
 state_readers -= {"dnd/vitals.py"}
-check("вне vitals.py карточку читают только state.py, gear, слои боя (этапы 47-49) и server.py",
+# Этап 50: мёртвый хвост bfs_path читает ability_mod — движение (motion.py) стало
+# читателем карточки; сторож формы переведён на новый дом, как gear и слои боя.
+check("вне vitals.py карточку читают только state.py, gear, слои боя (этапы 47-50) и server.py",
       state_readers <= {"dnd/state.py", "dnd/gear.py", "dnd/battle/stats.py",
                         "dnd/battle/calcs.py", "dnd/battle/rounds.py",
+                        "dnd/battle/motion.py",
                         SERVER_MODULE}, state_readers)
 check("поле gold карточки по-прежнему пишут только grant_gold, spend_gold и normalize",
       SRC.writers_of("gold") == {"grant_gold", "spend_gold", "normalize"},
