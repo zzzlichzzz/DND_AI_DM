@@ -34,11 +34,10 @@ try:
     from . import prompt as prompt_builder
     from . import rules
     from . import config as config_module
-    from .server_logic import contract
+    from .server_logic import contract, names
     from .google_backend import (HOST, SceneError, fold_event, generate_scene, list_models,
                                  model_chain, next_model, pending_compression, request_text)
     from .config import load_config
-    from .parse import match_name
     from .state import (_stat_code, CONDITION_CHARS, CONDITION_DEFAULT_ROUNDS,
                         CONDITION_ROUNDS_MAX, CONDITIONS_LIMIT, DEAD, DYING,
                         HP_DEAD,
@@ -109,11 +108,10 @@ except ImportError:
     import prompt as prompt_builder
     import rules
     import config as config_module
-    from server_logic import contract
+    from server_logic import contract, names
     from google_backend import (HOST, SceneError, fold_event, generate_scene, list_models,
                                 model_chain, next_model, pending_compression, request_text)
     from config import load_config
-    from parse import match_name
     from state import (_stat_code, CONDITION_CHARS, CONDITION_DEFAULT_ROUNDS,
                        CONDITION_ROUNDS_MAX, CONDITIONS_LIMIT, DEAD, DYING,
                        HP_DEAD,
@@ -199,56 +197,8 @@ KNOWN_COMMANDS = contract.KNOWN_COMMANDS
 UNCONSCIOUS_ALLOWED = contract.UNCONSCIOUS_ALLOWED
 _distance = contract._distance
 nearest_commands = contract.nearest_commands
-
-
-def _squash(name):
-    """Имя без пробелов и регистра: «Прислужник2» и «Прислужник 2» — одно и то же.
-
-    Нужно ходам врагов. Обычная лестница match_name здесь ошибается ПРЕДСКАЗУЕМО:
-    у «Прислужник2» единственное совпадение по подстроке — «Прислужник» (его имя
-    целиком входит в написанное), то есть ход второго прислужника молча уезжал первому.
-    Номер в имени противника несёт смысл, и терять его нельзя, поэтому сначала
-    сравниваем без пробелов, а к лестнице сходства идём только потом.
-    """
-    return "".join(str(name or "").split()).casefold()
-
-
-def enemy_unit_name(units, raw_name, taken=()):
-    """Имя юнита на карте по тому, как его написала модель. None — не нашлось.
-
-    Ступени: точное имя, затем имя без пробелов, затем обычная лестница match_name.
-    Сопоставляется ТОЛЬКО с неигроками: опечатка в имени врага не имеет права указать
-    на фигуру игрока — её двигают лишь сами игроки.
-
-    taken — имена, уже занятые в этом разборе. Нужны ТЁЗКАМ (этап 26). Модель называет
-    трёх противников одним словом («Гоблин: 5,5 / Гоблин: 6,7 / Гоблин: 7,8»), потому что
-    в её собственной прозе они «три гоблина», — а на карте apply_map_block развёл их в
-    «Гоблин», «Гоблин 2», «Гоблин 3». Раньше вторая и третья строки указывали на того же
-    первого юнита и терялись, и живая партия видела ровно это: «в первом раунде сходил
-    только 1 гоблин из троих». Занятое имя исключается из кандидатов, поэтому повтор
-    достаётся следующему тёзке по порядку карты. Второй ход ОДНОМУ юниту так по-прежнему
-    невозможен: когда свободных тёзок не осталось, имя не находится вовсе.
-    """
-    taken = set(taken or ())
-    foes = [name for name, unit in (units or {}).items()
-            if isinstance(unit, dict) and not unit.get("is_player")
-            and name not in taken]
-    if raw_name in foes:
-        return raw_name
-    squashed = _squash(raw_name)
-    exact = [name for name in foes if _squash(name) == squashed]
-    if len(exact) == 1:
-        return exact[0]
-    # Тёзки: «Гоблин» на карте разведён в «Гоблин 2», «Гоблин 3». Свободного точного имени
-    # уже нет (иначе вернулись бы выше), поэтому берём ПЕРВОГО по порядку карты, чьё имя
-    # начинается с названного. Порядок карты — порядок расстановки, то есть осмысленный:
-    # «второй гоблин» получит второй ход, а не случайный.
-    if exact:
-        return exact[0]
-    kin = [name for name in foes if _squash(name).startswith(squashed)] if squashed else []
-    if kin:
-        return kin[0]
-    return match_name(str(raw_name or ""), foes)
+_squash = names._squash
+enemy_unit_name = names.enemy_unit_name
 
 
 class GameServer:
