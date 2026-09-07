@@ -790,10 +790,7 @@ check("склад правят только take_stock и add_stock", stock_offe
 # Сделки обязаны ходить через единственные пути сумки и кошелька. Если завтра кто-то
 # впишет вещь присваиванием, проверка это назовёт — так уже случилось в этапе 24,
 # когда купленный предмет писался копией probe (поймал stage12).
-with open(os.path.join(ROOT, "dnd", "server.py"), encoding="utf-8") as handle:
-    server_source = handle.read()
-tree = ast.parse(server_source, filename="server.py")
-by_name = {node.name: node for node in ast.walk(tree)
+by_name = {node.name: node for _path, tree in SRC.trees() for node in ast.walk(tree)
            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
 
 

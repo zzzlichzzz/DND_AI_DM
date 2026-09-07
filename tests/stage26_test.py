@@ -691,20 +691,18 @@ print("\n=== S. структурные инварианты этапа")
 # dnd/content/spells/mana.py не покраснела бы, а ослепла: объявления в state.py больше нет
 # по другой причине, и подстановка нового имени файла превратила бы правило про весь пакет
 # в правило про один модуль.
-server_tree = SRC.tree("dnd/server.py")
-
 # Единственный путь в state["traders"]: обе дороги (команда хоста и блок рассказчика)
 # идут через open_trader. Второй путь раскладывал бы полку по своим законам.
-writers = [node.lineno for node in ast.walk(server_tree)
+writers = [f"{path}:{node.lineno}" for path, tree in SRC.trees() for node in ast.walk(tree)
            if isinstance(node, ast.Assign)
            for target in node.targets
            if isinstance(target, ast.Subscript)
            and isinstance(target.value, ast.Name) and target.value.id == "traders"]
-check("запись в словарь торговцев в сервере ровно одна", len(writers) == 1, writers)
+check("запись в словарь торговцев в серверной логике ровно одна", len(writers) == 1, writers)
 
 # Полка ремесла раскладывается ТОЛЬКО через stock_trade, а не записью склада напрямую.
-check("stock_trade зовётся из одного места", server_source.count("stock_trade(") == 1,
-      server_source.count("stock_trade("))
+check("stock_trade зовётся из одного места", SRC.callers_of("stock_trade") == {"open_trader"},
+      sorted(SRC.callers_of("stock_trade")))
 
 # d20 за действие кидается ровно в одном месте, и оно под условием «не бой».
 check("rules.action_roll зовётся из одного места",

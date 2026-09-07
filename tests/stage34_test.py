@@ -51,6 +51,7 @@ import diag  # noqa: E402
 from dnd import parse as PA, prompt as P, state as S  # noqa: E402
 import dnd.server as SRV  # noqa: E402
 from dnd.server import GameServer  # noqa: E402
+from tests._sources import SRC  # noqa: E402
 
 bad = []
 
@@ -367,7 +368,7 @@ S.normalize(long_name)
 check("длина имени лавки ограничена",
       len(long_name["trader_now"]) == S.TRADER_NAME_CHARS, len(long_name["trader_now"]))
 check("предпочтение живёт в одной функции поиска",
-      server_source.count("find_trader(traders, place, current=current)") == 1)
+      SRC.count("find_trader(traders, place, current=current)") == 1)
 check("флаг ожидания собирается в снимке состояния",
       'view["resolving"]' in server_source)
 check("клиент показывает ожидание", "def set_waiting" in client_source

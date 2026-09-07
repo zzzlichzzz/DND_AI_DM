@@ -505,7 +505,8 @@ client_tree = ast.parse(client_source, filename="client.py")
 check("stock_trade объявлен один раз во всём пакете",
       SRC.defs("stock_trade") == 1, (SRC.defs("stock_trade"), SRC.module_of("stock_trade")))
 check("и зовётся из сервера ровно из open_trader",
-      server_source.count("stock_trade(") == 1, server_source.count("stock_trade("))
+      SRC.callers_of("stock_trade") == {"open_trader"},
+      sorted(SRC.callers_of("stock_trade")))
 # Размер поселения читается из состояния, а не передаётся по цепочке вызовов: второй
 # источник правды о поселении разошёлся бы с меткой РАЗМЕР той же сцены. Ключ "size"
 # ищется по ДЕРЕВУ тела функции, а не срезом текста: срез держался за соседство «def».
@@ -552,5 +553,4 @@ if bad:
         print("  - " + name)
     sys.exit(1)
 print(f"этап 30: все проверки прошли ({TMP})")
-
 

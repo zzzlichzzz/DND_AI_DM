@@ -270,9 +270,9 @@ check("товар опознаётся одним stock_line",
       sorted(SRC.callers_of("stock_line")))
 check("и таблица чисел витрины одна", SRC.count("TOWN_STOCK = {") == 1,
       SRC.count("TOWN_STOCK = {"))
-server_source = SRC.source("dnd/server.py")
 check("полку раскладывает сервер ровно из одного места",
-      server_source.count("stock_trade(") == 1, server_source.count("stock_trade("))
+      SRC.callers_of("stock_trade") == {"open_trader"},
+      sorted(SRC.callers_of("stock_trade")))
 # Сид полки — ключ лавки, и это главное свойство механики: две кузницы разных городов
 # торгуют разным, а одна и та же — постоянна. Свободный кубик дал бы «вернулся, а меча
 # нет». Проверяется тем, что раскладка вообще зовёт trader_key.
@@ -332,8 +332,8 @@ check("размер в записи лавки не хранится", "size" no
 codes = ["TRADE_NO_TRADER", "TRADE_NO_ITEM", "TRADE_OUT_OF_STOCK", "TRADE_NO_MONEY",
          "TRADE_BAG_FULL", "TRADE_NOT_BUYING"]
 check("все коды отказа читает сервер",
-      all(server_source.count(code) >= 1 for code in codes),
-      [code for code in codes if code not in server_source])
+      all(SRC.count(code) >= 2 for code in codes),
+      [code for code in codes if SRC.count(code) < 2])
 check("коды — слова, а не фразы",
       all(isinstance(getattr(S, code), str) and " " not in getattr(S, code)
           for code in codes), [getattr(S, code) for code in codes])
