@@ -192,10 +192,11 @@ check("свой общий круг у stats и intent — правила, сл�
       {"stats": sorted(deps), "intent": sorted(echo)})
 importers = [p for p in SRC.files() if p != "dnd/battle/stats.py"
              and any(a in imports_of(p) for a in ("stats", ".stats", "battle.stats"))]
-# Этап 50: дальность удара (motion.py) спрашивает числа юнита через is_enemy_unit —
-# тот же слой боя рядом с calcs. Дверь по-прежнему одна снаружи пакета боя.
-check("импортёр stats — фасад state и соседи calcs, motion (этапы 48, 50), больше никто",
-      importers == ["dnd/battle/calcs.py", "dnd/battle/motion.py", "dnd/state.py"],
+# Этап 51: применение боя (combat.py) спрашивает числа юнита и формулу через те же
+# stats — верхний слой пакета боя. Дверь по-прежнему одна снаружи пакета боя.
+check("импортёр stats — фасад state и соседи calcs, combat, motion (этапы 48, 50, 51), больше никто",
+      importers == ["dnd/battle/calcs.py", "dnd/battle/combat.py",
+                    "dnd/battle/motion.py", "dnd/state.py"],
       importers)
 
 print("\n=== C. связки вызовов: числа не дублируются в фасаде")
@@ -235,10 +236,13 @@ check("class_profile склоняет имя через слой слова (_yo
       "_yo" in SRC.calls_in("class_profile"), sorted(SRC.calls_in("class_profile")))
 
 print("\n=== D. граница механики: что осталось в state.py")
+# apply_unit_hp, attacks_view, player_speed и weapon_ammo уехали этапом 51 в
+# dnd/battle/combat.py (слой применения боя) — сторож формы переведён на новый дом
+# по уроку MEASUREMENTS 5.1.
 for name in ("apply_unit_hp", "attacks_view",
              "player_speed", "weapon_ammo"):
-    check("«%s» остался в dnd/state.py" % name,
-          SRC.module_of(name) == "dnd/state.py", SRC.module_of(name))
+    check("«%s» живёт в dnd/battle/combat.py (перенос этапа 51)" % name,
+          SRC.module_of(name) == "dnd/battle/combat.py", SRC.module_of(name))
 # player_ranged и can_attack уехали этапом 50 в dnd/battle/motion.py (слой движения) —
 # сторож формы переведён на новый дом по уроку MEASUREMENTS 5.1.
 for name in ("player_ranged", "can_attack"):

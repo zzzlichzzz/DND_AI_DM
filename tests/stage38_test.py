@@ -112,8 +112,11 @@ MOVED = {
 # эффектов, и проверка ниже подтверждает новый дом, а не молчит о нём. roll_damage
 # уехал этапом 47 в dnd/battle/stats.py — сторож формы переведён на новый дом
 # по уроку MEASUREMENTS 5.1.
-STAYED = ["cast_spell", "sync_derived", "area_cells",
-          "units_in_area", "action_budget", "attacks_view"]
+STAYED = ["cast_spell", "sync_derived"]
+# Площадь и действия (area_cells, units_in_area, action_budget) и витрина атак
+# (attacks_view) уехали этапом 51 в dnd/battle/combat.py — слой применения боя
+# к карте; сторож формы переведён на новый дом по уроку MEASUREMENTS 5.1.
+MOVED_TO_COMBAT = ["area_cells", "units_in_area", "action_budget", "attacks_view"]
 
 
 print("=== A. фасад state.py ведёт к пакету заклинаний")
@@ -250,6 +253,9 @@ print("\n=== D. граница механики: что осталось в со
 for name in STAYED:
     check(f"«{name}» остался в dnd/state.py", SRC.module_of(name) == "dnd/state.py",
           SRC.module_of(name))
+for name in MOVED_TO_COMBAT:
+    check(f"«{name}» живёт в dnd/battle/combat.py (перенос этапа 51)",
+          SRC.module_of(name) == "dnd/battle/combat.py", SRC.module_of(name))
 # Этап 47: roll_damage переехал в dnd/battle/stats.py вместе с боевыми числами юнита.
 check("roll_damage живёт в dnd/battle/stats.py (перенос этапа 47)",
       SRC.module_of("roll_damage") == "dnd/battle/stats.py", SRC.module_of("roll_damage"))

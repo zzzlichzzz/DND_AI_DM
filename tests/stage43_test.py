@@ -205,18 +205,21 @@ check("применение характеристик и сборка сейв�
       all(p == "dnd/state.py" for p in stayed_home.values()), stayed_home)
 importers = [p for p in SRC.files() if p != "dnd/vitals.py"
              and "vitals" in imports_of(p)]
-check("импортёры vitals — state.py, стоящий НАД ним gear и слои боя (этапы 47-49)",
-      importers == ["dnd/battle/calcs.py", "dnd/battle/rounds.py",
+# Этап 51: применение боя (combat.py) читает чищенные характеристики через
+# clean_stats — ещё один верхний слой боя поверх карточки, как gear.
+check("импортёры vitals — state.py, стоящий НАД ним gear и слои боя (этапы 47-51)",
+      importers == ["dnd/battle/calcs.py", "dnd/battle/combat.py",
+                    "dnd/battle/rounds.py",
                     "dnd/battle/stats.py", "dnd/gear.py", "dnd/state.py"], importers)
 below = [p for p in SRC.files()
          if p not in ("dnd/state.py", "dnd/vitals.py", "dnd/gear.py",
                       "dnd/battle/stats.py", "dnd/battle/calcs.py",
-                      "dnd/battle/rounds.py")
+                      "dnd/battle/rounds.py", "dnd/battle/combat.py")
          and "vitals" in imports_of(p)]
-# Этап 47-49: stats.py переводит карточку в боевые числа, calcs.py считает бонус
-# урона через ability_mod, rounds.py — средний модификатор Ловкости для инициативы
-# — все законно читают карточку, как и gear. Никто другой в пакет боя карточку не
-# тянет — список закрытый.
+# Этап 47-51: stats.py переводит карточку в боевые числа, calcs.py считает бонус
+# урона через ability_mod, rounds.py — средний модификатор Ловкости для инициативы,
+# combat.py — скорость под доспех через clean_stats: все законно читают карточку,
+# как и gear. Никто другой в пакет боя карточку не тянет — список закрытый.
 check("ни один другой модуль карточку не импортирует", not below, below)
 
 print("=== B. слой: вниз только rules, наверх никто")

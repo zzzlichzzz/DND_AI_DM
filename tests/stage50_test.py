@@ -140,8 +140,10 @@ check("дом каждого имени — dnd/battle/motion.py",
       all(SRC.module_of(n) == "dnd/battle/motion.py" for n in ROSTER))
 importers = [p for p in SRC.files()
              if any(a in imports_of(p) for a in ("motion", ".motion", "battle.motion"))]
-check("motion импортирует только dnd/state.py (фасад)",
-      importers == ["dnd/state.py"], importers)
+# Этап 51: верхний слой боя (combat.py) спрашивает дальность атаки у motion — свой
+# же пакет. Снаружи пакета дверь по-прежнему одна — фасад state.
+check("motion импортирует только state.py (фасад) и верхний слой боя (combat)",
+      importers == ["dnd/battle/combat.py", "dnd/state.py"], importers)
 
 print("\n=== B. слой")
 deps = inside_only("dnd/battle/motion.py")
@@ -207,10 +209,14 @@ check("мёртвый хвост bfs_path переехал дословно",
       "bonus_shield = any" in SRC.source("dnd/battle/motion.py"))
 
 print("\n=== D. граница: что осталось в state.py")
-for name in ("weapon_ammo", "player_speed", "attacks_view", "apply_unit_hp",
-             "sync_derived"):
-    check("«%s» остался в dnd/state.py" % name,
-          SRC.module_of(name) == "dnd/state.py", SRC.module_of(name))
+# weapon_ammo, player_speed, attacks_view и apply_unit_hp уехали этапом 51 в
+# dnd/battle/combat.py (слой применения боя) — сторож формы переведён на новый дом
+# по уроку MEASUREMENTS 5.1.
+for name in ("weapon_ammo", "player_speed", "attacks_view", "apply_unit_hp"):
+    check("«%s» живёт в dnd/battle/combat.py (перенос этапа 51)" % name,
+          SRC.module_of(name) == "dnd/battle/combat.py", SRC.module_of(name))
+check("«sync_derived» остался в dnd/state.py",
+      SRC.module_of("sync_derived") == "dnd/state.py", SRC.module_of("sync_derived"))
 facade = set()
 for node in ast.walk(SRC.tree("dnd/state.py")):
     if isinstance(node, ast.Assign) and len(node.targets) == 1 \

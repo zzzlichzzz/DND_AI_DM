@@ -130,8 +130,10 @@ check("дом каждого имени — dnd/battle/calcs.py",
       all(SRC.module_of(n) == "dnd/battle/calcs.py" for n in ROSTER))
 importers = [p for p in SRC.files()
              if any(a in imports_of(p) for a in ("calcs", ".calcs", "battle.calcs"))]
-check("calcs импортирует только dnd/state.py (фасад)",
-      importers == ["dnd/state.py"], importers)
+# Этап 51: верхний слой боя (combat.py) спрашивает бонус попадания у calcs — свой
+# же пакет. Снаружи пакета дверь по-прежнему одна — фасад state.
+check("calcs импортирует только state.py (фасад) и верхний слой боя (combat)",
+      importers == ["dnd/battle/combat.py", "dnd/state.py"], importers)
 
 print("\n=== B. слой")
 deps = inside_only("dnd/battle/calcs.py")
@@ -173,18 +175,21 @@ check("resolve_attack не щупает поле и состояние",
       not {"can_attack", "attacks_view", "unit_wound_word"} & SRC.calls_in("resolve_attack"))
 
 print("\n=== D. граница: что осталось в state.py")
+# attacks_view, weapon_ammo, apply_unit_hp и player_speed уехали этапом 51 в
+# dnd/battle/combat.py (слой применения боя) — сторож формы переведён на новый дом
+# по уроку MEASUREMENTS 5.1.
 for name in ("attacks_view", "weapon_ammo",
              "apply_unit_hp", "player_speed"):
-    check("«%s» остался в dnd/state.py" % name,
-          SRC.module_of(name) == "dnd/state.py", SRC.module_of(name))
+    check("«%s» живёт в dnd/battle/combat.py (перенос этапа 51)" % name,
+          SRC.module_of(name) == "dnd/battle/combat.py", SRC.module_of(name))
 # can_attack, attack_reach и player_ranged уехали этапом 50 в dnd/battle/motion.py
 # (слой движения) — сторож формы переведён на новый дом по уроку MEASUREMENTS 5.1.
 for name in ("can_attack", "attack_reach", "player_ranged"):
     check("«%s» живёт в dnd/battle/motion.py (перенос этапа 50)" % name,
           SRC.module_of(name) == "dnd/battle/motion.py", SRC.module_of(name))
-check("UNARMED_NAME и вид урона остались там же, где витрина атак",
-      SRC.module_of("UNARMED_NAME") == "dnd/state.py"
-      and SRC.module_of("UNARMED_DAMAGE_KIND") == "dnd/state.py",
+check("UNARMED_NAME и вид урона остались там же, где витрина атак (combat.py)",
+      SRC.module_of("UNARMED_NAME") == "dnd/battle/combat.py"
+      and SRC.module_of("UNARMED_DAMAGE_KIND") == "dnd/battle/combat.py",
       (SRC.module_of("UNARMED_NAME"), SRC.module_of("UNARMED_DAMAGE_KIND")))
 
 print("\n=== E. поведение через фасад (эталон этапа 48)")

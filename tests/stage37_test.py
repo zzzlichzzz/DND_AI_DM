@@ -110,8 +110,11 @@ MOVED = ["ROLE_MELEE", "ROLE_RANGED", "_ROLE_SYNONYMS", "ENEMY_TIERS", "DEFAULT_
 # unit_loot_source, clean_unit_combat, LOOT_SOURCES) уехали этапом 47 в
 # dnd/battle/stats.py — сторож формы переведён на новый дом по уроку MEASUREMENTS 5.1.
 STAYED = ["loot_pool", "roll_loot", "clean_fallen",
-          "LOOT_MAX_FALLEN", "LOOT_ITEMS_MAX", "LOOT_COIN", "LOOT_KIT_CHANCE",
+          "LOOT_ITEMS_MAX", "LOOT_COIN", "LOOT_KIT_CHANCE",
           "LOOT_GOLD_CHANCE"]
+# LOOT_MAX_FALLEN уехал этапом 51 в dnd/battle/combat.py вместе с apply_unit_hp —
+# единственным писателем списка fallen. Остальная добыча (пул, раскладка, чистка)
+# по-прежнему в state.py.
 
 
 print("=== A. фасад state.py ведёт к перенесённому модулю")
@@ -245,6 +248,11 @@ print("\n=== D. граница механики и ветки импорта")
 for name in STAYED:
     check(f"«{name}» остался в state.py",
           SRC.module_of(name) == "dnd/state.py", SRC.module_of(name))
+# LOOT_MAX_FALLEN — потолок записей fallen: этапом 51 уехал к их единственному
+# писателю apply_unit_hp в dnd/battle/combat.py (перенос этапа 51).
+check("LOOT_MAX_FALLEN живёт в dnd/battle/combat.py (перенос этапа 51)",
+      SRC.module_of("LOOT_MAX_FALLEN") == "dnd/battle/combat.py",
+      SRC.module_of("LOOT_MAX_FALLEN"))
 # Числа юнита с этапа 47 живут в боевом слое: их дом — dnd/battle/stats.py.
 for name in ("enemy_stats", "unit_undead", "unit_nature", "unit_kit",
              "unit_loot_source", "clean_unit_combat", "LOOT_SOURCES"):

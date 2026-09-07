@@ -151,8 +151,9 @@ ROSTER = BAG_NAMES + ["armor_class", "match_inventory"]
 # по уроку MEASUREMENTS 5.1.
 # player_ranged уехал этапом 50 в dnd/battle/motion.py (дальность игрока) — сторож
 # формы переведён на новый дом тем же уроком 5.1.
-STAYED = ["apply_items", "spend_item", "use_inventory", "normalize",
-          "player_speed", "weapon_ammo", "attacks_view"]
+# player_speed, weapon_ammo и attacks_view уехали этапом 51 в dnd/battle/combat.py —
+# слой применения боя читает снаряжение, как движение. Их сторож — home-check ниже.
+STAYED = ["apply_items", "spend_item", "use_inventory", "normalize"]
 
 SERVER_MODULE = "dnd/server.py"
 
@@ -186,9 +187,10 @@ check("фасад присваиванием ровно для всех 23 им�
 importers = [f for f in SRC.files() if f != "dnd/gear.py" and
              any(a in imports_of(f) for a in ("gear", ".gear"))
              and f not in ("dnd/state.py", "dnd/battle/stats.py",
-                           "dnd/battle/motion.py")]
+                           "dnd/battle/motion.py", "dnd/battle/combat.py")]
 # Этап 47: боевые числа юнита (stats.py) читают снаряжение, как и state.py, — тот же
 # слой поверх gear. Этап 50: дальность игрока (motion.py) читает снаряжение тоже.
+# Этап 51: применение боя (combat.py) читает сумку и надетое тоже.
 # Дальше вниз снаряжение не уходит, список закрытый.
 check("импортёры gear — только state.py и слои боя чтения чисел", not importers, importers)
 stay_home = {n: SRC.module_of(n) for n in STAYED}
@@ -249,10 +251,13 @@ check("gear.py не зовёт ни кошелёк, ни набор, ни тра
 outside = sorted((readers_of("armor_class") | readers_of("worn_info")) - set(ROSTER) - {"<модуль dnd/gear.py>"})
 # Этап 50: дальность игрока (player_ranged) читает worn_info из motion.py — новый
 # читатель снаряжения на том же слое боя, список разрешённых пополнен его адресом.
+# Этап 51: применение боя (apply_unit_hp, attacks_view, weapon_ammo, player_speed)
+# читает снаряжение из combat.py — тот же верхний слой пакета боя.
 check("вне gear.py снаряжение читают только state.py, server.py и их функции",
       all(x in ("<модуль dnd/server.py>", "<модуль dnd/state.py>",
                 "<модуль dnd/battle/stats.py>",
-                "<модуль dnd/battle/motion.py>") or
+                "<модуль dnd/battle/motion.py>",
+                "<модуль dnd/battle/combat.py>") or
           x in {"attack_weapon", "attacks_view", "player_ranged", "player_speed",
                 "unit_damage_formula", "weapon_ammo", "gear_report", "state_for", "unit_ac"}
           for x in outside), outside)

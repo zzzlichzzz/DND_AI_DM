@@ -371,11 +371,14 @@ for name in ("unit_damage_formula", "weapon_stat", "damage_bonus", "unit_attack_
                 if isinstance(n, ast.FunctionDef) and n.name == name)
     args = [arg.arg for arg in node.args.args]
     check(f"{name} принимает признак unarmed", "unarmed" in args, args)
-# Витрина оружия живёт в состоянии и зовётся сервером один раз. Витрина заклинаний
+# Витрина оружия живёт в слое боя и зовётся сервером один раз. Витрина заклинаний
 # (spellbook_view), рядом с которой она когда-то стояла, уехала этапом 38 в
 # dnd/content/spells/reading.py: она отвечает по книге, а эта считает по карточке бойца.
-check("attacks_view объявлен в состоянии, а не в сервере",
-      "def attacks_view" in state_source and "def attacks_view" not in server_source)
+# С этапа 51 витрина — в dnd/battle/combat.py (слой применения боя), куда переехали
+# её соседи weapon_ammo и player_speed; state.py держит только фасад.
+combat_source = SRC.source("dnd/battle/combat.py")
+check("attacks_view объявлен в слое боя, а не в сервере",
+      "def attacks_view" in combat_source and "def attacks_view" not in server_source)
 check("и зовётся из сервера один раз",
       server_source.count("attacks_view(me)") == 1
       and server_source.count("attacks_view") == 3,  # импорт ×2 + вызов

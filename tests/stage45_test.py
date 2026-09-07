@@ -142,8 +142,9 @@ ROSTER = [
 ]
 # enemy_stats и roll_damage уехали этапом 47 в dnd/battle/stats.py — сторож формы
 # переведён на новый дом по уроку MEASUREMENTS 5.1.
-STAYED = ["apply_unit_hp",
-          "attacks_view", "apply_map_block", "normalize", "clean_battle"]
+# apply_unit_hp и attacks_view уехали этапом 51 в dnd/battle/combat.py — сторож
+# формы переведён на новый дом по уроку MEASUREMENTS 5.1.
+STAYED = ["apply_map_block", "normalize", "clean_battle"]
 
 print("=== A. состав модуля и фасад")
 names = top_names("dnd/battle/intent.py")
@@ -214,6 +215,10 @@ for name in ("enemy_stats", "roll_damage"):
 for name in ("attack_hit_bonus", "damage_bonus", "resolve_attack"):
     check(f"«{name}» живёт в dnd/battle/calcs.py (перенос этапа 48)",
           SRC.module_of(name) == "dnd/battle/calcs.py", SRC.module_of(name))
+# Применение боя с этапа 51 — верхний слой того же пакета (dnd/battle/combat.py).
+for name in ("apply_unit_hp", "attacks_view"):
+    check(f"«{name}» живёт в dnd/battle/combat.py (перенос этапа 51)",
+          SRC.module_of(name) == "dnd/battle/combat.py", SRC.module_of(name))
 
 print("=== B. слой")
 deps = inside_only("dnd/battle/intent.py")
