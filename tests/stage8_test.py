@@ -22,7 +22,7 @@ import sys
 import tempfile
 
 ROOT = r"D:\vajno\Godot\DND"
-sys.path.insert(0, ROOT)
+sys.path[:0] = [ROOT, os.path.join(ROOT, "tests")]
 TMP = tempfile.mkdtemp(prefix="dnd_stage8_")
 os.environ["DND_SAVE"] = os.path.join(TMP, "save.json")
 os.environ["DND_SECRETS"] = os.path.join(TMP, "no-key.json")
@@ -30,6 +30,7 @@ os.environ["DND_SECRETS"] = os.path.join(TMP, "no-key.json")
 from dnd import parse as PA, prompt as P, state as S  # noqa: E402
 from dnd.parse import parse_scene  # noqa: E402
 from dnd.server import GameServer, HELP_TEXT  # noqa: E402
+from _sources import SRC  # noqa: E402
 
 bad = []
 
@@ -363,10 +364,7 @@ print("\n=== J. единственный путь изменения сумки"
 # всех пределов сразу. Поведение здесь молчит до первой полной сумки, поэтому проверяем
 # исходники. Разбор через ast, а не поиском подстроки: комментарии не должны срабатывать.
 offenders = []
-for module in ("server.py", "prompt.py", "google_backend.py"):
-    path = os.path.join(ROOT, "dnd", module)
-    with open(path, encoding="utf-8") as handle:
-        tree = ast.parse(handle.read(), filename=module)
+for module, tree in SRC.trees():
     for node in ast.walk(tree):
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
             continue
