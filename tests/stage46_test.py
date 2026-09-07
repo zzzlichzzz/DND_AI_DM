@@ -153,7 +153,8 @@ ROSTER = BAG_NAMES + ["armor_class", "match_inventory"]
 # формы переведён на новый дом тем же уроком 5.1.
 # player_speed, weapon_ammo и attacks_view уехали этапом 51 в dnd/battle/combat.py —
 # слой применения боя читает снаряжение, как движение. Их сторож — home-check ниже.
-STAYED = ["apply_items", "spend_item", "use_inventory", "normalize"]
+STAYED = ["normalize"]
+INVENTORY_MOVED = ["apply_items", "spend_item", "use_inventory"]
 
 SERVER_MODULE = "dnd/server.py"
 
@@ -186,7 +187,7 @@ check("фасад присваиванием ровно для всех 23 им�
       sorted(set(ROSTER) - facade_names))
 importers = [f for f in SRC.files() if f != "dnd/gear.py" and
              any(a in imports_of(f) for a in ("gear", ".gear"))
-             and f not in ("dnd/state.py", "dnd/battle/stats.py",
+             and f not in ("dnd/state.py", "dnd/inventory.py", "dnd/battle/stats.py",
                            "dnd/battle/motion.py", "dnd/battle/combat.py")]
 # Этап 47: боевые числа юнита (stats.py) читают снаряжение, как и state.py, — тот же
 # слой поверх gear. Этап 50: дальность игрока (motion.py) читает снаряжение тоже.
@@ -195,7 +196,10 @@ importers = [f for f in SRC.files() if f != "dnd/gear.py" and
 check("импортёры gear — только state.py и слои боя чтения чисел", not importers, importers)
 stay_home = {n: SRC.module_of(n) for n in STAYED}
 check("набор, трата и применение предмета остались в state.py",
-      all(v == "dnd/state.py" for v in stay_home.values()), stay_home)
+       all(v == "dnd/state.py" for v in stay_home.values()), stay_home)
+check("набор, трата и применение предмета уехали в inventory.py",
+      all(SRC.module_of(n) == "dnd/inventory.py" for n in INVENTORY_MOVED),
+      {n: SRC.module_of(n) for n in INVENTORY_MOVED})
 check("числа юнита читают снаряжение с нового места",
       SRC.module_of("unit_ac") == "dnd/battle/stats.py", SRC.module_of("unit_ac"))
 

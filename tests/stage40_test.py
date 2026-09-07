@@ -146,8 +146,9 @@ MOVED = MOVED_CONSTS + MOVED_FUNCS
 # Осталось в state.py: всё, что правит КАРТОЧКУ, плюс сборка сейва целиком.
 # clean_inventory уехал этапом 46 в dnd/gear.py (сумка и надетое) — сторож формы
 # переведён на новый дом по уроку MEASUREMENTS 5.1, а не выключен.
-STAYED = ["apply_items", "normalize"]
+STAYED = ["normalize"]
 WALLET_MOVED = ["grant_gold", "spend_gold", "split_gold"]
+INVENTORY_MOVED = ["apply_items"]
 
 
 print("=== A. фасад state.py ведёт в dnd/trade.py")
@@ -285,6 +286,9 @@ for name in STAYED:
           SRC.module_of(name))
 for name in WALLET_MOVED:
     check(f"«{name}» уехал в dnd/wallet.py", SRC.module_of(name) == "dnd/wallet.py",
+          SRC.module_of(name))
+for name in INVENTORY_MOVED:
+    check(f"«{name}» уехал в dnd/inventory.py", SRC.module_of(name) == "dnd/inventory.py",
           SRC.module_of(name))
 check("поле gold правят ровно три места",
       SRC.writers_of("gold") == {"grant_gold", "spend_gold", "normalize"},

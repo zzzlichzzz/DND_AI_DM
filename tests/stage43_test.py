@@ -210,9 +210,10 @@ importers = [p for p in SRC.files() if p != "dnd/vitals.py"
 check("импортёры vitals — state.py, стоящий НАД ним gear и слои боя (этапы 47-51)",
       importers == ["dnd/battle/calcs.py", "dnd/battle/combat.py",
                     "dnd/battle/rounds.py",
-                    "dnd/battle/stats.py", "dnd/gear.py", "dnd/state.py"], importers)
+                    "dnd/battle/stats.py", "dnd/gear.py", "dnd/inventory.py",
+                    "dnd/state.py"], importers)
 below = [p for p in SRC.files()
-         if p not in ("dnd/state.py", "dnd/vitals.py", "dnd/gear.py",
+         if p not in ("dnd/state.py", "dnd/vitals.py", "dnd/gear.py", "dnd/inventory.py",
                       "dnd/battle/stats.py", "dnd/battle/calcs.py",
                       "dnd/battle/rounds.py", "dnd/battle/combat.py")
          and "vitals" in imports_of(p)]
@@ -302,7 +303,7 @@ state_readers -= {"dnd/vitals.py"}
 check("вне vitals.py карточку читают только state.py, gear, слои боя (этапы 47-50) и server.py",
       state_readers <= {"dnd/state.py", "dnd/gear.py", "dnd/battle/stats.py",
                         "dnd/battle/calcs.py", "dnd/battle/rounds.py",
-                        "dnd/battle/motion.py",
+                        "dnd/battle/motion.py", "dnd/inventory.py",
                         SERVER_MODULE}, state_readers)
 check("поле gold карточки по-прежнему пишут только grant_gold, spend_gold и normalize",
       SRC.writers_of("gold") == {"grant_gold", "spend_gold", "normalize"},
