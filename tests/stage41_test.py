@@ -17,9 +17,9 @@
 причине, что у dnd/money.py (этап 39): одна дверь вниз, к слову.
 
 ГРАНИЦА. Уехало всё, что отвечает «что записано, кто это знает и одно ли это с прежней
-записью». Осталось в state.py: normalize (пишет поле state["knowledge"] и режет его по
-пределу при сборке сейва) и ВСЯ ШКАЛА СОБЫТИЙ — clean_events, trim_events, _migrate_digest
-с их пределами. Событие отвечает на другой вопрос: «что случилось и когда», у него свой
+записью». В state.py остался normalize (пишет поле state["knowledge"] и режет его по
+пределу при сборке сейва), а шкала событий этапом 58 вынесена в dnd/events.py.
+Событие отвечает на другой вопрос: «что случилось и когда», у него свой
 бюджет символов (digest_max_chars) и своя миграция старого сейва. Механику выбирают по
 вопросу, а не по соседству в файле — то же правило, что развело кошелёк и цены на этапах
 39-40.
@@ -197,9 +197,8 @@ MOVED_CONSTS = ["KNOWLEDGE_LIMIT", "FACT_CHARS", "FACT_WORD_MIN", "FACT_STEM",
                 "FACT_WORDS_FOR_FUZZY"]
 MOVED_FUNCS = ["_trim_fact", "clean_knowledge", "_fact_stems", "_same_fact", "merge_knowledge",
                "knowledge_for"]
-# Осталось в state.py: сборка сейва целиком и ШКАЛА СОБЫТИЙ со своими пределами.
-STAYED = ["normalize", "clean_events", "trim_events", "_migrate_digest", "EVENTS_LIMIT",
-          "EVENT_CHARS", "EVENT_ASK_CHARS"]
+# В state.py осталась сборка сейва; шкала событий этапом 58 получила отдельный дом.
+STAYED = ["normalize"]
 
 print("=== A. состав модуля и фасад state.py")
 names = top_names("dnd/journal.py")
@@ -236,7 +235,7 @@ collisions = sorted(set(names) & (state_declared - set(MOVED)))
 check("ни одно имя журнала не двойник имени из state.py", not collisions, collisions)
 stayed_home = {name: SRC.module_of(name) for name in STAYED
                if SRC.module_of(name) != "dnd/state.py"}
-check("сборка сейва и вся шкала событий остались в state.py", not stayed_home, stayed_home)
+check("сборка сейва осталась в state.py", not stayed_home, stayed_home)
 importers = sorted(path for path in SRC.files()
                    if any(name.endswith("journal") for name in imports_of(path))
                    and path != "dnd/journal.py")
