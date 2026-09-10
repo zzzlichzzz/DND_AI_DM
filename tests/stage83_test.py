@@ -71,7 +71,9 @@ check("старый сейв получает пустые владения и �
 prompt = C.choice_prompt(mage)
 check("проекция содержит стабильные id, подписи и число выбора",
       prompt["id"] == C.CHOICE_CLASS_SKILLS and prompt["choose"] == 2
-      and all({"id", "label", "stat"} <= set(option) for option in prompt["options"]), prompt)
+      and all({"id", "label", "stat", "description"} <= set(option)
+              for option in prompt["options"])
+      and all(option["description"].strip() for option in prompt["options"]), prompt)
 check("фасад state тождествен владельцу",
       S.apply_choice is C.apply_choice and S.choice_prompt is C.choice_prompt)
 

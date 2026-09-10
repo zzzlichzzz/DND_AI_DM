@@ -317,9 +317,11 @@ clear()
 client.handle(state_message(
     class_actions=[{"id": "second_wind", "label": "Второе дыхание",
                     "command": "/feature second_wind", "available": True}],
-    choice_prompt={"id": "fighting_style", "choose": 1,
-                   "options": [{"id": "defense", "label": "Защита",
-                                "description": "+1 КД в доспехе"}]}))
+    choice_prompt={"id": "class_skills", "choose": 2,
+                   "options": [{"id": "medicine", "label": "Медицина", "stat": "МДР",
+                                 "description": "Оказать первую помощь и определить состояние существа."},
+                               {"id": "insight", "label": "Проницательность", "stat": "МДР",
+                                "description": "Понять намерения, эмоции и распознать ложь."}]}))
 client.show_tab("скиллы")
 root.update()
 buttons = {button.cget("text"): button for button in buttons_of(client.skills_body)}
@@ -329,18 +331,42 @@ check("вкладка показывает переход к выбору и к�
 check("окно выбора открылось автоматически",
       client.choice_window is not None and client.choice_window.top.winfo_exists(),
       client.choice_window)
-client.choice_window.vars["defense"].set(1)
+choice_labels = labels_of(client.choice_window.top)
+choice_options = []
+
+def collect_choice_options(widget):
+    for child in widget.winfo_children():
+        if isinstance(child, tk.Checkbutton):
+            choice_options.append(child.cget("text"))
+        collect_choice_options(child)
+
+collect_choice_options(client.choice_window.top)
+check("окно объясняет варианты и характеристику навыка",
+      any("Медицина (МДР)" in text and "Оказать первую помощь" in text
+          for text in choice_options)
+      and any("Проницательность (МДР)" in text and "распознать ложь" in text
+              for text in choice_options), choice_options)
+client.choice_window.vars["medicine"].set(1)
+client.choice_window.vars["insight"].set(1)
 client.choice_window.submit()
 buttons["Второе дыхание"].invoke()
 root.update()
 check("окно и кнопка отправляют только готовые серверные команды",
-      commands() == ["/choose fighting_style defense", "/feature second_wind"], commands())
+      commands() == ["/choose class_skills medicine insight", "/feature second_wind"], commands())
 client.handle(state_message(class_actions=[]))
 root.update()
 check("выполненный выбор закрывает окно", client.choice_window is None,
       client.choice_window)
 
-print("\n=== K. версия протокола совпадает с серверной")
+print("\n=== K. карточка явно показывает уровень и опыт")
+client.handle(state_message())
+root.update()
+player_labels = labels_of(client.players)
+check("уровень и опыт видны без открытия редактора",
+      any("уровень 3" in text and "опыт 0" in text for text in player_labels),
+      player_labels)
+
+print("\n=== L. версия протокола совпадает с серверной")
 from dnd.server import PROTO_VERSION  # noqa: E402
 check("клиент и сервер говорят на одном протоколе",
       UI.CLIENT_PROTO == PROTO_VERSION == 26, (UI.CLIENT_PROTO, PROTO_VERSION))

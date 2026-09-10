@@ -876,13 +876,18 @@ class ChoiceWindow:
             variable = tk.IntVar(value=0)
             self.vars[option_id] = variable
             label = str(option.get("label") or option_id)
-            description = str(option.get("description") or option.get("stat") or "")
-            text = label + (f"\n{description}" if description else "")
-            tk.Checkbutton(choices, text=text, variable=variable, anchor="w", justify="left",
-                           wraplength=420, bg="#20252f", fg="#f4f1ea",
-                           selectcolor="#2d3440", activebackground="#20252f",
-                           activeforeground="#f4f1ea", font=("Segoe UI", 10)).pack(
-                               fill="x", pady=3)
+            stat = str(option.get("stat") or "")
+            description = str(option.get("description") or "")
+            suffix = f" ({stat})" if stat else ""
+            text = label + suffix + (f"\n{description}" if description else "")
+            check = tk.Checkbutton(choices, text=text, variable=variable, anchor="w",
+                                   justify="left", wraplength=420, bg="#20252f",
+                                   fg="#f4f1ea", selectcolor="#2d3440",
+                                   activebackground="#20252f", activeforeground="#f4f1ea",
+                                   font=("Segoe UI", 10))
+            check.pack(fill="x", pady=3)
+            if description:
+                Tooltip(check, f"{label}{suffix}\n{description}")
         self.status = tk.Label(self.body, text="", fg="#d5a85b", bg="#171a21",
                                anchor="w", font=("Segoe UI", 9))
         self.status.pack(fill="x", pady=(10, 4))
@@ -3446,6 +3451,8 @@ class DndClient:
             # выглядеть как до этапа 10, пока классом никто не занял. КД приходит
             # от сервера (10 + Ловкость + щит) уже посчитанным.
             klass = str(player.get("class_name") or "").strip()
+            level = max(1, int(player.get("level") or 1))
+            xp = max(0, int(player.get("xp") or 0))
             ac = player.get("ac")
             ac_part = f" · КД {ac}" if isinstance(ac, int) and not isinstance(ac, bool) else ""
             # Ресурс способностей стоит В ОДНОЙ строке с здоровьем: это второй счётчик,
@@ -3465,6 +3472,9 @@ class DndClient:
                      justify="left", anchor="w", wraplength=200,
                      fg="#e0555f" if dying else "#f4f1ea", bg="#20252f",
                      font=("Segoe UI", 10, "bold")).pack(fill="x")
+            tk.Label(card, text=f"уровень {level} · опыт {xp}", justify="left",
+                     anchor="w", fg="#aeb6c5", bg="#20252f",
+                     font=("Segoe UI", 8, "bold")).pack(fill="x")
             # Заклинания остаются В КЛИЕНТЕ и в state — модель их не видит (решение
             # пользователя): она получает готовый факт применения, а не список, который
             # на поздних уровнях занимал бы десятки строк промпта.
