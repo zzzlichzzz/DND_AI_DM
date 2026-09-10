@@ -10,10 +10,10 @@ def check(name, cond, extra=""):
     print(("  OK  " if cond else "  FAIL ") + name + ("   " + str(extra) if extra else ""))
     if not cond: bad.append(name)
 
-ROSTER = ["apply_stats", "set_stat", "sync_derived", "cast_spell",
+ROSTER = ["level_for_xp", "grant_experience", "apply_stats", "set_stat", "sync_derived", "cast_spell",
           "spell_save_dc", "condition_line"]
 top = [n.name for n in SRC.tree("dnd/character.py").body if isinstance(n, ast.FunctionDef)]
-check("точный состав шести функций", top == ROSTER, top)
+check("точный состав карточного домена", top == ROSTER, top)
 check("тождество фасада", all(getattr(S, n) is getattr(character, n) for n in ROSTER))
 check("функции единственны в своём домене",
       all(SRC.module_of(n) == "dnd/character.py" for n in ROSTER))
@@ -30,13 +30,16 @@ imports = set()
 for n in ast.walk(SRC.tree("dnd/character.py")):
     if isinstance(n, ast.ImportFrom): imports.add("." * n.level + (n.module or ""))
     elif isinstance(n, ast.Import): imports.update(a.name for a in n.names)
-expected = {".", "rules", ".effects", "effects", ".vitals", "vitals",
+expected = {".", "rules", ".classes", "classes", ".effects", "effects", ".vitals", "vitals",
+            ".class_features", "class_features",
             ".battle.stats", "battle.stats", ".content.spells.mana", "content.spells.mana",
             ".content.spells.reading", "content.spells.reading"}
 check("закрытые зависимости направлены вниз", imports == expected, sorted(imports))
 check("нет зависимости вверх", not ({".state", "state", ".server", "server"} & imports))
 check("apply_stats и set_stat пересчитывают производные",
       "sync_derived" in SRC.calls_in("apply_stats") and "sync_derived" in SRC.calls_in("set_stat"))
+check("единый writer XP применяет уровень и производные",
+      {"level_for_xp", "sync_derived", "set_hp"} <= SRC.calls_in("grant_experience"))
 check("cast_spell использует проверку, бросок и эффекты",
       {"can_cast", "roll_damage", "add_condition"} <= SRC.calls_in("cast_spell"))
 check("корневая сборка сейва осталась в state.py",
@@ -57,7 +60,8 @@ mage = S.new_player(); mage["class_name"] = "волшебник"; mage["level"] 
 mage["stats"] = {code: 12 for code in rules.STAT_CODES}; S.sync_derived(mage, refill=True)
 spell = S.cast_spell(mage, "Мистический снаряд", roller=lambda sides: sides)
 check("заклинание списывает манну и бросает урон",
-      spell["ok"] and spell["damage"] > 0 and mage["mana"] == mage["mana_max"] - 1, spell)
+      spell["ok"] and spell["cost"] == 2 and spell["damage"] > 0
+      and mage["mana"] == mage["mana_max"] - 2, spell)
 dying = S.new_player(); dying["hp"] = 0
 check("строка состояния сохранена", "при смерти" in S.condition_line(dying))
 check("битые аргументы безопасны", S.spell_save_dc(None) == rules.SPELL_SAVE_BASE + rules.PROFICIENCY_BONUS)

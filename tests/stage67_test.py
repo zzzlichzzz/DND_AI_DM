@@ -12,7 +12,9 @@ from dnd.server_logic.action_economy import ActionEconomyMixin  # noqa: E402
 from _sources import SRC  # noqa: E402
 
 bad = []
-NAMES = ["action_refusal", "movement_left", "spend_action", "battle_stand",
+NAMES = ["action_used_count", "action_capacity", "can_spend_action",
+         "action_descriptions", "spend_bonus_action", "activate_action_surge",
+         "action_refusal", "movement_left", "spend_action", "battle_stand",
          "disengage_cmd", "provoked_attacks", "resolve_reactions"]
 
 

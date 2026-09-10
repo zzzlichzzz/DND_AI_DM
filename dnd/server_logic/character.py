@@ -4,21 +4,23 @@ try:
     from .. import rules
     from .contract import SHEET_COMMANDS
     from ..state import (_stat_code, PLAYER_TEXT_LIMITS, STATS_BAD_CODE,
-                         STATS_BAD_SET, STATS_BAD_VALUE, STATS_LOCKED,
-                         STATS_NO_OFFER, STATS_NOT_SAVED, ability_mod,
-                         apply_main_stats, apply_stats, class_profile,
-                         condition_line, conditions_line, inventory_line,
-                         mana_max_for_level, offer_stats, save_state, set_hp,
+                          STATS_BAD_SET, STATS_BAD_VALUE, STATS_LOCKED,
+                          STATS_NO_OFFER, STATS_NOT_SAVED, ability_mod,
+                          apply_main_stats, apply_stats, class_profile,
+                          condition_line, conditions_line, inventory_line,
+                          apply_choice, grant_experience, offer_stats, save_state,
+                          set_player_class, skill_label,
                          set_stat, stats_line)
 except ImportError:
     import rules
     from server_logic.contract import SHEET_COMMANDS
     from state import (_stat_code, PLAYER_TEXT_LIMITS, STATS_BAD_CODE,
-                       STATS_BAD_SET, STATS_BAD_VALUE, STATS_LOCKED,
-                       STATS_NO_OFFER, STATS_NOT_SAVED, ability_mod,
-                       apply_main_stats, apply_stats, class_profile,
-                       condition_line, conditions_line, inventory_line,
-                       mana_max_for_level, offer_stats, save_state, set_hp,
+                        STATS_BAD_SET, STATS_BAD_VALUE, STATS_LOCKED,
+                        STATS_NO_OFFER, STATS_NOT_SAVED, ability_mod,
+                        apply_main_stats, apply_stats, class_profile,
+                        condition_line, conditions_line, inventory_line,
+                        apply_choice, grant_experience, offer_stats, save_state,
+                        set_player_class, skill_label,
                        set_stat, stats_line)
 
 
@@ -36,7 +38,14 @@ class CharacterMixin:
             await self.send(writer, {"type": "system",
                                      "message": f"{label} сейчас: {player.get(field) or 'не задано'}"})
             return
-        player[field] = text
+        if field == "class_name":
+            result = set_player_class(player, text)
+            if not result["ok"]:
+                await self.send(writer, {"type": "error",
+                                         "message": "Поддерживаются классы: воин и волшебник."})
+                return
+        else:
+            player[field] = text
         # При смене класса выдаём стартовые заклинания профиля, если их ещё нет:
         # волшебник получает Свет/Снаряд/Щит, воин — ничего (приёмы позже).
         if field == "class_name":
@@ -47,6 +56,27 @@ class CharacterMixin:
         await self.send(writer, {"type": "system", "message": f"{label} обновлено."})
         # Карточки публичны и лежат в state, поэтому рассылки состояния достаточно.
         # Отдельного объявления не делаем: на старте игры это девять сообщений подряд.
+        await self.send_state()
+
+    async def choose_character(self, writer, name, argument):
+        """Применяет закрытый выбор создания или повышения уровня."""
+        player = self.state["players"].get(name)
+        if player is None:
+            await self.send(writer, {"type": "error", "message": "Тебя нет в списке игроков."})
+            return
+        parts = argument.split()
+        if len(parts) < 2:
+            await self.send(writer, {"type": "error",
+                                     "message": "Формат: /choose class_skills НАВЫК НАВЫК."})
+            return
+        result = apply_choice(player, parts[0], parts[1:])
+        if not result["ok"]:
+            await self.send(writer, {"type": "error",
+                                     "message": "Этот выбор недоступен или заполнен неверно."})
+            return
+        save_state(self.state)
+        labels = ", ".join(skill_label(skill) for skill in result["selected"])
+        await self.send(writer, {"type": "system", "message": f"Выбраны навыки: {labels}."})
         await self.send_state()
 
     def sheet_report(self, name):
@@ -66,7 +96,7 @@ class CharacterMixin:
                               for code in player.get("main_stats") or [])
             if mains:
                 lines.append(f"Основные характеристики: {mains} — к ним идёт бонус "
-                             f"мастерства +{rules.PROFICIENCY_BONUS}")
+                             f"мастерства +{rules.proficiency_bonus(player.get('level'))}")
         elif player.get("stat_offer"):
             offer = ", ".join(str(value) for value in sorted(player["stat_offer"], reverse=True))
             lines.append(f"Характеристики не разложены. Предложено: {offer}. "
@@ -223,7 +253,7 @@ class CharacterMixin:
         await self.send(writer, {"type": "system",
                                  "message": f"Основные характеристики: {mains}. К проверкам "
                                             f"по ним идёт бонус мастерства "
-                                            f"+{rules.PROFICIENCY_BONUS}."})
+                                            f"+{rules.proficiency_bonus(player.get('level'))}."})
 
     async def set_stat_cmd(self, writer, name, argument):
         """/setstat ИМЯ КОД ЧИСЛО — точечная правка хоста после сохранения набора.
@@ -319,29 +349,11 @@ class CharacterMixin:
             await self.send(writer, {"type": "error",
                                      "message": f"Игрока «{target}» нет в списке. Есть: {known}."})
             return
-        old_level = int(player.get("level") or 1)
-        player["xp"] = max(0, int(player.get("xp") or 0) + amount)
-        new_level = 1
-        for threshold in (300, 900, 2700, 6500, 14000, 23000, 34000):
-            if player["xp"] >= threshold:
-                new_level += 1
-        if new_level > old_level:
-            profile = class_profile(player.get("class_name"))
-            con_mod = ability_mod(player, "ТЕЛ")
-            hp_gain = profile["hp_per_level"] + con_mod
-            for level in range(old_level, new_level):
-                # Через set_hp: единственный путь в поле hp. База max_hp растёт
-                # отдельно (это не здоровье, а константа уровня), но текущее hp
-                # прибавляется через машину состояний.
-                player["max_hp"] = int(player.get("max_hp") or 1) + max(1, hp_gain)
-                result = set_hp(player, min(int(player.get("max_hp") or 1),
-                                              int(player.get("hp") or 0) + max(1, hp_gain)))
-            player["level"] = new_level
-            save_state(self.state)
-            await self.system(f"{target} достигает {new_level}-го уровня! "
-                              f"Максимум HP +{max(1, hp_gain)}, пул манны теперь "
-                              f"{mana_max_for_level(new_level)}.")
+        result = grant_experience(player, amount, allow_negative=True)
+        save_state(self.state)
+        if result["levels_gained"]:
+            await self.system(f"{target} достигает {result['level']}-го уровня! "
+                              f"Максимум HP +{result['hp_gained']}.")
         else:
-            save_state(self.state)
-            await self.system(f"{name} даёт {target} {amount} опыта.")
+            await self.system(f"{name} даёт {target} {result['added']} опыта.")
         await self.send_state()

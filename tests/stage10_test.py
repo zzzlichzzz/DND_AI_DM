@@ -297,15 +297,19 @@ async def scenario():
     srv.state["players"]["Аня"] = S.new_player()
 
     print("\n=== H. /class и /statroll")
+    await srv.handle(w, "Аня", {"command": "/class воин"})
+    card = srv.state["players"]["Аня"]
+    check("поддержанный класс записан канонически",
+          card["class_name"] == "воин", card)
+    check("выбор класса сначала предлагает навыки, затем стиль",
+          card["pending_choices"][:1] == [S.CHOICE_CLASS_SKILLS]
+          and S.CHOICE_FIGHTING_STYLE in card["pending_choices"], card)
     await srv.handle(w, "Аня", {"command": "/class плут"})
-    check("класс записан", srv.state["players"]["Аня"]["class_name"] == "плут",
-          srv.state["players"]["Аня"])
-    await srv.handle(w, "Аня", {"command": "/class " + "к" * 40})
-    check("класс обрезан до 24",
-          len(srv.state["players"]["Аня"]["class_name"]) == 24)
+    check("неподдержанный класс отклонён без мутации",
+          card["class_name"] == "воин" and w.last().get("type") == "error", w.last())
     await srv.handle(w, "Аня", {"command": "/class"})
-    check("пустой /class показывает текущее", "плут" not in w.last()["message"]
-          or "Класс сейчас" in w.last()["message"], w.last())
+    check("пустой /class показывает текущее",
+          "Класс сейчас: воин" in w.last()["message"], w.last())
     check("набор уже лежит после входа (кидается при подключении)",
           isinstance(srv.state["players"]["Аня"].get("stat_offer"), list))
     srv.state["players"]["Аня"]["stat_offer"] = []

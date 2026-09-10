@@ -137,6 +137,60 @@ async def main():
         check("второй игрок виден первому", any("Боря" in x.get("message", "") for x in msgs_a), msgs_a)
         await b.drain_msgs()
 
+        # Создание персонажа: обязательный выбор навыков проходит через тот же TCP.
+        await a.cmd("/class воин")
+        ma = await a.drain_msgs()
+        class_state = next((x["state"] for x in reversed(ma)
+                            if x.get("type") == "state"), {})
+        check("TCP: выбор класса прислал приватное предложение навыков",
+              class_state.get("choice_prompt", {}).get("id") == "class_skills",
+              ma)
+        await a.cmd("/choose class_skills athletics perception")
+        ma = await a.drain_msgs()
+        chosen_state = next((x["state"] for x in reversed(ma)
+                             if x.get("type") == "state"), {})
+        check("TCP: навыки сохранены закрытыми id",
+              chosen_state.get("players", {}).get("Аня", {}).get("skill_proficiencies")
+              == ["athletics", "perception"], ma)
+        check("TCP: после навыков сервер предлагает следующий выбор",
+              chosen_state.get("choice_prompt", {}).get("id") == "fighting_style",
+              chosen_state.get("choice_prompt"))
+        await a.cmd("/choose fighting_style defense")
+        ma = await a.drain_msgs()
+        style_state = next((x["state"] for x in reversed(ma)
+                            if x.get("type") == "state"), {})
+        check("TCP: стиль воина завершает обязательные выборы",
+              style_state.get("choice_prompt") == {}
+              and style_state.get("players", {}).get("Аня", {}).get("fighting_style")
+              == "defense", style_state.get("choice_prompt"))
+        saved = state_mod.load_state()
+        check("TCP: класс, навыки и стиль пережили сохранение",
+              saved["players"]["Аня"]["class_name"] == "воин"
+              and saved["players"]["Аня"]["skill_proficiencies"]
+              == ["athletics", "perception"]
+              and saved["players"]["Аня"]["fighting_style"] == "defense",
+              saved["players"]["Аня"])
+        await a.cmd("/hp Аня 5")
+        await a.drain_msgs()
+        await a.cmd("/feature second_wind")
+        ma = await a.drain_msgs()
+        feature_state = next((x["state"] for x in reversed(ma)
+                              if x.get("type") == "state"), {})
+        feature_card = feature_state.get("players", {}).get("Аня", {})
+        check("TCP: Второе дыхание тратит заряд и дополнительное действие",
+              feature_card.get("class_resources", {}).get("second_wind") == 0
+              and feature_state.get("action_budget", {}).get("bonus_used") == 1,
+              (feature_card.get("class_resources"), feature_state.get("action_budget")))
+        await a.cmd("/rest short 0")
+        ma = await a.drain_msgs()
+        rest_state = next((x["state"] for x in reversed(ma)
+                           if x.get("type") == "state"), {})
+        check("TCP: короткий отдых восстанавливает классовый ресурс",
+              rest_state.get("players", {}).get("Аня", {}).get(
+                  "class_resources", {}).get("second_wind") == 1,
+              rest_state.get("players", {}).get("Аня", {}).get("class_resources"))
+        await b.drain_msgs()
+
         # 2. Обычное действие. Один из двоих ещё не заявился, поэтому раунд ЖДЁТ.
         await a.cmd("Иду к двери")
         ma, mb = await a.drain_msgs(), await b.drain_msgs()

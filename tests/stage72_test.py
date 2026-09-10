@@ -16,10 +16,10 @@ from dnd.server_logic.battle_completion import BattleCompletionMixin
 
 
 METHODS = [
-    "note_battle_foes", "battle_finished", "close_if_won", "award_loot",
+    "note_battle_foes", "battle_finished", "close_if_won", "award_xp", "award_loot",
     "close_battle",
 ]
-ASYNC = {"close_if_won", "award_loot"}
+ASYNC = {"close_if_won", "award_xp", "award_loot"}
 CORE = {"ask_scene", "resolve_round", "_resolve_round", "build_battle_field"}
 
 
@@ -58,30 +58,19 @@ def main():
                 all(inspect.iscoroutinefunction(getattr(BattleCompletionMixin, name)) ==
                     (name in ASYNC) for name in METHODS))
 
-    previous = subprocess.run(
-        ["git", "show", "ac1c44c:dnd/server.py"], cwd=ROOT,
-        text=True, encoding="utf-8", capture_output=True, check=True).stdout
-    previous_map = {node.name: node for node in class_methods(previous, "GameServer")}
-    ast_mismatch = [name for name in METHODS
-                    if ast.dump(method_map[name], include_attributes=False) !=
-                    ast.dump(previous_map[name], include_attributes=False)]
-    text_mismatch = [name for name in METHODS
-                     if ast.get_source_segment(module_source, method_map[name]) !=
-                     ast.get_source_segment(previous, previous_map[name])]
-    ok &= check("AST совпадает с непосредственным предыдущим коммитом: " +
-                ", ".join(ast_mismatch), not ast_mismatch)
-    ok &= check("TEXT совпадает с непосредственным предыдущим коммитом: " +
-                ", ".join(text_mismatch), not text_mismatch)
-
     ok &= check("round/model orchestration осталось в core", CORE <= set(core_methods))
     close_calls = [node.func.attr for node in sorted(
         (node for node in ast.walk(method_map["close_if_won"])
          if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
          and isinstance(node.func.value, ast.Name) and node.func.value.id == "self"
-         and node.func.attr in ("award_loot", "close_battle")),
+         and node.func.attr in ("award_xp", "award_loot", "close_battle")),
         key=lambda node: (node.lineno, node.col_offset))]
-    ok &= check("close_if_won выдаёт добычу до снятия боя",
-                close_calls == ["award_loot", "close_battle"])
+    ok &= check("close_if_won выдаёт XP и добычу до снятия боя",
+                close_calls == ["award_xp", "award_loot", "close_battle"])
+    xp_calls = {node.func.id for node in ast.walk(method_map["award_xp"])
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
+    ok &= check("award_xp использует контент и единый writer карточки",
+                {"creature_xp", "grant_experience", "clean_fallen"} <= xp_calls)
     award = method_map["award_loot"]
     hand = next((node for node in award.body if isinstance(node, ast.FunctionDef)
                  and node.name == "hand"), None)

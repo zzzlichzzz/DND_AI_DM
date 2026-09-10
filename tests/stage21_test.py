@@ -110,11 +110,11 @@ def arena(walls=(), width=15, height=15, **units):
 
 print("=== A. правила: порог спасброска и его цена")
 mage = player()
-# 8 + владение 2 + модификатор ИНТ 16 (+3) = 13, как в 5e.
+# На 5-м уровне владение +3: 8 + 3 + модификатор ИНТ 16 (+3) = 14.
 check("порог спасброска от заклинания: 8 + владение + характеристика",
-      R.spell_save_dc(mage, "ИНТ") == 13, R.spell_save_dc(mage, "ИНТ"))
+      R.spell_save_dc(mage, "ИНТ") == 14, R.spell_save_dc(mage, "ИНТ"))
 check("состояние берёт характеристику из карточки само",
-      S.spell_save_dc(mage) == 13, S.spell_save_dc(mage))
+      S.spell_save_dc(mage) == 14, S.spell_save_dc(mage))
 # Нераспределённые характеристики не должны обнулять порог целиком: заклинание всё равно
 # брошено обученным человеком, иначе площадь оказалась бы безвредной у нового персонажа.
 check("без характеристик порог остаётся с владением",
@@ -394,7 +394,7 @@ async def scenario():
     goblin = field["units"]["Гоблин"]
     check("здоровье врага реально уменьшилось, а не описано словами",
           goblin["hp"] < 40, goblin["hp"])
-    check("манна списана по кругу заклинания", hero["mana"] == 19, hero["mana"])
+    check("манна списана по кругу заклинания", hero["mana"] == 18, hero["mana"])
     check("игрокам показаны кубики и итог урона",
           "3d4" in w.texts() and "Урон" in w.texts(), w.texts())
     check("факт ушёл в промпт с числом и запретом его менять",
@@ -409,10 +409,10 @@ async def scenario():
     w.sent.clear()
     await srv.cast_spell_cmd(w, "Аня", "Мистический снаряд Гоблин")
     check("второе заклинание за раунд отклонено: действие одно",
-          w.of("error") and "уже потрачено" in w.texts(), w.texts())
+          w.of("error") and "уже потрачены" in w.texts(), w.texts())
     check("и сказано, чем именно действие занято",
           "Мистический снаряд" in w.texts(), w.texts())
-    check("манна за отклонённое заклинание НЕ списана", hero["mana"] == 19, hero["mana"])
+    check("манна за отклонённое заклинание НЕ списана", hero["mana"] == 18, hero["mana"])
 
     print("\n=== M. дальность и стена рубят заклинание, и плата не берётся")
     # Поле 15×15 и дальность 12 не дают развести цель дальше предела из центра, поэтому
@@ -478,7 +478,7 @@ async def scenario():
     check("далёкий огр не тронут", field["units"]["Огр"]["hp"] == 59,
           field["units"]["Огр"]["hp"])
     check("спасброски брошены и показаны игрокам",
-          "спасбросок ЛОВ" in hits and "против 13" in hits, hits)
+          "спасбросок ЛОВ" in hits and "против 14" in hits, hits)
     check("манна круга III списана: 4", hero["mana"] == 16, hero["mana"])
     check("факт перечисляет ТОЛЬКО накрытых и запрещает добавлять",
           "Задело ТОЛЬКО этих" in facts()
@@ -581,7 +581,8 @@ async def scenario():
           view["action_budget"]["move_left"] == 3, view["action_budget"])
     check("действие в витрине показано потраченным",
           view["action_budget"]["used"] == 1
-          and "Мистический снаряд" in view["action_budget"]["what"],
+          and any("Мистический снаряд" in what
+                  for what in view["action_budget"]["what"]),
           view["action_budget"])
     check("подсветка после действия сузилась до остатка",
           [6, 4] in view["reach"] and [6, 3] not in view["reach"]
@@ -626,7 +627,7 @@ async def scenario():
     w.sent.clear()
     await srv.attack_cmd(w, "Аня", "Гоблин")
     check("после отхода ударить нельзя: действие одно",
-          w.of("error") and "уже потрачено" in w.texts(), w.texts())
+          w.of("error") and "уже потрачены" in w.texts(), w.texts())
     reset(S.default_battle())
     await srv.disengage_cmd(w, "Аня", "")
     check("вне боя отходить не от кого",

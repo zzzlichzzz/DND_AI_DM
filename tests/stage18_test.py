@@ -986,7 +986,7 @@ async def scenario():
     fighter = player(hp=10, max_hp=10)
     fighter["class_name"] = "рыцарь"
     fighter["level"] = 5
-    check("воин пока тоже с одним действием (шов под прокачку)",
+    check("воин без активации Рывка тоже с одним действием",
           S.action_budget(fighter) == {"actions": 1, "bonus": 1},
           S.action_budget(fighter))
     check("мусор вместо карточки не роняет расчёт",
@@ -994,13 +994,9 @@ async def scenario():
     check("профиль класса несёт надбавку действий",
           S.class_profile("воин").get("extra_actions") == 0,
           S.class_profile("воин"))
-    # Прибавка считается в ОДНОМ месте: подкрутили профиль — выросло и в бюджете.
-    saved = S.CLASS_PROFILES["воин"]["extra_actions"]
-    S.CLASS_PROFILES["воин"]["extra_actions"] = 1
-    check("надбавка профиля попадает в бюджет",
-          S.action_budget(fighter) == {"actions": 2, "bonus": 1},
+    check("постоянного второго действия профиль не выдаёт",
+          S.action_budget(fighter) == {"actions": 1, "bonus": 1},
           S.action_budget(fighter))
-    S.CLASS_PROFILES["воин"]["extra_actions"] = saved
     srv.state["players"] = {"Аня": mage}
     view = srv.state_for("Аня")
     budget = view.get("action_budget") or {}

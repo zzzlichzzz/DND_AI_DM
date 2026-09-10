@@ -270,7 +270,7 @@ async def punch_scenarios():
     w.sent.clear()
     await srv.handle(w, "Аня", {"command": "/punch Гоблин"})
     check("второй удар за раунд отбит, и сказано чем занят",
-          "уже потрачено" in w.texts() and "кулаком" in w.texts(), w.texts())
+          "уже потрачены" in w.texts() and "кулаком" in w.texts(), w.texts())
 
     print("\n=== C2. отказы /punch говорят про кулак, а не про меч")
     srv, w = server(armed("длинный меч", wear=("длинный меч",)), ("Гоблин", (14, 14)))
@@ -401,7 +401,7 @@ for node in client_tree.body:
         except (ValueError, TypeError, SyntaxError):
             continue
 check("протокол поднят и совпадает у клиента с сервером",
-      client_consts.get("CLIENT_PROTO") == PROTO_VERSION == 24,
+      client_consts.get("CLIENT_PROTO") == PROTO_VERSION == 26,
       (client_consts.get("CLIENT_PROTO"), PROTO_VERSION))
 
 

@@ -4,15 +4,46 @@ try:
     from .. import rules
     from ..state import (BATTLE_DEFAULT_SPEED, blocks_actions, can_act,
                           can_opportunity_attack, can_reach_cell, is_enemy_unit,
-                          move_cost, resolve_attack, save_state)
+                          move_cost, resolve_attack, save_state, use_action_surge)
 except ImportError:
     import rules
     from state import (BATTLE_DEFAULT_SPEED, blocks_actions, can_act,
                        can_opportunity_attack, can_reach_cell, is_enemy_unit,
-                       move_cost, resolve_attack, save_state)
+                       move_cost, resolve_attack, save_state, use_action_surge)
 
 
 class ActionEconomyMixin:
+    def action_used_count(self, name):
+        value = self.acted_this_round.get(name)
+        if isinstance(value, list):
+            return len(value)
+        return 1 if value else 0
+
+    def action_capacity(self, name):
+        return 2 if name in self.action_surge_active else 1
+
+    def can_spend_action(self, name):
+        return self.action_used_count(name) < self.action_capacity(name)
+
+    def action_descriptions(self, name):
+        value = self.acted_this_round.get(name)
+        return list(value) if isinstance(value, list) else ([value] if value else [])
+
+    def spend_bonus_action(self, name, what):
+        if name in self.bonus_used:
+            return False
+        self.bonus_used[name] = what
+        return True
+
+    def activate_action_surge(self, name):
+        player = (self.state.get("players") or {}).get(name)
+        if name in self.action_surge_active:
+            return {"ok": False, "reason": "active"}
+        result = use_action_surge(player)
+        if result.get("ok"):
+            self.action_surge_active.add(name)
+        return result
+
     def action_refusal(self, name):
         """Отказ «действие на этот раунд уже потрачено» с указанием, на что именно.
 
@@ -20,8 +51,9 @@ class ActionEconomyMixin:
         должен видеть не «нельзя», а ЧЕМ он занят, — иначе выбор между ударом и
         заклинанием выглядит случайным запретом.
         """
-        return (f"Действие на этот раунд уже потрачено "
-                f"({self.acted_this_round.get(name, 'действие')}). "
+        used = ", ".join(self.action_descriptions(name)) or "действие"
+        return (f"Действия на этот раунд уже потрачены "
+                f"({used}). "
                 f"Оно восстановится в следующем раунде.")
 
     def movement_left(self, name):
@@ -47,7 +79,9 @@ class ActionEconomyMixin:
         двигала якорь сама, одна из них однажды забыла бы это сделать, и игрок получил бы
         полную скорость после удара.
         """
-        self.acted_this_round[name] = what
+        previous = self.action_descriptions(name)
+        previous.append(what)
+        self.acted_this_round[name] = previous[0] if len(previous) == 1 else previous
         battle = self.state.get("battle") or {}
         unit = ((battle.get("units") or {}).get(name))
         if not isinstance(unit, dict):
@@ -119,7 +153,7 @@ class ActionEconomyMixin:
                                          "Бой не идёт.",
                                          "Бой не идёт — отходить не от кого.")})
             return
-        if name in self.acted_this_round:
+        if not self.can_spend_action(name):
             await self.send(writer, {"type": "error", "message": self.action_refusal(name)})
             return
         self.spend_action(name, "отход")

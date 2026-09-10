@@ -138,6 +138,7 @@ print("\n=== B. слой")
 deps = inside_only("dnd/battle/calcs.py")
 check("зависимости ровно: правила, эффекты, карточка и боевые числа юнита",
       deps == {"..effects", "..rules", "..vitals", ".stats",
+               "..class_features", "class_features",
                "effects", "rules", "vitals"},
       sorted(deps))
 check("наверх (state, server) и вниз по пакету (поле, геометрия, намерения) — никто",
@@ -154,8 +155,8 @@ check("ability_mod приезжает от vitals, weapon_stat — из стат
 src = SRC.source("dnd/battle/calcs.py")
 check("импорт статистики — одним списком голых имён",
       "from .stats import (is_enemy_unit, roll_damage, unit_ac, unit_attack_bonus," in src
-      and "unit_damage_formula, weapon_stat)" in src)
-for name in ("is_enemy_unit", "roll_damage", "unit_ac", "unit_attack_bonus",
+      and "unit_damage_formula, weapon_stat, attack_weapon)" in src)
+for name in ("attack_weapon", "is_enemy_unit", "roll_damage", "unit_ac", "unit_attack_bonus",
              "unit_damage_formula", "weapon_stat"):
     check(f"«{name}» в статистике юнита живёт (перенос этапа 47)",
           SRC.module_of(name) == "dnd/battle/stats.py", SRC.module_of(name))

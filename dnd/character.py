@@ -11,7 +11,8 @@ try:
                          STATS_NO_OFFER, _stat_code, ability_mod, apply_hp,
                          clean_offer, clean_stats, effective_max_hp, set_hp,
                          state_of)
-    from .battle.stats import class_profile, roll_damage
+    from .classes import class_profile
+    from .battle.stats import roll_damage
     from .content.spells.mana import CIRCLE_COST, clean_mana, mana_max_for_level
     from .content.spells.reading import (can_cast, spell_friendly_fire,
                                          spell_radius, spell_range,
@@ -24,11 +25,51 @@ except ImportError:
                         STATS_NO_OFFER, _stat_code, ability_mod, apply_hp,
                         clean_offer, clean_stats, effective_max_hp, set_hp,
                         state_of)
-    from battle.stats import class_profile, roll_damage
+    from classes import class_profile
+    from battle.stats import roll_damage
     from content.spells.mana import CIRCLE_COST, clean_mana, mana_max_for_level
     from content.spells.reading import (can_cast, spell_friendly_fire,
                                         spell_radius, spell_range,
-                                        spell_save_stat, spell_target)
+                                         spell_save_stat, spell_target)
+
+
+XP_THRESHOLDS = (0, 300, 900, 2700, 6500, 14000, 23000, 34000)
+
+
+def level_for_xp(xp):
+    """Уровень по накопленному опыту; таблица пока ограничена доступным контентом."""
+    amount = max(0, int(xp or 0)) if not isinstance(xp, bool) else 0
+    level = 1
+    for threshold in XP_THRESHOLDS[1:]:
+        if amount < threshold:
+            break
+        level += 1
+    return level
+
+
+def grant_experience(player, amount, allow_negative=False):
+    """ЕДИНСТВЕННЫЙ игровой writer XP/level одной карточки."""
+    if not isinstance(player, dict) or isinstance(amount, bool) or not isinstance(amount, int) \
+            or (amount <= 0 and not allow_negative):
+        return {"ok": False, "added": 0, "xp": int(player.get("xp") or 0)
+                if isinstance(player, dict) else 0, "level": int(player.get("level") or 1)
+                if isinstance(player, dict) else 1, "levels_gained": 0, "hp_gained": 0}
+    old_level = max(1, int(player.get("level") or 1))
+    old_xp = max(0, int(player.get("xp") or 0))
+    player["xp"] = max(0, old_xp + amount)
+    new_level = level_for_xp(player["xp"])
+    hp_gained = 0
+    if new_level > old_level:
+        profile = class_profile(player.get("class_name"))
+        per_level = max(1, profile["hp_per_level"] + ability_mod(player, "ТЕЛ"))
+        hp_gained = per_level * (new_level - old_level)
+        player["max_hp"] = int(player.get("max_hp") or 1) + hp_gained
+        set_hp(player, min(player["max_hp"], int(player.get("hp") or 0) + hp_gained))
+        player["level"] = new_level
+        sync_derived(player)
+    return {"ok": True, "added": player["xp"] - old_xp, "xp": player["xp"],
+            "level": int(player.get("level") or old_level),
+            "levels_gained": max(0, new_level - old_level), "hp_gained": hp_gained}
 
 
 def apply_stats(player, layout):
@@ -114,6 +155,14 @@ def set_stat(player, code, value):
             # лечение, и обходить машину состояний ей незачем.
             apply_hp(player, delta)
     sync_derived(player)
+    try:
+        from .classes import sync_pending_choices
+        from .class_features import reconcile_class_features
+    except ImportError:
+        from classes import sync_pending_choices
+        from class_features import reconcile_class_features
+    sync_pending_choices(player)
+    reconcile_class_features(player)
     return {"ok": True, "reason": "", "code": real, "value": value}
 
 
@@ -172,6 +221,7 @@ def cast_spell(player, name, round_number=0, roller=None):
     player["mana"] = player.get("mana", 0) - cost
     result = {"ok": True, "spell": info["name"], "circle": info["circle"],
               "cost": cost, "type": info["type"], "description": info["description"],
+              "school": str(info.get("school") or ""),
               "mana_left": player.get("mana", 0),
               "target": spell_target(info), "range": spell_range(info),
               "radius": spell_radius(info),
@@ -197,7 +247,7 @@ def spell_save_dc(player):
     все прочие пороги.
     """
     if not isinstance(player, dict):
-        return rules.SPELL_SAVE_BASE + rules.PROFICIENCY_BONUS
+        return rules.SPELL_SAVE_BASE + rules.proficiency_bonus(1)
     stat = str(player.get("spell_stat") or "")
     if stat not in rules.STAT_CODES:
         stat = class_profile(player.get("class_name")).get("stat") or ""

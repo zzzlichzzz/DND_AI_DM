@@ -205,9 +205,10 @@ check("числа юнита читают снаряжение с нового �
 
 print("=== B. слой: вниз только каталог, слово, эффекты и карточка")
 deps = inside_only("dnd/gear.py")
-expected = {".content.items", "content.items", ".text", "text", ".effects", "effects",
+expected = {".class_features", "class_features",
+            ".content.items", "content.items", ".text", "text", ".effects", "effects",
             ".vitals", "vitals"}
-check("gear.py зависит ровно от четырёх нижних слоёв", deps == expected, sorted(deps))
+check("gear.py зависит ровно от пяти нижних слоёв", deps == expected, sorted(deps))
 upper = [d for d in deps if any(x in d for x in ("state", "server", "prompt", "parse", "rules"))]
 check("наверх (state, сервер, промпт, разбор, правила) не смотрит никто", not upper, upper)
 check("каталог не знает про gear", "gear" not in imports_of("dnd/content/items.py"))

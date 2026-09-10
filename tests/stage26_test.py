@@ -237,20 +237,22 @@ check("вплотную считается по rules.MELEE_REACH, а не по 
                       [[3, 7]]) == S.INTENT_ATTACK)
 
 
-print("\n=== C. манна возвращается каждый раунд, в любой сцене")
-check("правило одно и живёт числом", S.MANA_REGEN_PER_ROUND == 1, S.MANA_REGEN_PER_ROUND)
+print("\n=== C. манна восстанавливается отдыхом, а не каждым раундом")
+check("автоматическое правило отключено числом", S.MANA_REGEN_PER_ROUND == 0,
+      S.MANA_REGEN_PER_ROUND)
 check("прежних констант покоя больше нет: схема отменена целиком",
       not hasattr(S, "REST_REGEN_PER_ROUND") and not hasattr(S, "REST_ROUNDS_FOR_FULL"))
 _mage = player(class_name="волшебник", level=5)
 S.sync_derived(_mage)
 _mage["mana"] = 3
-check("одна манна за вызов", S.regen_mana(_mage) == 1 and _mage["mana"] == 4,
+check("вызов без явной величины ничего не восстанавливает",
+      S.regen_mana(_mage) == 0 and _mage["mana"] == 3,
       _mage["mana"])
 _mage["mana"] = _mage["mana_max"]
 check("полный пул не переполняется",
       S.regen_mana(_mage) == 0 and _mage["mana"] == _mage["mana_max"], _mage["mana"])
 _mage["mana"] = _mage["mana_max"] - 1
-check("возврат обрезается по потолку, а не переливается",
+check("явное восстановление всё ещё обрезается по потолку",
       S.regen_mana(_mage, 99) == 1 and _mage["mana"] == _mage["mana_max"], _mage["mana"])
 check("у карточки без пула возвращать нечего",
       S.regen_mana(player(mana_max=0)) == 0)
@@ -260,8 +262,8 @@ check("мёртвому ресурс не копится",
 # у лежащего восстановление значило бы наказать его дважды. Потратить он всё равно
 # не сможет — can_act сторожит каждое действие.
 _dying = dict(_mage, mana=0, hp=0, dead=False)
-check("умирающему манна возвращается, хотя тратить её он не может",
-      S.regen_mana(_dying) == 1 and not S.can_act(_dying), _dying["mana"])
+check("умирающему автоматическая манна тоже не возвращается",
+      S.regen_mana(_dying) == 0 and not S.can_act(_dying), _dying["mana"])
 check("мусор вместо карточки ничего не роняет",
       S.regen_mana(None) == 0 and S.regen_mana("строка") == 0)
 
@@ -488,7 +490,7 @@ async def battle_scenario():
                           roll_details={"Аня": R.action_roll(hero, "лезу на стену")})[0]
           .count("d20") == 1)
 
-    print("\n=== N. манна возвращается по ходу раунда, включая бой")
+    print("\n=== N. раунд больше не восстанавливает манну")
     mage = player(class_name="волшебник", level=5)
     S.sync_derived(mage)
     srv.state["players"]["Аня"] = mage
@@ -496,12 +498,12 @@ async def battle_scenario():
     battle = arena(srv, Огр=foe(pos=[9, 7]))
     battle["units"]["Аня"] = {"pos": [3, 7], "speed": 6, "is_player": True}
     await run_round(srv, tactician("ХОД:\nОгр: 8,7 (сближается, зол)"))
-    check("в бою манна выросла на одну", mage["mana"] == 3, mage["mana"])
+    check("в бою манна не выросла", mage["mana"] == 2, mage["mana"])
     srv.state["battle"] = S.default_battle()
     srv.state["scene_type"] = "покой"
     srv.actions.clear()
     await run_round(srv, peace, action="отдыхаю")
-    check("и вне боя тоже", mage["mana"] == 4, mage["mana"])
+    check("и мирный раунд не считается отдыхом", mage["mana"] == 2, mage["mana"])
     mage["mana"] = mage["mana_max"]
     srv.actions.clear()
     await run_round(srv, peace, action="сижу")
@@ -515,8 +517,8 @@ async def battle_scenario():
     await run_round(srv, peace, action="думаю")
     check("возврат манны в чат не объявляется",
           "манн" not in w.texts().lower(), w.texts())
-    check("но игрок видит новое число в снимке состояния",
-          any(m.get("state", {}).get("players", {}).get("Аня", {}).get("mana") == 2
+    check("игрок видит неизменное число в снимке состояния",
+          any(m.get("state", {}).get("players", {}).get("Аня", {}).get("mana") == 1
               for m in w.of("state")), [m.get("state", {}).get("players", {})
                                         .get("Аня", {}).get("mana") for m in w.of("state")])
 
@@ -721,7 +723,7 @@ check("и он стоит ПОД проверкой боя, а не рядом �
 check("возврат манны объявлен в пакете ровно один раз, и не в сервере",
       SRC.defs("regen_mana") == 1 and "def regen_mana" not in server_source,
       SRC.module_of("regen_mana"))
-check("и зовётся из сервера один раз", server_source.count("regen_mana(") == 1,
+check("сервер больше не зовёт автоматический regen", server_source.count("regen_mana(") == 0,
       server_source.count("regen_mana("))
 
 # Порядок фаз раунда: ходы → реакции → удары. Проверяется номерами строк, потому что

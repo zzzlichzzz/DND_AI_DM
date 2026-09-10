@@ -13,8 +13,10 @@ except ImportError:
     from vitals import can_act
 
 from .geometry import cell_distance
-from .intent import (INTENT_ATTACK, INTENT_CLOSE, INTENT_HOLD, INTENT_WAIT,
-                     MOOD_ANGRY, MOOD_CALM, MOOD_WARY)
+from .intent import (INTENT_ATTACK, INTENT_CLOSE, INTENT_HOLD, INTENT_RETREAT,
+                     INTENT_WAIT, MOOD_AFRAID, MOOD_ANGRY, MOOD_CALM, MOOD_WARY)
+from .morale import (MORALE_HALF_HP, MORALE_LEADER_FALLEN,
+                     apply_morale_checks, morale_broken, morale_causes)
 from .motion import can_attack, reachable_cells
 from .stats import is_enemy_unit
 
@@ -67,15 +69,27 @@ def plan_enemy_moves(battle, players):
         pos = list((enemy.get("pos") or [])[:2])
         if len(pos) < 2:
             continue
+        afraid = morale_broken(enemy)
         if not targets or blocks_actions(enemy):
             proposals.append({"name": name, "pos": pos,
-                              "traits": f"{INTENT_WAIT}, {MOOD_CALM}"})
+                              "traits": f"{INTENT_WAIT}, "
+                                        f"{MOOD_AFRAID if afraid else MOOD_CALM}"})
             continue
 
         ranged = bool(enemy.get("ranged"))
-        can_hit_now = _can_attack_any(battle, pos, enemy, targets, ranged)
         reached = reachable_cells(battle, name)
         candidates = [pos] + [list(cell) for cell in reached if cell not in reserved]
+        if afraid:
+            target = min(candidates, key=lambda cell: (
+                -_target_distance(cell, targets)[0],
+                _target_distance(cell, targets)[1], cell[1], cell[0]))
+            reserved.add(tuple(target))
+            intent = INTENT_RETREAT if target != pos else INTENT_WAIT
+            proposals.append({"name": name, "pos": target,
+                              "traits": f"{intent}, {MOOD_AFRAID}"})
+            continue
+
+        can_hit_now = _can_attack_any(battle, pos, enemy, targets, ranged)
         if can_hit_now:
             target = pos
         else:

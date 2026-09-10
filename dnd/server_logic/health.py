@@ -12,13 +12,13 @@ try:
     from .. import rules
     from ..state import (DEAD, DYING, HP_DEAD, HP_NOT_DYING, HP_NO_CHANGE,
                          HP_TOO_BIG, apply_death_save, apply_hp, can_act,
-                         cap_peace_damage, condition_line, peace_damage_limit,
+                          absorb_damage, cap_peace_damage, condition_line, peace_damage_limit,
                          save_state, set_hp, stabilize, state_of)
 except ImportError:
     import rules
     from state import (DEAD, DYING, HP_DEAD, HP_NOT_DYING, HP_NO_CHANGE,
                        HP_TOO_BIG, apply_death_save, apply_hp, can_act,
-                       cap_peace_damage, condition_line, peace_damage_limit,
+                        absorb_damage, cap_peace_damage, condition_line, peace_damage_limit,
                        save_state, set_hp, stabilize, state_of)
 
 
@@ -161,7 +161,12 @@ class HealthMixin:
             return {"ok": False, "reason": "нет карточки"}
         if state_of(card) == DEAD:
             return {"ok": False, "reason": HP_DEAD}
-        result = apply_hp(card, -int(damage), trusted=True)
+        ward = absorb_damage(card, damage)
+        result = apply_hp(card, -ward["remaining"], trusted=True) \
+            if ward["remaining"] else {"ok": True, "delta": 0, "hp": card.get("hp"),
+                                        "max_hp": effective_max_hp(card)}
+        result["ward_absorbed"] = ward["absorbed"]
+        result["ward"] = ward["ward"]
         if result["ok"]:
             # В журнал (этап 34): урон, посчитанный кодом, не оставлял в файле ни строки,
             # и в разборе живой партии единственный НАСТОЯЩИЙ урон по игроку пришлось
@@ -243,7 +248,12 @@ class HealthMixin:
                     diag.warn(f"ХП {name}: урон вне боя срезан до {delta:+d} "
                               f"(предел {peace_damage_limit(player)} — треть запаса)")
                     print(f"ХП {name}: урон вне боя срезан до {delta:+d}")
-            result = apply_hp(player, delta)
+            ward = absorb_damage(player, -delta) if delta < 0 else None
+            applied_delta = -ward["remaining"] if ward is not None else delta
+            result = apply_hp(player, applied_delta)
+            if ward is not None:
+                result["ward_absorbed"] = ward["absorbed"]
+                result["ward"] = ward["ward"]
             if not result["ok"]:
                 diag.warn(f"ХП {name}: дельта {delta:+d} не применена "
                           f"({result['reason']})")

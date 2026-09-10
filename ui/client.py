@@ -83,7 +83,7 @@ DEFAULT_PORT = "8765"
 # nameless, ready, note, grip, description}), и команда /punch ЦЕЛЬ. Вкладка «Скиллы»
 # рисует их квадратами над заклинаниями и наводит тем же прицелом; появилась вкладка
 # «Задания» (пока заготовка). Формулы и бонусы считает сервер — клиент правил не знает.
-CLIENT_PROTO = 24
+CLIENT_PROTO = 26
 # Столько же, сколько обрезает сервер, иначе клиент и сервер зовут игрока по-разному.
 NAME_LIMIT = 32
 HINT_OFFLINE = "Подключись, затем опиши персонажа: /desc, /traits, /skills"
@@ -408,6 +408,21 @@ def stats_text(player):
 FIELD_COMMANDS = {"class_name": "/class", "description": "/desc", "traits": "/traits",
                   "skills": "/skills", "mood": "/mood"}
 
+# Клиент не импортирует dnd. Эти стабильные protocol IDs нужны только для формы;
+# сервер остаётся владельцем допустимых наборов и повторно проверяет каждый выбор.
+CLASS_SKILLS = {
+    "волшебник": (("arcana", "Магия"), ("history", "История"),
+                   ("insight", "Проницательность"),
+                   ("investigation", "Расследование"), ("medicine", "Медицина"),
+                   ("religion", "Религия")),
+    "воин": (("acrobatics", "Акробатика"),
+              ("animal_handling", "Уход за животными"), ("athletics", "Атлетика"),
+              ("history", "История"), ("insight", "Проницательность"),
+              ("intimidation", "Запугивание"), ("perception", "Внимательность"),
+              ("survival", "Выживание")),
+}
+CLASS_SKILL_COUNT = 2
+
 
 class CharacterWindow:
     """Окно создания и правки персонажа (этап 10).
@@ -446,6 +461,7 @@ class CharacterWindow:
         self.class_choices = ("волшебник", "воин")
         self.entries = {}
         self.counters = {}
+        self.skill_vars = {}
         self.main_vars = {code: tk.IntVar(value=0) for code in STAT_CODES}
         self.mains_initialized = False
         # Разложение: код характеристики -> выбранное значение или None.
@@ -505,9 +521,17 @@ class CharacterWindow:
                                font=("Segoe UI", 8), anchor="e")
             counter.pack(side="left", padx=(6, 0))
             entry.bind("<KeyRelease>", lambda _event, key=key: self.update_counter(key))
-            entry.bind("<<ComboboxSelected>>", lambda _event, key=key: self.update_counter(key))
+            entry.bind("<<ComboboxSelected>>", self.on_class_selected if key == "class_name"
+                       else lambda _event, key=key: self.update_counter(key))
             self.entries[key] = entry
             self.counters[key] = counter
+        self.skill_head = tk.Label(
+            self.top, text="Классовые навыки: выбери два", fg="#d5a85b", bg="#171a21",
+            anchor="w", font=("Segoe UI", 9, "bold"))
+        self.skill_head.pack(fill="x", padx=14, pady=(10, 2))
+        self.skill_frame = tk.Frame(self.top, bg="#171a21")
+        self.skill_frame.pack(fill="x", padx=14)
+        self.rebuild_skill_choices()
         mains_note = tk.Label(
             self.top,
             text="Основная характеристика класса — к проверкам по ней идёт бонус "
@@ -584,6 +608,32 @@ class CharacterWindow:
         color = "#e0555f" if left < 0 else ("#7fd6a2" if left * 4 < limit else "#6b7280")
         self.counters[key].configure(text=str(left), fg=color)
 
+    def on_class_selected(self, _event=None):
+        self.update_counter("class_name")
+        self.rebuild_skill_choices()
+
+    def rebuild_skill_choices(self):
+        selected = {skill for skill, var in self.skill_vars.items() if var.get()}
+        for widget in self.skill_frame.winfo_children():
+            widget.destroy()
+        self.skill_vars = {}
+        class_id = self.entries.get("class_name").get().strip().lower() \
+            if self.entries.get("class_name") else ""
+        options = CLASS_SKILLS.get(class_id, ())
+        self.skill_head.configure(text="Классовые навыки: выбери два" if options
+                                  else "Классовые навыки появятся после выбора класса")
+        for index, (skill, label) in enumerate(options):
+            var = tk.IntVar(value=1 if skill in selected else 0)
+            self.skill_vars[skill] = var
+            tk.Checkbutton(self.skill_frame, text=label, variable=var,
+                           bg="#171a21", fg="#f4f1ea", selectcolor="#2d3440",
+                           activebackground="#171a21", activeforeground="#f4f1ea",
+                           font=("Segoe UI", 9)).grid(row=index // 2, column=index % 2,
+                                                      sticky="w", padx=(0, 18))
+
+    def selected_class_skills(self):
+        return [skill for skill, var in self.skill_vars.items() if var.get()]
+
     def on_main(self, code):
         chosen = [c for c in STAT_CODES if self.main_vars[c].get()]
         max_main = int(self.client.limits.get("main_max", 2) or 2)
@@ -646,6 +696,15 @@ class CharacterWindow:
             return
         commands = [f"{FIELD_COMMANDS[key]} {self.entries[key].get().strip()}"
                     for key, _label in self.fields if self.entries[key].get().strip()]
+        class_id = self.entries["class_name"].get().strip().lower()
+        if class_id in CLASS_SKILLS:
+            selected_skills = self.selected_class_skills()
+            if len(selected_skills) != CLASS_SKILL_COUNT:
+                messagebox.showerror(
+                    "Классовые навыки",
+                    f"Для класса нужно выбрать ровно {CLASS_SKILL_COUNT} навыка.")
+                return
+            commands.append("/choose class_skills " + " ".join(selected_skills))
         mains = [code for code in STAT_CODES if self.main_vars[code].get()]
         complete = bool(self.offer_values()) \
             and all(value is not None for value in self.assign.values()) \
@@ -759,6 +818,15 @@ class CharacterWindow:
                 entry.delete(0, "end")
                 entry.insert(0, fresh)
                 self.update_counter(key)
+        current_options = set(self.skill_vars)
+        expected_options = {skill for skill, _label in CLASS_SKILLS.get(
+            self.entries["class_name"].get().strip().lower(), ())}
+        if current_options != expected_options:
+            self.rebuild_skill_choices()
+        owned = me.get("skill_proficiencies") if isinstance(
+            me.get("skill_proficiencies"), list) else []
+        for skill, var in self.skill_vars.items():
+            var.set(1 if skill in owned else 0)
         if not self.mains_initialized:
             mains = me.get("main_stats") if isinstance(me.get("main_stats"), list) else []
             for code in STAT_CODES:
@@ -771,6 +839,74 @@ class CharacterWindow:
         for code in STAT_CODES:
             self.main_checks[code].configure(state=checkbox_state)
         self.rebuild_stats()
+
+
+class ChoiceWindow:
+    """Обязательный серверный выбор при создании или повышении уровня."""
+
+    def __init__(self, client, prompt):
+        self.client = client
+        self.prompt = prompt if isinstance(prompt, dict) else {}
+        self.vars = {}
+        self.top = tk.Toplevel(client.root)
+        self.top.title("Повышение уровня")
+        self.top.configure(bg="#171a21")
+        self.top.transient(client.root)
+        self.top.protocol("WM_DELETE_WINDOW", self.close)
+        self.body = tk.Frame(self.top, bg="#171a21", padx=16, pady=14)
+        self.body.pack(fill="both", expand=True)
+        self.build()
+
+    def build(self):
+        self.choice_id = str(self.prompt.get("id") or "")
+        self.choose = max(1, int(self.prompt.get("choose") or 1))
+        options = self.prompt.get("options")
+        options = options if isinstance(options, list) else []
+        tk.Label(self.body, text="Развитие персонажа", fg="#f4f1ea", bg="#171a21",
+                 font=("Segoe UI", 14, "bold")).pack(anchor="w")
+        tk.Label(self.body, text=f"Выбери {self.choose} из доступных вариантов.",
+                 fg="#aeb6c5", bg="#171a21", font=("Segoe UI", 9)).pack(
+                     anchor="w", pady=(2, 12))
+        choices = tk.Frame(self.body, bg="#20252f", padx=10, pady=8)
+        choices.pack(fill="both", expand=True)
+        for option in options:
+            if not isinstance(option, dict) or not option.get("id"):
+                continue
+            option_id = str(option["id"])
+            variable = tk.IntVar(value=0)
+            self.vars[option_id] = variable
+            label = str(option.get("label") or option_id)
+            description = str(option.get("description") or option.get("stat") or "")
+            text = label + (f"\n{description}" if description else "")
+            tk.Checkbutton(choices, text=text, variable=variable, anchor="w", justify="left",
+                           wraplength=420, bg="#20252f", fg="#f4f1ea",
+                           selectcolor="#2d3440", activebackground="#20252f",
+                           activeforeground="#f4f1ea", font=("Segoe UI", 10)).pack(
+                               fill="x", pady=3)
+        self.status = tk.Label(self.body, text="", fg="#d5a85b", bg="#171a21",
+                               anchor="w", font=("Segoe UI", 9))
+        self.status.pack(fill="x", pady=(10, 4))
+        tk.Button(self.body, text="Подтвердить выбор", command=self.submit,
+                  bg="#4d7cfe", fg="white", relief="flat", pady=7,
+                  font=("Segoe UI", 10, "bold")).pack(fill="x")
+        self.top.update_idletasks()
+        width = min(520, self.top.winfo_screenwidth() - 80)
+        height = min(max(260, self.top.winfo_reqheight()), self.top.winfo_screenheight() - 120)
+        self.top.geometry(f"{width}x{height}")
+
+    def submit(self):
+        selected = [option_id for option_id, variable in self.vars.items() if variable.get()]
+        if len(selected) != self.choose:
+            self.status.configure(text=f"Нужно выбрать ровно {self.choose}.")
+            return
+        self.client.send(f"/choose {self.choice_id} {' '.join(selected)}")
+        self.status.configure(text="Выбор отправлен серверу.")
+
+    def close(self):
+        try:
+            self.top.destroy()
+        finally:
+            self.client.choice_window = None
 
 
 def settings_path():
@@ -868,6 +1004,7 @@ class DndClient:
         # иначе клиент разрешит больше, чем сервер примет, а хвост молча обрежется.
         self.limits = dict(DEFAULT_LIMITS)
         self.char_window = None
+        self.choice_window = None
         # Окно настроек одно, как и окно персонажа: повторный клик поднимает существующее.
         # Кнопки сложности живут в нём; до открытия словарь пуст, и подсветка по состоянию
         # просто ничего не делает.
@@ -2343,6 +2480,32 @@ class DndClient:
             diag.exception(f"отправке команды «{command}»")
             self.disconnect("Соединение потеряно")
 
+    def open_choice(self):
+        prompt = self.state.get("choice_prompt") if isinstance(self.state, dict) else None
+        if not isinstance(prompt, dict) or not prompt:
+            return
+        if self.choice_window is not None:
+            try:
+                self.choice_window.top.lift()
+                self.choice_window.top.focus_set()
+                return
+            except tk.TclError:
+                self.choice_window = None
+        self.choice_window = ChoiceWindow(self, prompt)
+
+    def refresh_choice(self):
+        prompt = self.state.get("choice_prompt") if isinstance(self.state, dict) else None
+        prompt = prompt if isinstance(prompt, dict) else {}
+        current = self.choice_window.prompt if self.choice_window is not None else {}
+        if not prompt:
+            if self.choice_window is not None:
+                self.choice_window.close()
+            return
+        if self.choice_window is not None and current != prompt:
+            self.choice_window.close()
+        if self.choice_window is None:
+            self.open_choice()
+
     def send_action(self):
         text = self.action.get().strip()
         if text:
@@ -2951,8 +3114,9 @@ class DndClient:
     def render_skills(self):
         """Рисует вкладку «Скиллы»: сначала атаки, затем заклинания квадратами 32×32.
 
-        Список заклинаний приходит готовым полем state['spellbook'] от сервера
-        (протокол 16), список атак — полем state['attacks'] (протокол 24): каталог,
+        Список заклинаний приходит готовым полем state['spellbook'] от сервера,
+        список атак — полем state['attacks']; с протокола 26 рядом также приходят
+        обязательный choice_prompt и доступные class_actions. Каталог,
         стоимости, уровни открытия, формулы урона, бонусы попадания и досягаемость знает
         только он, клиент dnd не импортирует. В обоих списках уже отобрано то, что игроку
         доступно, — клиенту остаётся разложить и покрасить.
@@ -2979,6 +3143,20 @@ class DndClient:
         except (TypeError, ValueError):
             mana = 0
         self.render_resources(me)
+        choice = self.state.get("choice_prompt") if isinstance(self.state, dict) else None
+        if isinstance(choice, dict) and choice:
+            tk.Button(body, text="Требуется выбор развития — открыть",
+                      command=self.open_choice, bg="#473d2d", fg="#f4f1ea",
+                      activebackground="#5a4c35").pack(fill="x", pady=(0, 8))
+        class_actions = self.state.get("class_actions") if isinstance(self.state, dict) else None
+        for entry in class_actions if isinstance(class_actions, list) else []:
+            if not isinstance(entry, dict):
+                continue
+            button = tk.Button(body, text=str(entry.get("label") or entry.get("id") or "Особенность"),
+                               command=lambda cmd=str(entry.get("command") or ""): self.send(cmd),
+                               state="normal" if entry.get("available") else "disabled",
+                               bg="#2d3440", fg="#f4f1ea", activebackground="#3a4150")
+            button.pack(fill="x", pady=(0, 4))
         self.render_attacks(body)
         # spellbook уже отобран сервером (известные + открытые по уровню). Раскладываем
         # по кругам для разделительных полос; порядок внутри — как прислал сервер.
@@ -3237,7 +3415,8 @@ class DndClient:
         if mana_max > 0:
             parts.append(f"{alias}[{number(me.get('mana'))}\\{mana_max}]")
         parts.append(f"действие[{actions - used}\\{actions}]")
-        parts.append(f"доп.действие[{bonus}\\{bonus}]")
+        bonus_used = max(0, min(bonus, number(budget.get("bonus_used"), 0)))
+        parts.append(f"доп.действие[{bonus - bonus_used}\\{bonus}]")
         # Реакция и остаток шагов печатаются только в бою: вне поля они бессмысленны,
         # а строка ресурсов не должна пухнуть в мирной сцене.
         move_left = budget.get("move_left")
@@ -3370,6 +3549,7 @@ class DndClient:
             if not isinstance(state, dict):
                 return
             self.state = state
+            self.refresh_choice()
             # Бейдж типа события рядом с номером раунда: бой/торговля меняют тон сцены,
             # и игрок должен видеть, почему сменилась подача. «Покой» не печатается —
             # это фон, а не режим.

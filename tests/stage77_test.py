@@ -47,8 +47,8 @@ MIXINS = [
                               "apply_scene_traders", "trader_cmd", "traders_report"},
      {"visit_trader", "buy_item", "sell_item", "trader_cmd"}, set()),
     ("battle_completion", "BattleCompletionMixin",
-     {"note_battle_foes", "battle_finished", "close_if_won", "award_loot",
-      "close_battle"}, {"close_if_won", "award_loot"}, set()),
+     {"note_battle_foes", "battle_finished", "close_if_won", "award_xp",
+      "award_loot", "close_battle"}, {"close_if_won", "award_xp", "award_loot"}, set()),
     ("battlefield", "BattlefieldMixin",
      {"player_spots", "apply_enemy_moves", "roll_battle_initiative",
       "initiative_phrase", "intent_mark", "battle_model", "log_battle",
@@ -63,9 +63,13 @@ MIXINS = [
      {"wound_mark", "attack_refusal", "attack_cmd", "punch_cmd", "deal_attack"},
      {"attack_cmd", "punch_cmd", "deal_attack"}, set()),
     ("item_actions", "ItemActionsMixin", {"use_item", "match_throw", "throw_item"},
-     {"use_item", "throw_item"}, {"match_throw"}),
+      {"use_item", "throw_item"}, {"match_throw"}),
+    ("class_features", "ClassFeaturesMixin", {"feature_cmd", "rest_cmd"},
+     {"feature_cmd", "rest_cmd"}, set()),
     ("action_economy", "ActionEconomyMixin",
-     {"action_refusal", "movement_left", "spend_action", "battle_stand",
+     {"action_used_count", "action_capacity", "can_spend_action",
+      "action_descriptions", "spend_bonus_action", "activate_action_surge",
+      "action_refusal", "movement_left", "spend_action", "battle_stand",
       "disengage_cmd", "provoked_attacks", "resolve_reactions"},
      {"disengage_cmd", "resolve_reactions"}, set()),
     ("gear", "GearMixin", {"gear_report", "equip_cmd", "unequip_cmd", "size_cmd"},
@@ -76,10 +80,11 @@ MIXINS = [
      {"give_item", "announce_items", "drop_item", "pass_item"},
      {"catalog_line", "item_line"}),
     ("character", "CharacterMixin",
-     {"edit_sheet", "sheet_report", "stat_roll", "parse_layout", "stats_refusal",
-      "stats_save", "main_stats_cmd", "set_stat_cmd", "set_main_cmd", "grant_xp"},
-     {"edit_sheet", "stat_roll", "stats_save", "main_stats_cmd", "set_stat_cmd",
-      "set_main_cmd", "grant_xp"}, {"parse_layout"}),
+      {"edit_sheet", "sheet_report", "stat_roll", "parse_layout", "stats_refusal",
+       "stats_save", "main_stats_cmd", "set_stat_cmd", "set_main_cmd",
+       "choose_character", "grant_xp"},
+      {"edit_sheet", "stat_roll", "stats_save", "main_stats_cmd", "set_stat_cmd",
+       "set_main_cmd", "choose_character", "grant_xp"}, {"parse_layout"}),
     ("health", "HealthMixin", {"set_health", "aid", "hp_refusal", "hurt_player",
                                 "roll_death_saves", "apply_scene_hp"},
      {"set_health", "aid", "hurt_player"}, set()),
@@ -183,7 +188,7 @@ def main():
                 ast_bases == [cls.__name__ for cls in expected_classes])
     ok &= check("между mixin нет конфликтов имён", not duplicate)
     ok &= check("core не перекрывает методы mixin", not (set(core) & owned))
-    ok &= check("всего распределён 91 метод контроллеров", len(owned) == 91)
+    ok &= check("всего распределено 101 метод контроллеров", len(owned) == 101)
 
     from dnd.server_logic.debug import DebugMixin
     from dnd.server_logic.gear import GearMixin

@@ -543,7 +543,7 @@ async def scenario():
     w.sent.clear()
     await srv.attack_cmd(w, "Аня", "Гоблин")
     check("второй удар за раунд отклонён: действие одно",
-          w.of("error") and "уже потрачено" in w.texts(), w.texts())
+          w.of("error") and "уже потрачены" in w.texts(), w.texts())
     check("и сказано, что оно вернётся в следующем раунде",
           "восстановится в следующем" in w.texts(), w.texts())
 

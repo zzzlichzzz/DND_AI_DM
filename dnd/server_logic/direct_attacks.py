@@ -98,7 +98,7 @@ class DirectAttacksMixin:
         # и добивший противника, получал бы на вторую попытку «такого врага нет» — ответ
         # формально верный и полностью бесполезный: причина не в имени, а в том, что бить
         # уже нечем. Право на удар важнее того, по кому именно бьют.
-        if name in self.acted_this_round:
+        if not self.can_spend_action(name):
             await self.send(writer, {"type": "error", "message": self.action_refusal(name)})
             return
         target = enemy_unit_name(units, argument)

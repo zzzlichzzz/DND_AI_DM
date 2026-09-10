@@ -60,7 +60,7 @@ class ItemActionsMixin:
         # Действие считается только на поле: битва мерит время раундами, мирная сцена нет.
         _battle, _units, _me, stand_refusal = self.battle_stand(name)
         on_field = not stand_refusal
-        if on_field and name in self.acted_this_round:
+        if on_field and not self.can_spend_action(name):
             await self.send(writer, {"type": "error", "message": self.action_refusal(name)})
             return
         # Метательный предмет отделяется ДО применения: у него в аргументе ещё и цель,

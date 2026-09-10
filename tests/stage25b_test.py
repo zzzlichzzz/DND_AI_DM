@@ -367,11 +367,13 @@ arena = field(("Гоблин-лучник", "обычный, дальний, р�
               ("Волк", "обычный, ближний, зверь"))
 S.apply_unit_hp(arena, "Гоблин-лучник", -99)
 S.apply_unit_hp(arena, "Волк", -99)
-check("в записи павшего есть роль и природа",
+check("в записи павшего есть исходный HP, роль и природа",
       arena["fallen"] == [{"name": "Гоблин-лучник", "source": "bestiary",
-                           "ranged": True, "nature": S.NATURE_THINKING},
+                            "max_hp": 7,
+                            "ranged": True, "nature": S.NATURE_THINKING},
                           {"name": "Волк", "source": "bestiary",
-                           "ranged": False, "nature": S.NATURE_BEAST}],
+                            "max_hp": 11,
+                            "ranged": False, "nature": S.NATURE_BEAST}],
       arena["fallen"])
 check("роль павшего переживает чистку сейва",
       S.clean_fallen(arena["fallen"])[0]["ranged"] is True,
@@ -456,7 +458,7 @@ async def scenario():
     # Пустая добыча зверя объявляется фактом с этапа 34 (см. разбор в stage23_test):
     # молчание кода модель заполняла выдуманными находками.
     check("зверь даёт факт о пустых карманах",
-          len(srv.state["mechanics"]) == 2
+          len(srv.state["mechanics"]) == 3
           and "не нашлось НИЧЕГО" in srv.state["mechanics"][1], srv.state["mechanics"])
 
     print("\n=== L. /enemy хостом: незнакомый враг остаётся зверем")

@@ -48,6 +48,11 @@ except ImportError:
                                   enemy_nature, enemy_role, enemy_tier)
     from content.items import SLOT_SHIELD, SLOT_WEAPON
 
+try:
+    from .morale import clean_morale
+except ImportError:
+    from battle.morale import clean_morale
+
 
 def roll_damage(formula, roller=None):
     """Бросает урон по формуле NdM или NdM+K. Возвращает (сумма, список кубиков).
@@ -170,6 +175,9 @@ def clean_unit_combat(unit):
     # «зверь» — законный ответ на любой мусор, и он же безопаснее (снимать нечего).
     if "nature" in unit:
         clean["nature"] = enemy_nature(unit.get("nature"))
+    morale = clean_morale(unit.get("morale"))
+    if morale is not None:
+        clean["morale"] = morale
 
     def _number(field, low, high):
         value = unit.get(field)
@@ -462,48 +470,3 @@ def unit_wound_word(unit):
     if share >= 0.25:
         return "тяжело ранен"
     return "едва держится"
-
-
-# Классы (этап 17). Профиль — всё, что код знает о классе: алиас ресурса в клиенте,
-# профильная характеристика для пула манны, база HP за уровень, стартовые заклинания.
-# Нераспознанный свободный текст класса даёт нейтральный профиль по умолчанию.
-# extra_actions — надбавка к действию за раунд СВЕРХ базового одного. Сейчас у всех
-# ноль; поле стоит здесь как шов под прокачку воина («потом действий может быть
-# больше чем 1, будет зависеть от прокачки»), чтобы прибавка считалась в одном месте.
-CLASS_PROFILES = {
-    "волшебник": {"alias": "манна", "stat": "ИНТ", "hp_per_level": 4,
-                  "spells": ("Свет", "Мистический снаряд", "Щит"),
-                  "extra_actions": 0},
-    "воин": {"alias": "выносливость", "stat": "ТЕЛ", "hp_per_level": 6, "spells": (),
-             "extra_actions": 0},
-}
-
-
-DEFAULT_PROFILE = {"alias": "манна", "stat": "ТЕЛ", "hp_per_level": 6, "spells": (),
-                   "extra_actions": 0}
-
-
-# Синонимы классов: «колдун» играет как волшебник (заклинатель ИНТ).
-_CLASS_SYNONYMS = {
-    "волшебник": ("маг", "колдун", "чародей", "волшебни"),
-    "воин": ("воин", "рыцарь", "боец", "варвар"),
-}
-
-
-def class_profile(class_name):
-    """Профиль класса по свободному тексту карточки.
-
-    Лестница признания: точное слово, вхождение синонима или имени класса в текст
-    («Колдун тьмы» — волшебник). Нераспознанный класс — нейтральный профиль:
-    алиас «манна», ТЕЛ, без заклинаний.
-    """
-    text = _yo(str(class_name or ""))
-    if not text.strip():
-        return dict(DEFAULT_PROFILE)
-    for name, profile in CLASS_PROFILES.items():
-        if _yo(name) in text or name in text:
-            return {**profile, "name": name}
-    for name, synonyms in _CLASS_SYNONYMS.items():
-        if any(syn in text for syn in (_yo(s) for s in synonyms)):
-            return {**CLASS_PROFILES[name], "name": name}
-    return dict(DEFAULT_PROFILE)

@@ -7,15 +7,15 @@
 действия и правильно реагировать на проблемы которые могут появиться если код будет
 иметь ошибки».
 
-Перенесено 29 имён одним замыканием (этап 47):
-  функции (16): roll_damage, clean_unit_combat, is_enemy_unit, unit_ac,
+Перенесено 29 имён одним замыканием (этап 47). Этапом 83 четыре имени классов
+перенесены в предметный `dnd/classes.py`; здесь остались 25 тактических имён:
+  функции (15): roll_damage, clean_unit_combat, is_enemy_unit, unit_ac,
      attack_weapon, unit_attack_bonus, unit_damage_formula, weapon_stat,
      unit_save_bonus, unit_undead, enemy_stats, unit_loot_source, unit_nature,
-     unit_kit, unit_wound_word, class_profile;
-  константы (13): UNIT_HP_MAX, UNIT_AC_MIN, UNIT_AC_MAX, UNIT_ATTACK_MIN,
+     unit_kit, unit_wound_word;
+  константы (10): UNIT_HP_MAX, UNIT_AC_MIN, UNIT_AC_MAX, UNIT_ATTACK_MIN,
      UNIT_ATTACK_MAX, UNIT_SAVE_MIN, UNIT_SAVE_MAX, UNIT_DEFAULT_DAMAGE,
-     PLAYER_WEAPON_DAMAGE, LOOT_SOURCES, CLASS_PROFILES, DEFAULT_PROFILE,
-     _CLASS_SYNONYMS.
+     PLAYER_WEAPON_DAMAGE, LOOT_SOURCES.
 
 Дом — НИЖНИЙ слой пакета dnd/battle, рядом с intent: числа юнита знают только
 справочники мира (content/bestiary, content/items), карточку героя (vitals),
@@ -152,12 +152,11 @@ ROSTER = ["roll_damage", "UNIT_HP_MAX", "UNIT_AC_MIN", "UNIT_AC_MAX",
           "is_enemy_unit", "unit_ac", "attack_weapon", "unit_attack_bonus",
           "unit_damage_formula", "weapon_stat", "unit_save_bonus", "unit_undead",
           "enemy_stats", "LOOT_SOURCES", "unit_loot_source", "unit_nature",
-          "unit_kit", "unit_wound_word", "CLASS_PROFILES", "DEFAULT_PROFILE",
-          "_CLASS_SYNONYMS", "class_profile"]
+          "unit_kit", "unit_wound_word"]
 
 print("\n=== A. состав модуля поимённо и по порядку")
 got = top_names("dnd/battle/stats.py")
-check("в dnd/battle/stats.py ровно 29 имён в порядке переноса", got == ROSTER, got)
+check("в dnd/battle/stats.py ровно 25 тактических имён", got == ROSTER, got)
 missing = [n for n in ROSTER if n not in got]
 check("нет посторонних имён: состав не разъехался", not missing, missing)
 for name in ROSTER:
@@ -168,7 +167,7 @@ for name in ROSTER:
           real_decls(name) == 1, real_decls(name))
 facade = facade_exports()
 missing_facade = [n for n in ROSTER if n not in facade]
-check("фасад state.py пере-экспортирует все 29 имён", not missing_facade,
+check("фасад state.py пере-экспортирует все 25 имён", not missing_facade,
       missing_facade)
 wrong_alias = [n for n in ROSTER if n in facade and facade[n] != n]
 check("каждое имя фасада указывает на самого себя", not wrong_alias, wrong_alias)
@@ -177,7 +176,7 @@ print("\n=== B. слой: от кого зависит боевые числа")
 deps = inside_only("dnd/battle/stats.py")
 allowed = {"rules", "config", "text", "vitals", "gear", "content.bestiary",
            "content.items", "..rules", "..config", "..text", "..vitals", "..gear",
-           "..content.bestiary", "..content.items"}
+           "..content.bestiary", "..content.items", ".morale", "battle.morale"}
 echo = inside_only("dnd/battle/intent.py")
 bad_deps = sorted(deps - allowed)
 check("зависимости — закрытый набор носителей чисел и слоя слова", not bad_deps,
@@ -233,8 +232,6 @@ check("unit_kit собирает набор из source, снаряжения и
 check("unit_loot_source не вычисляет тиры сам (только подпись пула)",
       "enemy_tier" not in SRC.calls_in("unit_loot_source"),
       sorted(SRC.calls_in("unit_loot_source")))
-check("class_profile склоняет имя через слой слова (_yo)",
-      "_yo" in SRC.calls_in("class_profile"), sorted(SRC.calls_in("class_profile")))
 
 print("\n=== D. граница механики после последующих переносов")
 # apply_unit_hp, attacks_view, player_speed и weapon_ammo уехали этапом 51 в
@@ -365,21 +362,7 @@ check("слово о ране по доле здоровья, а не по чи�
        S.unit_wound_word({"hp": 2, "max_hp": 10}),
        S.unit_wound_word({"hp": 10, "max_hp": 10})))
 
-print("\n=== H. поведение: профиль класса и бросок кубика")
-warrior = S.class_profile("воин")
-check("профиль класса идёт из справочника, dnd/gear не копируется",
-      warrior["stat"] == "ТЕЛ" and warrior["name"] == "воин"
-      and warrior["alias"] == "выносливость", warrior)
-check("синоним «рыцарь» играет как воин",
-      S.class_profile("рыцарь")["name"] == "воин",
-      S.class_profile("рыцарь"))
-check("чародей играет как волшебник (заклинатель ИНТ)",
-      S.class_profile("чародей")["stat"] == "ИНТ"
-      and S.class_profile("чародей")["spells"], S.class_profile("чародей"))
-check("нераспознанный класс — нейтральный профиль без имени",
-      "name" not in S.class_profile("") and "name" not in S.class_profile(None)
-      and S.class_profile("")["stat"] == "ТЕЛ",
-      (S.class_profile(""), S.class_profile(None)))
+print("\n=== H. поведение: бросок кубика")
 check("бросок урона: плоская прибавка не попадает в кубики",
       S.roll_damage("1d6+2", lambda n: 3) == (5, [3])
       and S.roll_damage("2d6+3", lambda n: 3) == (9, [3, 3]),

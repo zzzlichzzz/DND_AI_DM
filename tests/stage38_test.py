@@ -95,7 +95,7 @@ def top_names(path):
     return names
 
 
-MANA_NAMES = ["CASTER_SLOTS", "CIRCLE_COST", "MAX_LEVEL", "MANA_REGEN_PER_ROUND",
+MANA_NAMES = ["CASTER_SLOTS", "SLOT_MANA_VALUE", "CIRCLE_COST", "MAX_LEVEL", "MANA_REGEN_PER_ROUND",
               "mana_max_for_level", "clean_mana", "regen_mana"]
 BOOK_NAMES = ["FIREBALL_RADIUS", "SPELLBOOK"]
 READING_NAMES = ["match_spell", "spell_info", "spell_target", "spell_range", "spell_radius",
@@ -130,7 +130,7 @@ for path, (module, expected) in MOVED.items():
             if hasattr(S, name) and getattr(S, name) is getattr(module, name)]
     check(f"{path}: все имена видны в state тем же объектом",
           len(same) == len(names), sorted(set(names) - set(same)))
-check("перенесено 20 имён в пакет", len(moved_names) == 20, len(moved_names))
+check("перенесено 21 имя в пакет", len(moved_names) == 21, len(moved_names))
 # Двадцать первое имя уехало не в пакет, а в правила: размер поля боя — единица измерения
 # для клетки, и радиусу заклинания он нужен так же, как построению карты.
 check("размер поля боя лежит в правилах и виден через фасад",
@@ -326,7 +326,7 @@ for module in ("state", "server"):
 
 print("\n=== F. механика работает через фасад")
 check("пул манны считается по книжной конверсии",
-      [S.mana_max_for_level(level) for level in (1, 2, 3, 4, 5)] == [2, 5, 8, 10, 18],
+      [S.mana_max_for_level(level) for level in (1, 2, 3, 4, 5)] == [2, 3, 8, 10, 18],
       [S.mana_max_for_level(level) for level in (1, 2, 3, 4, 5)])
 check("выше предельного уровня пул не растёт",
       S.mana_max_for_level(99) == S.mana_max_for_level(S.MAX_LEVEL) == 78,
@@ -336,7 +336,7 @@ check("выше предельного уровня пул не растёт",
 check("мусор в манне честно становится нулём",
       (S.clean_mana(-5), S.clean_mana(None), S.clean_mana(True), S.clean_mana("3")) == (0, 0, 0, 0))
 check("цена круга — степень двойки, нулевой круг бесплатен",
-      [S.spell_circle_cost(circle) for circle in (0, 1, 2, 3)] == [0, 1, 2, 4],
+      [S.spell_circle_cost(circle) for circle in (0, 1, 2, 3)] == [0, 2, 2, 4],
       [S.spell_circle_cost(circle) for circle in (0, 1, 2, 3)])
 check("круги открываются по уровню, неизвестный круг — недостижим",
       (S.circle_unlock_level(0), S.circle_unlock_level(3), S.circle_unlock_level(9)) == (1, 5, 99),
@@ -366,7 +366,7 @@ check("чужого заклинания в своей книге не нахо�
       S.match_spell(mage, "Огненный шар [7,7]") == (None, ""))
 result = S.cast_spell(mage, "Мистический снаряд", 1, lambda sides: sides)
 check("применение списало манну ровно по кругу",
-      result["ok"] and result["cost"] == 1 and result["mana_left"] == 2 == mage["mana"],
+      result["ok"] and result["cost"] == 2 and result["mana_left"] == 1 == mage["mana"],
       (result["cost"], result["mana_left"], mage["mana"]))
 check("урон бросил код, а не модель",
       (result["damage"], result["damage_formula"], result["damage_kind"])
@@ -375,14 +375,15 @@ check("в результат уехало наведение, чтобы сер�
       (result["target"], result["range"], result["radius"], result["friendly_fire"])
       == (S.TARGET_UNIT, Ru.SPELL_REACH, 0, False),
       (result["target"], result["range"], result["radius"]))
+mage["mana"] = 2
 shield = S.cast_spell(mage, "Щит", 2, lambda sides: sides)
 check("щит вешает состояние на один раунд",
       shield.get("shield") and any("щит" in str(item.get("text", "")).lower()
                                    for item in mage["conditions"]),
       mage["conditions"])
 spent = mage["mana"]
-check("возврат манны идёт по одной за раунд и не выше потолка",
-      S.regen_mana(mage) == 1 and mage["mana"] == spent + 1
+check("автоматического возврата манны за раунд больше нет",
+      S.regen_mana(mage) == 0 and mage["mana"] == spent
       and S.regen_mana(dict(mage, mana=mage["mana_max"])) == 0,
       (spent, mage["mana"]))
 mage9 = dict(S.new_player(), class_name="волшебник", level=9)
@@ -392,7 +393,7 @@ mage9["spells"] = list(book.SPELLBOOK)
 view = S.spellbook_view(mage9)
 check("витрина показывает всю книгу девятому уровню и считает цены",
       [(row["name"], row["circle"], row["cost"]) for row in view]
-      == [("Свет", 0, 0), ("Мистический снаряд", 1, 1), ("Щит", 1, 1), ("Огненный шар", 3, 4)],
+      == [("Свет", 0, 0), ("Мистический снаряд", 1, 2), ("Щит", 1, 2), ("Огненный шар", 3, 4)],
       [(row["name"], row["cost"]) for row in view])
 fireball = next(row for row in view if row["name"] == "Огненный шар")
 check("площадь шара книжная и режется размером поля",

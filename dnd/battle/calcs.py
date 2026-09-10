@@ -29,8 +29,14 @@ try:
 except ImportError:
     from effects import PARALYZED, attack_roll_mode, has_condition
 
+try:
+    from ..class_features import (fighting_style_damage_bonus,
+                                  fighting_style_hit_bonus)
+except ImportError:
+    from class_features import fighting_style_damage_bonus, fighting_style_hit_bonus
+
 from .stats import (is_enemy_unit, roll_damage, unit_ac, unit_attack_bonus,
-                    unit_damage_formula, weapon_stat)
+                     unit_damage_formula, weapon_stat, attack_weapon)
 
 def attack_hit_bonus(entity, ranged=False, unarmed=False):
     """Итоговый бонус к броску попадания ЧИСЛОМ — тот же, что применит attack_check.
@@ -44,7 +50,8 @@ def attack_hit_bonus(entity, ranged=False, unarmed=False):
     bonus = unit_attack_bonus(entity, ranged, unarmed)
     if bonus is not None:
         return bonus
-    return rules.modifier(entity, rules.ATTACK_RANGED if ranged else rules.ATTACK_MELEE)
+    return rules.modifier(entity, rules.ATTACK_RANGED if ranged else rules.ATTACK_MELEE) \
+        + fighting_style_hit_bonus(entity, ranged, unarmed)
 
 
 def damage_bonus(entity, ranged=False, unarmed=False):
@@ -57,7 +64,9 @@ def damage_bonus(entity, ranged=False, unarmed=False):
     """
     if not isinstance(entity, dict) or is_enemy_unit(entity):
         return 0
-    return ability_mod(entity, weapon_stat(entity, ranged, unarmed))
+    return ability_mod(entity, weapon_stat(entity, ranged, unarmed)) \
+        + fighting_style_damage_bonus(entity, ranged, unarmed,
+                                      weapon=attack_weapon(entity, unarmed))
 
 
 def resolve_attack(attacker, defender, ranged=False, rng=None, roller=None, unarmed=False,

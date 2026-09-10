@@ -6,7 +6,8 @@ try:
                           apply_move, blocks_actions, can_act, can_attack, cell_distance,
                          clean_mechanics, default_battle, enemy_intent,
                          enemy_mood, enemy_stats, is_enemy_unit,
-                          log_battle_line, party_level, plan_enemy_moves, player_start_cells,
+                           apply_morale_checks, log_battle_line, party_level,
+                          plan_enemy_moves, player_start_cells,
                          resolve_attack, roll_initiative, save_state,
                          state_of, suggest_grid, validate_move, verify_intent)
     from .names import enemy_unit_name
@@ -16,7 +17,8 @@ except ImportError:
                         apply_move, blocks_actions, can_act, can_attack, cell_distance,
                        clean_mechanics, default_battle, enemy_intent,
                        enemy_mood, enemy_stats, is_enemy_unit,
-                        log_battle_line, party_level, plan_enemy_moves, player_start_cells,
+                         apply_morale_checks, log_battle_line, party_level,
+                        plan_enemy_moves, player_start_cells,
                        resolve_attack, roll_initiative, save_state,
                        state_of, suggest_grid, validate_move, verify_intent)
     from server_logic.names import enemy_unit_name
@@ -589,10 +591,23 @@ class BattlefieldMixin:
 
     async def run_tactician(self, actions, rolls, secret, roll_details, round_number):
         """Планирует ходы кодом и до комментатора пишет механические факты в журнал."""
-        moves = plan_enemy_moves(self.state.get("battle") or {},
-                                 self.state.get("players") or {})
         async with self.lock:
+            reports = apply_morale_checks(self.state.get("battle") or {})
+            moves = plan_enemy_moves(self.state.get("battle") or {},
+                                     self.state.get("players") or {})
             moved, rejected = self.apply_enemy_moves(moves)
+            for report in reports:
+                result = "выдержал" if report["ok"] else "сломлен и отступает"
+                line = (f"{report['name']}: мораль d20={report['roll']}"
+                        f"{report['bonus']:+d} = {report['total']} против КС "
+                        f"{report['dc']} — {result}.")
+                self.log_battle(line)
+                self.remember_mechanics(line)
             self.log_enemy_moves(moved, rejected)
             save_state(self.state)
+        for report in reports:
+            result = "выдерживает" if report["ok"] else "ломается и отступает"
+            await self.system(f"{report['name']}: проверка морали "
+                              f"d20={report['roll']}{report['bonus']:+d} = "
+                              f"{report['total']} против КС {report['dc']} — {result}.")
         return True

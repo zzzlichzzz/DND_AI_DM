@@ -6,7 +6,7 @@ server.py обратно. Сам server.py остаётся точкой сбо�
 Пакет разделён по обязанностям, а не по порядку вызовов:
 - contract и names — публичный протокол и сопоставление имён;
 - views, health, character, items и gear — карточка и её представления;
-- action_economy, item_actions, direct_attacks и spells — действия игрока;
+- action_economy, class_features, item_actions, direct_attacks и spells — действия игрока;
 - battlefield и battle_completion — ход боя и его завершение;
 - trade, journal, effects и debug — остальные прикладные команды.
 

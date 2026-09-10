@@ -102,7 +102,7 @@ def top_names(path):
 MOVED = ["ROLE_MELEE", "ROLE_RANGED", "_ROLE_SYNONYMS", "ENEMY_TIERS", "DEFAULT_TIER",
          "_TIER_SYNONYMS", "NATURE_BEAST", "NATURE_THINKING", "DEFAULT_NATURE",
          "_NATURE_SYNONYMS", "BESTIARY", "enemy_tier", "enemy_role", "enemy_nature",
-         "bestiary_entry", "creature_nature", "creature_kit", "kit_words"]
+         "bestiary_entry", "creature_xp", "creature_nature", "creature_kit", "kit_words"]
 # Осталось в state.py: юнит на карте и добыча. Это ГРАНИЦА механики, и она проверяется
 # так же строго, как состав переноса, — иначе следующий перенос увёз бы половину боя.
 # Числа юнита и их чистка (enemy_stats, unit_undead, unit_nature, unit_kit,
@@ -118,17 +118,17 @@ LOOT_MOVED = ["loot_pool", "roll_loot", "LOOT_ITEMS_MAX", "LOOT_COIN",
 
 print("=== A. фасад state.py ведёт к перенесённому модулю")
 declared = top_names("dnd/content/bestiary.py")
-check("bestiary.py: объявления есть", len(declared) == 18, sorted(declared))
+check("bestiary.py: объявления есть", len(declared) == len(MOVED), sorted(declared))
 check("состав переноса совпал поимённо", sorted(declared) == sorted(MOVED),
       sorted(set(declared) ^ set(MOVED)))
 # Тот же объект, а не копия: копия означала бы, что правка записи бестиария доезжает до
 # промпта и не доезжает до добычи. Для таблиц это опаснее, чем для функций.
 same = [name for name in MOVED
         if hasattr(S, name) and getattr(S, name) is getattr(bestiary, name)]
-check("все имена видны в state тем же объектом", len(same) == 18,
+check("все имена видны в state тем же объектом", len(same) == len(MOVED),
       sorted(set(MOVED) - set(same)))
 # Реэкспорт — не второе объявление: SRC.defs обязан считать его нулём.
-for name in ("bestiary_entry", "creature_kit", "creature_nature", "kit_words",
+for name in ("bestiary_entry", "creature_xp", "creature_kit", "creature_nature", "kit_words",
              "enemy_tier", "enemy_role", "enemy_nature"):
     check(f"«{name}» объявлен в пакете ровно один раз", SRC.defs(name) == 1,
           (SRC.defs(name), SRC.module_of(name)))

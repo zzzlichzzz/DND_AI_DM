@@ -4,7 +4,7 @@ try:
     from .. import rules
     from ..state import (TARGET_CELL, TARGET_UNIT, apply_unit_hp, area_cells,
                           blocks_actions, can_cast, can_reach_cell, cast_spell, match_spell,
-                          save_effect,
+                          apply_abjuration_spell, save_effect,
                          save_state, spell_friendly_fire, spell_radius,
                          spell_range, spell_save_dc, spell_target,
                          unit_save_bonus, units_in_area)
@@ -13,7 +13,7 @@ except ImportError:
     import rules
     from state import (TARGET_CELL, TARGET_UNIT, apply_unit_hp, area_cells,
                         blocks_actions, can_cast, can_reach_cell, cast_spell, match_spell,
-                        save_effect,
+                        apply_abjuration_spell, save_effect,
                        save_state, spell_friendly_fire, spell_radius,
                        spell_range, spell_save_dc, spell_target,
                        unit_save_bonus, units_in_area)
@@ -127,7 +127,7 @@ class SpellsMixin:
                                                     f"израсходована "
                                                     f"({self.reaction_used[name]})."})
                 return
-        elif on_field and name in self.acted_this_round:
+        elif on_field and not self.can_spend_action(name):
             await self.send(writer, {"type": "error", "message": self.action_refusal(name)})
             return
         kind = spell_target(info)
@@ -194,6 +194,9 @@ class SpellsMixin:
                                      "message": f"{info['name']} не сработало "
                                                 f"({result.get('reason')})."})
             return
+        ward = apply_abjuration_spell(player, result.get("circle"), result.get("school"))
+        if ward.get("ok"):
+            await self.system(f"Магический оберег {name}: {ward['ward']}/{ward['max_ward']}.")
         if reaction and on_field:
             self.reaction_used[name] = info["name"]
         elif on_field:

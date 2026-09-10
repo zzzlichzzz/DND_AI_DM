@@ -17,6 +17,11 @@
 import math
 import random
 
+try:
+    from .classes import SKILLS
+except ImportError:
+    from classes import SKILLS
+
 # Спасбросок от смерти по правилам 5e: чистый d20 против 10, БЕЗ модификаторов.
 # Характеристики ему не нужны — это не проверка способности, а балансирование на грани.
 # Десятка — порог СРЕДНЕЙ сложности; низкая и высокая сдвигают его таблицей DIFFICULTIES.
@@ -128,6 +133,13 @@ def stat_modifier(value):
     return (int(value) - 10) // 2
 
 
+def proficiency_bonus(level):
+    """Бонус мастерства 5e, выводимый из уровня и не сохраняемый в карточке."""
+    value = level if isinstance(level, int) and not isinstance(level, bool) else 1
+    value = max(1, min(20, value))
+    return 2 + (value - 1) // 4
+
+
 def roll_stats(rng=None):
     """Шесть значений: каждое — STAT_KEEP лучших из STAT_DICE кубиков d6.
 
@@ -151,11 +163,9 @@ def ability_bonus(actor, code, proficient=None):
     и action_roll для общих действий зовут её, а не считают сами.
     Любой мусор на входе даёт честный ноль.
 
-    proficient=None — «решай сам по карточке»: мастерство идёт за основную характеристику
-    класса, потому что владений навыками в проекте пока нет. proficient=True — мастерство
-    положено безусловно; так считаются АТАКИ: в 5e бонус владения оружием не зависит от
-    того, какая характеристика у класса главная, и воин с высокой Силой не обязан
-    выбирать между ней и точностью удара.
+    proficient=None сохраняет прежнюю механику основных характеристик для общих
+    проверок без распознанного навыка. Для закрытого навыка `skill_bonus` передаёт
+    явное владение. proficient=True применяется к атакам независимо от класса.
     """
     if code not in STAT_CODES or not isinstance(actor, dict):
         return 0
@@ -172,8 +182,40 @@ def ability_bonus(actor, code, proficient=None):
         mains = actor.get("main_stats")
         proficient = isinstance(mains, list) and code in mains
     if proficient:
-        bonus += PROFICIENCY_BONUS
+        bonus += proficiency_bonus(actor.get("level"))
     return bonus
+
+
+SKILL_HINTS = {
+    "acrobatics": ("акробат", "кувырк", "сальто"),
+    "animal_handling": ("животн", "звер", "лошад", "успокаиваю кон"),
+    "arcana": ("магия", "магическ", "аркан"),
+    "athletics": ("атлет", "лез", "карабк", "плыв", "толк", "выламыв"),
+    "history": ("история", "историческ", "прошлое"),
+    "insight": ("проницатель", "намерени", "ложь"),
+    "intimidation": ("запуг", "угрожа"),
+    "investigation": ("расслед", "обыск", "ищу улик"),
+    "medicine": ("медицин", "леч", "диагноз"),
+    "perception": ("вниматель", "замеча", "прислуш"),
+    "religion": ("религи", "божеств", "молитв"),
+    "survival": ("выживан", "следопыт", "ориентир"),
+}
+
+
+def detect_skill(action_text):
+    text = str(action_text or "").lower().replace("ё", "е")
+    for skill in SKILLS:
+        if any(hint in text for hint in SKILL_HINTS.get(skill, ())):
+            return skill
+    return ""
+
+
+def skill_bonus(actor, skill):
+    info = SKILLS.get(str(skill or ""))
+    if not info:
+        return 0
+    owned = actor.get("skill_proficiencies") if isinstance(actor, dict) else []
+    return ability_bonus(actor, info["stat"], isinstance(owned, list) and skill in owned)
 
 
 # Виды проверок, у которых бонус мастерства положен БЕЗУСЛОВНО, а не за основную
@@ -187,8 +229,8 @@ def modifier(actor, kind):
 
     Читает карточку персонажа: характеристика за вид проверки (AID → МДР, атака ближнего
     боя → СИЛ) плюс бонус мастерства. Для атак мастерство идёт всегда (см.
-    ALWAYS_PROFICIENT), для прочих проверок — за основную характеристику класса, потому
-    что владений навыками в проекте пока нет.
+    ALWAYS_PROFICIENT), для прочих общих проверок — за основную характеристику класса.
+    Навыки считаются отдельно через `skill_bonus`.
 
     Любой мусор на входе даёт честный ноль, а не исключение: actor может быть именем
     (старые вызовы и тесты этапа 9 передают строку) или карточкой без характеристик —
@@ -313,7 +355,7 @@ def spell_save_dc(caster, stat=""):
     своей магией не зависит от того, какая характеристика у класса записана главной.
     """
     bonus = ability_bonus(caster, stat, False) if stat in STAT_CODES else 0
-    return SPELL_SAVE_BASE + PROFICIENCY_BONUS + bonus
+    return SPELL_SAVE_BASE + proficiency_bonus(caster.get("level") if isinstance(caster, dict) else 1) + bonus
 
 
 def save_check(actor, dc, kind=SAVE_DEX, rng=None, bonus=None, mode=ROLL_NORMAL,
@@ -404,10 +446,11 @@ def action_roll(actor, action_text, rng=None, mode=ROLL_NORMAL):
     """
     rolled = roll_d20_mode(rng, mode)
     roll = rolled["roll"]
-    code = detect_ability(action_text)
-    bonus = ability_bonus(actor, code) if code else 0
+    skill = detect_skill(action_text)
+    code = SKILLS[skill]["stat"] if skill else detect_ability(action_text)
+    bonus = skill_bonus(actor, skill) if skill else (ability_bonus(actor, code) if code else 0)
     return {"roll": roll, "rolls": rolled["rolls"], "mode": combine_roll_modes(mode),
-            "code": code or "", "mod": int(bonus),
+            "code": code or "", "skill": skill, "mod": int(bonus),
             "total": roll + int(bonus)}
 
 

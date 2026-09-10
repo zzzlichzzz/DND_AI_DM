@@ -47,6 +47,11 @@ except ImportError:
     from text import item_key, match_item
     from vitals import ability_mod
 
+try:
+    from .class_features import fighting_style_ac_bonus
+except ImportError:
+    from class_features import fighting_style_ac_bonus
+
 
 def clean_inventory(items):
     """Сумка списком записей {name, uses, damaged}. Единственная форма поля inventory.
@@ -491,7 +496,8 @@ def armor_class(player):
     # один раунд, и снимает его тик состояний. Слот тут занят быть не может.
     spell_shield = any(str(entry.get("text") or "").lower().startswith("щит")
                        for entry in clean_conditions((player or {}).get("conditions")))
-    return base + (2 if spell_shield else 0)
+    return base + fighting_style_ac_bonus(player, armor is not None) \
+        + (2 if spell_shield else 0)
 
 
 def match_inventory(player, argument):

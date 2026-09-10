@@ -58,7 +58,7 @@ FIST = {"name": "кулак", "kind": "кулак", "damage": "1d4", "damage_kin
         "command": "/punch", "nameless": True, "ready": True, "note": "", "grip": "",
         "description": "Пустые руки: всегда при тебе, бьют на одну клетку."}
 SPELLBOOK = [
-    {"name": "Мистический снаряд", "circle": 1, "cost": 1, "damage": "3d4",
+    {"name": "Мистический снаряд", "circle": 1, "cost": 2, "damage": "3d4",
      "damage_kind": "силовой", "description": "три дротика", "target": "существо",
      "range": 12, "radius": 0, "friendly_fire": False},
 ]
@@ -75,7 +75,8 @@ def field(**kw):
     return battle
 
 
-def state_message(attacks=None, spellbook=None, mana=0, mana_max=0, klass="воин"):
+def state_message(attacks=None, spellbook=None, mana=0, mana_max=0, klass="воин",
+                  class_actions=None, choice_prompt=None):
     player = {"hp": 20, "max_hp": 20, "eff_max_hp": 20, "ac": 12,
               "description": "гном", "traits": "", "skills": "", "conditions": [],
               "mood": "", "class_name": klass, "main_stats": [],
@@ -95,7 +96,9 @@ def state_message(attacks=None, spellbook=None, mana=0, mana_max=0, klass="во�
         "inventory": [],
         "passed": "",
         "action_budget": {"actions": 1, "bonus": 1, "used": 0, "what": "",
-                          "reaction_used": 0, "move_left": 6, "disengaged": False},
+                           "reaction_used": 0, "move_left": 6, "disengaged": False},
+        "class_actions": [] if class_actions is None else class_actions,
+        "choice_prompt": {} if choice_prompt is None else choice_prompt,
     }}
 
 
@@ -148,6 +151,19 @@ def labels_of(widget):
         for kid in node.winfo_children():
             if isinstance(kid, tk.Label):
                 found.append(kid.cget("text"))
+            walk(kid)
+
+    walk(widget)
+    return found
+
+
+def buttons_of(widget):
+    found = []
+
+    def walk(node):
+        for kid in node.winfo_children():
+            if isinstance(kid, tk.Button):
+                found.append(kid)
             walk(kid)
 
     walk(widget)
@@ -296,10 +312,38 @@ root.update()
 check("обновление состояния на пустой вкладке ничего не шлёт",
       commands() == [], commands())
 
-print("\n=== J. версия протокола совпадает с серверной")
+print("\n=== J. выбор развития открывается отдельным окном")
+clear()
+client.handle(state_message(
+    class_actions=[{"id": "second_wind", "label": "Второе дыхание",
+                    "command": "/feature second_wind", "available": True}],
+    choice_prompt={"id": "fighting_style", "choose": 1,
+                   "options": [{"id": "defense", "label": "Защита",
+                                "description": "+1 КД в доспехе"}]}))
+client.show_tab("скиллы")
+root.update()
+buttons = {button.cget("text"): button for button in buttons_of(client.skills_body)}
+check("вкладка показывает переход к выбору и классовую особенность",
+      "Требуется выбор развития — открыть" in buttons and "Второе дыхание" in buttons,
+      sorted(buttons))
+check("окно выбора открылось автоматически",
+      client.choice_window is not None and client.choice_window.top.winfo_exists(),
+      client.choice_window)
+client.choice_window.vars["defense"].set(1)
+client.choice_window.submit()
+buttons["Второе дыхание"].invoke()
+root.update()
+check("окно и кнопка отправляют только готовые серверные команды",
+      commands() == ["/choose fighting_style defense", "/feature second_wind"], commands())
+client.handle(state_message(class_actions=[]))
+root.update()
+check("выполненный выбор закрывает окно", client.choice_window is None,
+      client.choice_window)
+
+print("\n=== K. версия протокола совпадает с серверной")
 from dnd.server import PROTO_VERSION  # noqa: E402
 check("клиент и сервер говорят на одном протоколе",
-      UI.CLIENT_PROTO == PROTO_VERSION == 24, (UI.CLIENT_PROTO, PROTO_VERSION))
+      UI.CLIENT_PROTO == PROTO_VERSION == 26, (UI.CLIENT_PROTO, PROTO_VERSION))
 
 root.destroy()
 

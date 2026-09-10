@@ -54,9 +54,13 @@ except ImportError:
 from .field import BATTLE_DEFAULT_SPEED
 from .geometry import has_line_of_sight
 from .stats import (
-    PLAYER_WEAPON_DAMAGE, class_profile, clean_unit_combat,
+    PLAYER_WEAPON_DAMAGE, clean_unit_combat,
     unit_damage_formula, unit_loot_source, unit_nature,
 )
+try:
+    from ..classes import class_profile
+except ImportError:
+    from classes import class_profile
 from .calcs import attack_hit_bonus
 from .motion import attack_reach
 
@@ -347,7 +351,8 @@ def apply_unit_hp(battle, name, delta):
         fallen = battle.setdefault("fallen", [])
         if isinstance(fallen, list) and len(fallen) < LOOT_MAX_FALLEN:
             fallen.append({"name": name, "source": unit_loot_source(unit),
-                           "ranged": bool(unit.get("ranged")),
-                           "nature": unit_nature(unit, name)})
+                            "max_hp": top,
+                            "ranged": bool(unit.get("ranged")),
+                            "nature": unit_nature(unit, name)})
         units.pop(name, None)
     return result

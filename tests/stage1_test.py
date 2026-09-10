@@ -34,7 +34,7 @@ check("все текстовые поля имеют предел",
       # clean_size. Все три хранят ЗАКРЫТОЕ слово, а не текст игрока: длина ограничена
       # самим набором значений, и предел в PLAYER_TEXT_LIMITS был бы мёртвой строкой,
       # обещающей обрезку там, где обрезать нечего.
-      - {"mana_alias", "spell_stat", "size"},
+      - {"mana_alias", "spell_stat", "size", "fighting_style", "arcane_tradition"},
       S.PLAYER_TEXT_LIMITS)
 
 old = {"round": 3, "story": "было", "players": {"Аня": {"description": "плут", "hp": 7, "max_hp": 10,

@@ -689,6 +689,8 @@ async def scenario():
     check("вне боя в лог не пишется", srv.state["battle_log"] == [],
           srv.state["battle_log"])
 
+    srv.state["players"]["Аня"] = player()
+    srv.state["players"]["Аня"] = player()
     srv.state["battle"] = field()
     srv.state["battle_log"] = []
     srv.acted_this_round.clear()
@@ -884,6 +886,7 @@ async def scenario():
     # Раньше такое слово давало ему право не бить (enemy_attacks пропускает намерения
     # отдаления), и живая партия увидела ровно это: «они снова не нанесли удар и даже
     # не попытались атаковать». Теперь слово отдаления вплотную становится «атакует».
+    srv.state["players"]["Аня"] = player()
     srv.state["battle"] = field()
     srv.state["battle_log"] = []
     srv.state["mechanics"] = []
@@ -903,13 +906,14 @@ async def scenario():
 
     print("\n=== U. AI двигает кодом, комментатор рассказывает одним запросом")
     srv.state["scene_type"] = "бой"
+    srv.state["players"]["Аня"] = player()
     srv.state["battle"] = field()
     srv.state["battle"]["units"]["Гоблин"]["pos"] = [10, 7]
     srv.state["battle_log"] = []
     srv.state["mechanics"] = []
     srv.actions.clear()
     srv.enemy_intents = {}
-    hero["hp"] = 12
+    srv.state["players"]["Аня"]["hp"] = 12
     calls = []
 
     async def one_call(state, actions, rolls, model=None, secret=(), roll_details=None,
@@ -941,6 +945,7 @@ async def scenario():
           calls[0][2] == SRV.NARRATOR_THINKING_BUDGET, calls[0])
 
     # Блок ХОД от комментатора отбрасывается: иначе фигурки сдвинулись бы дважды.
+    srv.state["players"]["Аня"] = player()
     srv.state["battle"] = field()
     srv.state["battle"]["units"]["Гоблин"]["pos"] = [10, 7]
     srv.state["battle_log"] = []
@@ -966,6 +971,7 @@ async def scenario():
           srv.state["battle"]["units"]["Гоблин"]["pos"])
 
     print("\n=== V. отказ комментатора: вторая модель, потом раунд без прозы")
+    srv.state["players"]["Аня"] = player()
     srv.state["battle"] = field()
     srv.state["battle"]["units"]["Гоблин"]["pos"] = [10, 7]
     srv.state["battle_log"] = []
@@ -999,6 +1005,7 @@ async def scenario():
           "Резервная модель описала" in srv.state["story"], srv.state["story"])
 
     # Обе модели молчат: раунд состоялся, прозы нет (вариант 1 пользователя).
+    srv.state["players"]["Аня"] = player()
     srv.state["battle"] = field()
     srv.state["battle"]["units"]["Гоблин"]["pos"] = [10, 7]
     srv.state["battle_log"] = []

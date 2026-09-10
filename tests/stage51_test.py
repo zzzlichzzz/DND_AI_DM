@@ -146,10 +146,10 @@ check("combat импортируют фасад, верхний слой scene �
 
 print("\n=== B. слой")
 deps = inside_only("dnd/battle/combat.py")
-check("зависимости ровно: правила, каталог, снаряжение, текст, карточка и низ пакета",
-      deps == {"..rules", "..content.items", "..gear", "..text", "..vitals",
-               ".field", ".geometry", ".stats", ".calcs", ".motion",
-               "rules", "content.items", "gear", "text", "vitals"},
+check("зависимости ровно: классы, правила, каталог, снаряжение, текст, карточка и низ пакета",
+      deps == {"..classes", "..rules", "..content.items", "..gear", "..text", "..vitals",
+                ".field", ".geometry", ".stats", ".calcs", ".motion",
+                "classes", "rules", "content.items", "gear", "text", "vitals"},
       sorted(deps))
 check("наверх (state, server) и вбок по своим (intent, rounds) — никто",
       not [m for m in deps
@@ -320,7 +320,8 @@ k = S.apply_unit_hp(field, "Гоблин", -999)
 check("смерть на нуле: фигурка снята, fallen записан",
       k["ok"] and k["dead"] and "Гоблин" not in field["units"]
       and field["fallen"] == [{"name": "Гоблин", "source": "bestiary",
-                               "ranged": False, "nature": "разумный"}],
+                                "max_hp": 7,
+                                "ranged": False, "nature": "разумный"}],
       (k, field.get("fallen")))
 check("нет юнита — отказ без аварии",
       S.apply_unit_hp(field, "Нет", -1) == {"ok": False, "reason": "no_unit"})

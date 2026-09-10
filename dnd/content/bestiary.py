@@ -80,19 +80,23 @@ _ROLE_SYNONYMS = {
 # врага значило бы отдать баланс боя таблице предметов, а он выбран отдельно.
 ENEMY_TIERS = {
     "слабый": {"hp": 4, "hp_per_level": 1, "ac": 11, "attack": 2, "damage": "1d6",
+               "xp": 25,
                "save": 0, "loot": (("факел", 15),), "gold": "1d4",
                "kit": {ROLE_MELEE: ("дубина",),
                         ROLE_RANGED: ("праща", "камни для пращи")}},
     "обычный": {"hp": 8, "hp_per_level": 2, "ac": 13, "attack": 3, "damage": "1d8",
+                 "xp": 50,
                 "save": 1, "loot": (("факел", 20), ("фляга масла", 10)), "gold": "1d6",
                 "kit": {ROLE_MELEE: ("короткий меч", "кожаный доспех"),
                          ROLE_RANGED: ("короткий лук", "стрелы", "кожаный доспех")}},
     "сильный": {"hp": 15, "hp_per_level": 3, "ac": 15, "attack": 5, "damage": "2d6",
+                 "xp": 200,
                 "save": 2, "loot": (("зелье лечения", 15), ("фляга масла", 15)),
                 "gold": "2d6",
                 "kit": {ROLE_MELEE: ("длинный меч", "щит", "кольчужная рубаха"),
                          ROLE_RANGED: ("арбалет", "болты", "кольчужная рубаха")}},
     "вожак": {"hp": 25, "hp_per_level": 5, "ac": 16, "attack": 6, "damage": "2d8",
+               "xp": 450,
               "save": 3, "loot": (("зелье лечения", 30), ("воровские инструменты", 15)),
               "gold": "3d6",
               "kit": {ROLE_MELEE: ("боевой топор", "щит", "чешуйчатый доспех"),
@@ -162,31 +166,39 @@ _NATURE_SYNONYMS = {
 # Поэтому отсутствие kit значит «снять нечего», а не «забыли заполнить».
 BESTIARY = {
     "гоблин": {"hp": 7, "ac": 15, "attack": 4, "damage": "1d6+2", "role": ROLE_MELEE,
+                "xp": 50,
                "save": 2, "loot": (("факел", 25), ("фляга масла", 10)), "gold": "1d4",
                "nature": NATURE_THINKING,
                "kit": ("короткий меч", "щит", "кожаный доспех")},
     "скелет": {"hp": 13, "ac": 13, "attack": 4, "damage": "1d6+2", "role": ROLE_MELEE,
+                "xp": 50,
                "save": 2, "undead": True, "nature": NATURE_THINKING,
                # Кошелька у мертвеца нет (поля gold нет), а меч в костяных пальцах есть:
                # решение пользователя «оружие падает, монет нет».
                "kit": ("короткий меч",)},
     "зомби": {"hp": 22, "ac": 8, "attack": 3, "damage": "1d6+1", "role": ROLE_MELEE,
+               "xp": 50,
               "save": -2, "undead": True, "nature": NATURE_THINKING},
     "орк": {"hp": 15, "ac": 13, "attack": 5, "damage": "1d12+3", "role": ROLE_MELEE,
+            "xp": 100,
             "save": 1, "loot": (("фляга масла", 20), ("зелье лечения", 10)),
             "gold": "1d6", "nature": NATURE_THINKING,
             "kit": ("секира", "шипованная кожа")},
     "волк": {"hp": 11, "ac": 13, "attack": 4, "damage": "2d4+2", "role": ROLE_MELEE,
+             "xp": 50,
              # Клык записан по той же причине и с той же оговоркой, что шкура тролля:
              # зверь сейчас не роняет ничего, и пул ждёт адресного разрешения.
              "save": 2, "loot": (("клык зверя", 35),), "nature": NATURE_BEAST},
     "крыса": {"hp": 1, "ac": 10, "attack": 0, "damage": "1d4", "role": ROLE_MELEE,
+              "xp": 10,
               "save": 0, "nature": NATURE_BEAST},
     "бандит": {"hp": 11, "ac": 12, "attack": 3, "damage": "1d6+1", "role": ROLE_MELEE,
+                "xp": 25,
                "save": 1, "loot": (("воровские инструменты", 25), ("зелье лечения", 15)),
                "gold": "2d6", "nature": NATURE_THINKING,
                "kit": ("короткий меч", "кожаный доспех")},
     "огр": {"hp": 59, "ac": 11, "attack": 6, "damage": "2d8+4", "role": ROLE_MELEE,
+            "xp": 450,
             "save": -1, "loot": (("зелье лечения", 20), ("самоцвет", 15)), "gold": "2d6",
             "nature": NATURE_THINKING,
             # Доспех великана (этап 25, шаг 3) — то, чего задача 3 разбора и требовала:
@@ -196,6 +208,7 @@ BESTIARY = {
             # разрешить надеть человеку, либо не заводить вовсе.
             "kit": ("дубина", "доспех великана")},
     "тролль": {"hp": 84, "ac": 15, "attack": 7, "damage": "2d6+4", "role": ROLE_MELEE,
+               "xp": 1800,
                "save": 1, "loot": (("зелье лечения", 30), ("шкура тролля", 40)),
                "gold": "3d6",
                # КД 15 у тролля — ШКУРА, а не броня: ровно тот случай, из-за которого
@@ -211,11 +224,13 @@ BESTIARY = {
                # оставалось правкой одной проверки, а не поиском по бестиарию.
                "nature": NATURE_BEAST},
     "гоблин-лучник": {"hp": 7, "ac": 15, "attack": 4, "damage": "1d6+2",
+                       "xp": 50,
                       "role": ROLE_RANGED, "save": 2,
                       "loot": (("факел", 20),), "gold": "1d4",
                       "nature": NATURE_THINKING,
                       "kit": ("короткий лук", "стрелы", "кожаный доспех")},
     "утопленник": {"hp": 22, "ac": 8, "attack": 3, "damage": "1d6+1",
+                    "xp": 50,
                    "role": ROLE_MELEE, "save": -2, "undead": True,
                    "nature": NATURE_THINKING},
 }
@@ -274,6 +289,15 @@ def bestiary_entry(name):
         if _yo(key) in folded:
             return {**BESTIARY[key], "name": key}
     return None
+
+
+def creature_xp(name, source=""):
+    """Стоимость существа в XP: книжная запись сильнее fallback-тиpa."""
+    known = bestiary_entry(name)
+    if known:
+        return int(known.get("xp") or 0)
+    tier = source if source in ENEMY_TIERS else enemy_tier(source)
+    return int(ENEMY_TIERS[tier].get("xp") or 0)
 
 
 def creature_nature(name, nature=""):

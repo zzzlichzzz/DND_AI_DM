@@ -27,10 +27,14 @@ try:
     from . import wallet
     from . import inventory
     from . import character
+    from . import classes
+    from . import class_features
+    from . import rest
     from . import battle_log
     from . import events
     from . import scene_type
-    from .battle import calcs, combat, enemy_ai, field, geometry, intent, motion, rounds, scene, stats
+    from .battle import (calcs, combat, enemy_ai, field, geometry, intent, morale,
+                         motion, rounds, scene, stats)
     from . import gear
 except ImportError:
     import config
@@ -49,6 +53,9 @@ except ImportError:
     import wallet
     import inventory
     import character
+    import classes
+    import class_features
+    import rest
     import battle_log
     import events
     import scene_type
@@ -61,6 +68,7 @@ except ImportError:
     import battle.combat as combat
     import battle.scene as scene
     import battle.enemy_ai as enemy_ai
+    import battle.morale as morale
     import gear
 
 # Совместимость публичного фасада: старые потребители используют state.random как
@@ -186,6 +194,7 @@ enemy_tier = bestiary.enemy_tier
 enemy_role = bestiary.enemy_role
 enemy_nature = bestiary.enemy_nature
 bestiary_entry = bestiary.bestiary_entry
+creature_xp = bestiary.creature_xp
 creature_nature = bestiary.creature_nature
 creature_kit = bestiary.creature_kit
 kit_words = bestiary.kit_words
@@ -195,6 +204,7 @@ BATTLE_FIXED_SIZE = rules.BATTLE_FIXED_SIZE
 
 # книга заклинаний
 CASTER_SLOTS = mana.CASTER_SLOTS
+SLOT_MANA_VALUE = mana.SLOT_MANA_VALUE
 CIRCLE_COST = mana.CIRCLE_COST
 MAX_LEVEL = mana.MAX_LEVEL
 MANA_REGEN_PER_ROUND = mana.MANA_REGEN_PER_ROUND
@@ -411,6 +421,14 @@ units_connected = field.units_connected
 player_start_cells = field.player_start_cells
 suggest_grid = field.suggest_grid
 plan_enemy_moves = enemy_ai.plan_enemy_moves
+MORALE_HALF_HP = morale.MORALE_HALF_HP
+MORALE_LEADER_FALLEN = morale.MORALE_LEADER_FALLEN
+MORALE_CAUSES = morale.MORALE_CAUSES
+MORALE_DC = morale.MORALE_DC
+clean_morale = morale.clean_morale
+morale_broken = morale.morale_broken
+morale_causes = morale.morale_causes
+apply_morale_checks = morale.apply_morale_checks
 
 # намерения врагов: слова, сверка с шагом и конец боя (этап 45)
 INTENT_CLOSE = intent.INTENT_CLOSE
@@ -443,9 +461,57 @@ battle_over = intent.battle_over
 _free_cell_away = field._free_cell_away
 default_battle = field.default_battle
 
+# классы персонажей и обязательные выборы развития (этап 83)
+SKILLS = classes.SKILLS
+CLASS_PROFILES = classes.CLASS_PROFILES
+DEFAULT_PROFILE = classes.DEFAULT_PROFILE
+_CLASS_SYNONYMS = classes._CLASS_SYNONYMS
+CHOICE_CLASS_SKILLS = classes.CHOICE_CLASS_SKILLS
+CHOICE_FIGHTING_STYLE = classes.CHOICE_FIGHTING_STYLE
+CHOICE_ARCANE_TRADITION = classes.CHOICE_ARCANE_TRADITION
+STYLE_ARCHERY = classes.STYLE_ARCHERY
+STYLE_DEFENSE = classes.STYLE_DEFENSE
+STYLE_DUELING = classes.STYLE_DUELING
+TRADITION_ABJURATION = classes.TRADITION_ABJURATION
+FIGHTING_STYLES = classes.FIGHTING_STYLES
+ARCANE_TRADITIONS = classes.ARCANE_TRADITIONS
+class_name = classes.class_name
+class_profile = classes.class_profile
+class_skill_ids = classes.class_skill_ids
+class_skill_choice = classes.class_skill_choice
+clean_skill_proficiencies = classes.clean_skill_proficiencies
+sync_pending_choices = classes.sync_pending_choices
+set_player_class = classes.set_player_class
+apply_choice = classes.apply_choice
+choice_prompt = classes.choice_prompt
+skill_label = classes.skill_label
+
+# особенности классов и отдых (этап 84)
+SECOND_WIND = class_features.SECOND_WIND
+ACTION_SURGE = class_features.ACTION_SURGE
+ARCANE_RECOVERY = class_features.ARCANE_RECOVERY
+HIT_DICE = class_features.HIT_DICE
+ARCANE_WARD_ACTIVE = class_features.ARCANE_WARD_ACTIVE
+ARCANE_WARD_HP = class_features.ARCANE_WARD_HP
+clean_class_resources = class_features.clean_class_resources
+sync_class_features = class_features.sync_class_features
+reconcile_class_features = class_features.reconcile_class_features
+clear_class_features = class_features.clear_class_features
+fighting_style_hit_bonus = class_features.fighting_style_hit_bonus
+fighting_style_ac_bonus = class_features.fighting_style_ac_bonus
+fighting_style_damage_bonus = class_features.fighting_style_damage_bonus
+use_second_wind = class_features.use_second_wind
+use_action_surge = class_features.use_action_surge
+ward_max = class_features.ward_max
+apply_abjuration_spell = class_features.apply_abjuration_spell
+absorb_damage = class_features.absorb_damage
+recharge_short_rest = class_features.recharge_short_rest
+recharge_long_rest = class_features.recharge_long_rest
+class_actions = class_features.class_actions
+short_rest = rest.short_rest
+long_rest = rest.long_rest
+
 # боевые числа юнитов: профиль, КД, атака, урон и спасбросок (этап 47)
-CLASS_PROFILES = stats.CLASS_PROFILES
-DEFAULT_PROFILE = stats.DEFAULT_PROFILE
 LOOT_SOURCES = stats.LOOT_SOURCES
 PLAYER_WEAPON_DAMAGE = stats.PLAYER_WEAPON_DAMAGE
 UNIT_AC_MAX = stats.UNIT_AC_MAX
@@ -456,9 +522,7 @@ UNIT_DEFAULT_DAMAGE = stats.UNIT_DEFAULT_DAMAGE
 UNIT_HP_MAX = stats.UNIT_HP_MAX
 UNIT_SAVE_MAX = stats.UNIT_SAVE_MAX
 UNIT_SAVE_MIN = stats.UNIT_SAVE_MIN
-_CLASS_SYNONYMS = stats._CLASS_SYNONYMS
 attack_weapon = stats.attack_weapon
-class_profile = stats.class_profile
 clean_unit_combat = stats.clean_unit_combat
 enemy_stats = stats.enemy_stats
 is_enemy_unit = stats.is_enemy_unit
@@ -569,7 +633,10 @@ spend_item = inventory.spend_item
 cured_conditions = inventory.cured_conditions
 use_inventory = inventory.use_inventory
 
-# карточная композиция: характеристики, производные поля и заклинания (этап 56)
+# карточная композиция: характеристики, производные поля, XP и заклинания
+XP_THRESHOLDS = character.XP_THRESHOLDS
+level_for_xp = character.level_for_xp
+grant_experience = character.grant_experience
 apply_stats = character.apply_stats
 set_stat = character.set_stat
 sync_derived = character.sync_derived
@@ -661,7 +728,8 @@ REQUIRED = {"round": 1, "story": "Приключение начинается.",
 # схемы карточки.
 
 PLAYER_DEFAULTS = {"description": "", "traits": "", "skills": "", "conditions": [], "mood": "",
-                   "class_name": "",
+                   "class_name": "", "skill_proficiencies": [], "pending_choices": [],
+                   "fighting_style": "", "arcane_tradition": "", "class_resources": {},
                    "main_stats": [], "stats": {}, "stat_offer": [],
                    "inventory": [], "equipped": {},
                    # size (этап 25, шаг 3) — мерка тела для доспехов. Пустая строка, а не
@@ -849,12 +917,13 @@ def clean_battle(value):
 
 
 def clean_fallen(value):
-    """Павшие в этом бою: [{"name", "source", "ranged", "nature"}]. Мусор отбрасывается.
+    """Павшие: [{"name", "source", "max_hp", "ranged", "nature"}]. Мусор отбрасывается.
 
     Источник чистится по закрытому списку (LOOT_SOURCES): подложенное в сейв слово
     иначе доехало бы до loot_pool и выбрало пул мимо и бестиария, и тиров.
     Имя без источника законно — это враг из бестиария или старый сейв, где поля не было.
 
+    max_hp (этап 81) сохраняет исходный запас отряда для проверки морали после смерти.
     ranged и nature (этап 25, шаг 2) записываются по той же причине, по которой был записан
     источник: снаряжение павшего восстановить в конце боя больше нечем — юнита в units уже
     нет. Без роли лучник ронял бы меч, без природы паук ронял бы хоть что-то. Старый сейв
@@ -871,8 +940,11 @@ def clean_fallen(value):
         if not name:
             continue
         source = str(entry.get("source") or "").strip()
+        top = entry.get("max_hp")
+        top = top if isinstance(top, int) and not isinstance(top, bool) and top > 0 else None
         clean.append({"name": name,
                       "source": source if source in LOOT_SOURCES else "",
+                      **({"max_hp": min(top, stats.UNIT_HP_MAX)} if top is not None else {}),
                       "ranged": bool(entry.get("ranged")),
                       "nature": enemy_nature(entry.get("nature"))})
     return clean
@@ -880,7 +952,8 @@ def clean_fallen(value):
 
 # ---------------------------------------------------------------------------
 # КНИГА ЗАКЛИНАНИЙ И МАННА переехали этапом 38 в пакет dnd/content/spells:
-#   mana.py    — CASTER_SLOTS, CIRCLE_COST, MAX_LEVEL, MANA_REGEN_PER_ROUND,
+#   mana.py    — CASTER_SLOTS, SLOT_MANA_VALUE, CIRCLE_COST, MAX_LEVEL,
+#                MANA_REGEN_PER_ROUND,
 #                mana_max_for_level, clean_mana, regen_mana;
 #   book.py    — FIREBALL_RADIUS и сама SPELLBOOK с описанием полей записи;
 #   reading.py — match_spell, spell_info, spell_target, spell_range, spell_radius,
@@ -1118,6 +1191,10 @@ def normalize(state):
         player["level"] = level if isinstance(level, int) and not isinstance(level, bool) \
             and 1 <= level <= MAX_LEVEL else 1
         player["xp"] = clean_count(player.get("xp"))
+        player["skill_proficiencies"] = classes.clean_skill_proficiencies(
+            player.get("skill_proficiencies"))
+        classes.sync_pending_choices(player)
+        class_features.reconcile_class_features(player)
         # Манна: текущая не выше пула уровня; профиль класса пересчитывается из текста
         # карточки при каждой загрузке. Сейв, который про манну не знал вовсе (нет
         # ключа mana_max), заливается доверху: это миграция, а не восстановление

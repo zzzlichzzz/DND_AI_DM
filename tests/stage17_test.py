@@ -50,7 +50,7 @@ class W:
 
 
 print("\n=== A. таблица манны по уровням")
-check("пул L1..L5", [S.mana_max_for_level(l) for l in range(1, 6)] == [2, 5, 8, 10, 18],
+check("пул L1..L5", [S.mana_max_for_level(l) for l in range(1, 6)] == [2, 3, 8, 10, 18],
       [S.mana_max_for_level(l) for l in range(1, 6)])
 check("L9 = 62 (аутентичная конверсия)", S.mana_max_for_level(9) == 62)
 check("уровень зажат потолком", S.mana_max_for_level(99) == S.mana_max_for_level(S.MAX_LEVEL))
@@ -106,12 +106,13 @@ async def scenario():
     p["spells"].remove("Огненный шар")
 
     await srv.handle(w, "Аня", {"command": "/cast Мистический снаряд"})
-    check("круг I списал 1 манну", p["mana"] == 1, p["mana"])
+    check("круг I списал 2 манны", p["mana"] == 0, p["mana"])
     check("и факт тоже в механике",
           any("Мистический снаряд" in m for m in srv.state["mechanics"]),
           srv.state["mechanics"])
 
     print("\n=== E. Щит даёт +2 КД через armor_class")
+    p["mana"] = 2
     await srv.handle(w, "Аня", {"command": "/cast Щит"})
     check("щит навешен как эффект",
           any(e["text"].startswith("щит") for e in p["conditions"]), p["conditions"])

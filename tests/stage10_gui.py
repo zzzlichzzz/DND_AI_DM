@@ -66,6 +66,7 @@ def clear_sent():
 def offer_state(**player_fields):
     base = {"hp": 10, "max_hp": 10, "description": "", "traits": "", "skills": "",
             "conditions": "", "mood": "", "class_name": "", "main_stats": [],
+            "skill_proficiencies": [], "pending_choices": [],
             "stats": {}, "stat_offer": [], "inventory": [],
             "death_successes": 0, "death_failures": 0, "stable": False, "dead": False}
     base.update(player_fields)
@@ -135,16 +136,21 @@ check("модификатор предсказан рядом со значен�
 print("\n=== «Сохранить» отправляет команды и НЕ пишет состояние")
 entry = window.entries["class_name"]
 # Класс теперь Combobox (readonly): значение выбирается set(), а не insert().
-entry.set("плут")
-window.entries["description"].insert(0, "гном-плут")
+entry.set("воин")
+window.on_class_selected()
+window.skill_vars["athletics"].set(1)
+window.skill_vars["perception"].set(1)
+window.entries["description"].insert(0, "гном-воин")
 window.main_vars["ХАР"].set(1)
 clear_sent()
 before = dict(client.state.get("players", {}).get("Аня", {}))
 window.save()
 commands = sent_commands()
 joined = "\n".join(commands)
-check("класс уехал командой", "/class плут" in joined, commands)
-check("описание уехало командой", "/desc гном-плут" in joined, commands)
+check("класс уехал командой", "/class воин" in joined, commands)
+check("описание уехало командой", "/desc гном-воин" in joined, commands)
+check("два навыка уехали закрытыми id",
+      "/choose class_skills athletics perception" in joined, commands)
 check("основная характеристика уехала до запирания", "/main ХАР" in joined, commands)
 check("раскладка уехала одной командой /stats",
       any(command.startswith("/stats СИЛ=") for command in commands), commands)
@@ -158,7 +164,8 @@ check("локальное состояние не тронуто",
       before == after and not after.get("stats"), after)
 
 print("\n=== частичная раскладка: без согласия ничего не уходит")
-client.handle(offer_state(stat_offer=[15, 14, 12, 10, 8, 6]))
+client.handle(offer_state(stat_offer=[15, 14, 12, 10, 8, 6], class_name="воин",
+                          skill_proficiencies=["athletics", "perception"]))
 window.refresh()
 window.step("СИЛ", 1)
 clear_sent()

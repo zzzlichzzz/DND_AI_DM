@@ -294,11 +294,12 @@ S.apply_unit_hp(field, "Гоблин", -3)
 check("раненый в список павших не попадает", field.get("fallen") in (None, []),
       field.get("fallen"))
 S.apply_unit_hp(field, "Гоблин", -99)
-# Запись пополнена этапом 25 (шаг 2): роль и природа нужны, чтобы восстановить НАДЕТОЕ
-# в конце боя — юнита к тому моменту уже нет. Без роли лучник ронял бы меч.
-check("убитый записан с именем, источником, ролью и природой",
+# Запись пополнена этапами 25 и 81: роль и природа восстанавливают добычу,
+# исходный запас HP позволяет честно считать потери отряда после снятия фигурки.
+check("убитый записан с именем, источником, HP, ролью и природой",
       field["fallen"] == [{"name": "Гоблин", "source": "bestiary",
-                           "ranged": False, "nature": S.NATURE_THINKING}],
+                            "max_hp": 7,
+                            "ranged": False, "nature": S.NATURE_THINKING}],
       field.get("fallen"))
 check("и снят с поля тем же вызовом", "Гоблин" not in field["units"], list(field["units"]))
 # Список ведёт apply_unit_hp, значит любой источник урона попадает в него сам: удар,
@@ -387,8 +388,8 @@ async def scenario():
           names_of(anya))
     check("монеты с павшего зачислены", anya["gold"] > 0, anya["gold"])
     facts = list(srv.state["mechanics"])
-    check("победа и добыча — ДВЕ строки: обрезка не должна съедать перечень",
-          len(facts) == 2 and "бой закончен" in facts[0], facts)
+    check("победа, добыча и опыт — отдельные строки без обрезки",
+          len(facts) == 3 and "бой закончен" in facts[0] and "Опыт" in facts[2], facts)
     check("факт добычи запрещает дописывать находки И называет их",
           "НЕ добавляй других находок" in facts[1] and "факел" in facts[1], facts[1])
     check("каждая строка влезает в предел без обрезки",
@@ -432,7 +433,7 @@ async def scenario():
     # Молчание оказалось дороже пустого факта, потому что модель не различает «нечего»
     # и «мне не сказали». Теперь пустая добыча — тоже факт, и он запрещающий.
     check("пустая добыча объявляется фактом, а не молчанием",
-          len(srv.state["mechanics"]) == 2
+          len(srv.state["mechanics"]) == 3
           and "не нашлось НИЧЕГО" in srv.state["mechanics"][1], srv.state["mechanics"])
     check("но бой всё равно закончился", not srv.state["battle"]["active"])
     # Нежить: оружие падает, монет нет. Проверяется вместе с концом боя, потому что
@@ -459,7 +460,7 @@ async def scenario():
     finally:
         L.random = saved
     check("невыпавший пул даёт факт о пустых карманах, а не молчание",
-          len(srv.state["mechanics"]) == 2
+          len(srv.state["mechanics"]) == 3
           and "не нашлось НИЧЕГО" in srv.state["mechanics"][1]
           and "нашли ровно это" not in srv.state["mechanics"][1], srv.state["mechanics"])
 
@@ -656,9 +657,10 @@ closer = next((node for node in package_nodes
 order = [node.func.attr for node in sorted(
     (node for node in ast.walk(closer)
      if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-     and node.func.attr in ("award_loot", "close_battle")),
+     and node.func.attr in ("award_xp", "award_loot", "close_battle")),
     key=lambda node: (node.lineno, node.col_offset))]
-check("добыча считается ДО снятия боя", order == ["award_loot", "close_battle"], order)
+check("опыт и добыча считаются ДО снятия боя",
+      order == ["award_xp", "award_loot", "close_battle"], order)
 
 print(f"\n=== провалено {len(bad)}")
 if bad:

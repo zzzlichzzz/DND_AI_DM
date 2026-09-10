@@ -63,6 +63,7 @@ SPELLBOOK = {
                            "description": "три дротика чистой силы несутся к цели, "
                                           "не зная промаха"},
     "Щит": {"circle": 1, "type": "reaction", "effect": "shield", "damage": None,
+             "school": "abjuration",
             "target": TARGET_SELF,
             "description": "мерцающий барьер встаёт между вами и опасностью"},
     "Огненный шар": {"circle": 3, "type": "action", "effect": "fact",

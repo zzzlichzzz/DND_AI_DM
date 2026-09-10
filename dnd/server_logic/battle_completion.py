@@ -1,11 +1,13 @@
 try:
-    from ..state import (apply_items, battle_over, can_act, clean_fallen, default_battle,
-                         enemy_units, grant_gold, money_line, roll_loot, save_state,
+    from ..state import (apply_items, battle_over, can_act, clean_fallen, creature_xp,
+                          default_battle, enemy_units, grant_experience, grant_gold,
+                          money_line, roll_loot, save_state,
                          split_gold, split_loot)
     from .contract import EMPTY_LOOT_FACT
 except ImportError:
-    from state import (apply_items, battle_over, can_act, clean_fallen, default_battle,
-                       enemy_units, grant_gold, money_line, roll_loot, save_state,
+    from state import (apply_items, battle_over, can_act, clean_fallen, creature_xp,
+                        default_battle, enemy_units, grant_experience, grant_gold,
+                        money_line, roll_loot, save_state,
                        split_gold, split_loot)
     from server_logic.contract import EMPTY_LOOT_FACT
 
@@ -63,6 +65,7 @@ class BattleCompletionMixin:
         # Добыча считается ДО close_battle: он стирает список павших вместе с остальным
         # состоянием одного боя. И до объявления победы — рассказчик должен получить оба
         # факта разом, иначе он опишет победу в одном раунде, а находку в следующем.
+        xp = await self.award_xp()
         loot = await self.award_loot()
         calmed = self.close_battle()
         save_state(self.state)
@@ -79,9 +82,38 @@ class BattleCompletionMixin:
         # его. Обе строки едут в ОДНОМ промпте, так что рассказчик видит их разом.
         if loot:
             self.remember_mechanics(loot)
+        if xp:
+            self.remember_mechanics(xp)
         await self.system("Противников на поле не осталось: бой окончен."
                           + (f" Тип сцены: {calmed}." if calmed else ""))
         return True
+
+    async def award_xp(self):
+        """Делит XP павших поровну между участниками победившего отряда."""
+        battle = self.state.get("battle") or {}
+        fallen = clean_fallen(battle.get("fallen"))
+        participants = [name for name, unit in (battle.get("units") or {}).items()
+                        if isinstance(unit, dict) and unit.get("is_player")
+                        and name in (self.state.get("players") or {})]
+        total = sum(creature_xp(entry.get("name"), entry.get("source"))
+                    for entry in fallen)
+        if not participants or total <= 0:
+            return ""
+        base, extra = divmod(total, len(participants))
+        awards = {}
+        levels = []
+        for index, name in enumerate(participants):
+            amount = base + (1 if index < extra else 0)
+            result = grant_experience(self.state["players"][name], amount)
+            awards[name] = result["added"]
+            if result["levels_gained"]:
+                levels.append(f"{name} достигает {result['level']}-го уровня")
+        save_state(self.state)
+        phrase = ", ".join(f"{name} +{amount}" for name, amount in awards.items())
+        await self.system("Опыт за победу: " + phrase + "."
+                          + ((" " + "; ".join(levels) + ".") if levels else ""))
+        await self.send_state()
+        return "Опыт за побеждённых начислен кодом: " + phrase + "."
 
     async def award_loot(self):
         """Добыча с павших этого боя. Возвращает готовый факт для рассказчика или "".
@@ -234,6 +266,9 @@ class BattleCompletionMixin:
         # провоцированных атак. Без боя они бессмысленны, и оставлять их значило бы
         # унести в следующую схватку израсходованную реакцию.
         self.reaction_used.clear()
+        self.acted_this_round.clear()
+        self.action_surge_active.clear()
+        self.bonus_used.clear()
         self.disengaged.clear()
         self.enemy_before.clear()
         self.round_origin.clear()

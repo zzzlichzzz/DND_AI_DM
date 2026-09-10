@@ -39,6 +39,7 @@ try:
     from .server_logic.battle_completion import BattleCompletionMixin
     from .server_logic.battlefield import BattlefieldMixin
     from .server_logic.character import CharacterMixin
+    from .server_logic.class_features import ClassFeaturesMixin
     from .server_logic.debug import DebugMixin
     from .server_logic.direct_attacks import DirectAttacksMixin
     from .server_logic.effects import EffectsMixin
@@ -80,9 +81,10 @@ try:
                        town_size, town_stock_limit,
                         BATTLE_DEFAULT_SPEED, MOVE_CELL_TAKEN, roll_initiative,
                         SIDE_ENEMIES, SIDE_PLAYERS,
-                        clean_mechanics, cast_spell, clean_private, class_profile,
+                         clean_mechanics, cast_spell, clean_private, class_actions,
+                         class_profile, choice_prompt,
                         ability_mod, apply_move, condition_line, conditions_line,
-                        correct_scene_type, regen_mana, MANA_REGEN_PER_ROUND,
+                         correct_scene_type,
                         effective_max_hp, clean_inventory, inventory_line,
                         inventory_names, item_info, item_kind, item_range,
                         item_target, item_template, match_inventory, spend_item,
@@ -128,6 +130,7 @@ except ImportError:
     from server_logic.battle_completion import BattleCompletionMixin
     from server_logic.battlefield import BattlefieldMixin
     from server_logic.character import CharacterMixin
+    from server_logic.class_features import ClassFeaturesMixin
     from server_logic.debug import DebugMixin
     from server_logic.direct_attacks import DirectAttacksMixin
     from server_logic.effects import EffectsMixin
@@ -170,10 +173,10 @@ except ImportError:
                        apply_move, BATTLE_DEFAULT_SPEED, default_battle,
                        MOVE_CELL_TAKEN, roll_initiative,
                        SIDE_ENEMIES, SIDE_PLAYERS,
-                       clean_mechanics, cast_spell, clean_private, class_profile,
+                       clean_mechanics, cast_spell, clean_private, class_actions,
+                       class_profile, choice_prompt,
                        ability_mod, clean_battle, mana_max_for_level,
-                       regen_mana, MANA_REGEN_PER_ROUND,
-                       condition_line, conditions_line,
+                        condition_line, conditions_line,
                        correct_scene_type,
                        effective_max_hp, clean_inventory, inventory_line,
                        inventory_names, item_info, item_kind, item_range,
@@ -231,7 +234,7 @@ _squash = names._squash
 enemy_unit_name = names.enemy_unit_name
 
 
-class GameServer(DebugMixin, EffectsMixin, JournalMixin, TradeMixin, BattleCompletionMixin, BattlefieldMixin, SpellsMixin, DirectAttacksMixin, ItemActionsMixin, ActionEconomyMixin,
+class GameServer(DebugMixin, EffectsMixin, JournalMixin, TradeMixin, BattleCompletionMixin, BattlefieldMixin, SpellsMixin, DirectAttacksMixin, ItemActionsMixin, ClassFeaturesMixin, ActionEconomyMixin,
                  GearMixin, ItemsMixin, CharacterMixin, HealthMixin, ViewsMixin):
     def __init__(self, model, settings=None):
         self.clients = {}
@@ -285,6 +288,8 @@ class GameServer(DebugMixin, EffectsMixin, JournalMixin, TradeMixin, BattleCompl
         # «действия восстанавливаются на следующий ход» — требование пользователя, и все
         # ограничители снимаются в одном месте, чтобы одно из них не забылось.
         self.acted_this_round = {}
+        self.action_surge_active = set()
+        self.bonus_used = {}
         # Кто потратил РЕАКЦИЮ в этом раунде: {имя: на кого}. Одна на раунд у каждого,
         # включая врагов. Провоцированная атака — реакция, и тот же счётчик потом обслужит
         # Щит: в 5e это одна и та же ячейка, и разводить их значило бы позволить магу
@@ -424,12 +429,16 @@ class GameServer(DebugMixin, EffectsMixin, JournalMixin, TradeMixin, BattleCompl
         # книги не шлём — вкладка показывает только свои способности.
         me = player
         view["spellbook"] = spellbook_view(me) if isinstance(me, dict) else []
+        view["choice_prompt"] = choice_prompt(me) if isinstance(me, dict) else {}
+        view["proficiency"] = rules.proficiency_bonus(me.get("level")) \
+            if isinstance(me, dict) else rules.PROFICIENCY_BONUS
         # Витрина АТАК того же адресата (этап 29): чем он бьёт прямо сейчас и что даёт
         # каждый вариант. Собирает сервер по той же причине, что spellbook: каталог
         # оружия, правило хвата, бонус попадания и досягаемость знает только он. До этого
         # этапа игрок не видел ни формулы удара, ни того, что у него есть кулаки, —
         # оружие «не давало атак», хотя механика уже читала слот при каждом ударе.
         view["attacks"] = attacks_view(me) if isinstance(me, dict) else []
+        view["class_actions"] = class_actions(me) if isinstance(me, dict) else []
         # Бюджет действий за раунд (протокол 19) — готовыми числами: сколько действий и
         # доп.действий даёт класс с уровнем, считает сервер. Клиент печатает это строкой
         # над витриной способностей.
@@ -439,7 +448,8 @@ class GameServer(DebugMixin, EffectsMixin, JournalMixin, TradeMixin, BattleCompl
         # /disengage), и строка «действие[1\1]» обязана перестать врать. Считает сервер по
         # той же причине, по которой он считает reach: правила знает только он.
         budget = action_budget(me) if isinstance(me, dict) else {"actions": 1, "bonus": 1}
-        spent = 1 if name in self.acted_this_round else 0
+        budget["actions"] = self.action_capacity(name)
+        spent = self.action_used_count(name)
         battle_units = battle_now.get("units") or {}
         my_unit = battle_units.get(name) if isinstance(battle_units, dict) else None
         left = self.movement_left(name)
@@ -448,7 +458,9 @@ class GameServer(DebugMixin, EffectsMixin, JournalMixin, TradeMixin, BattleCompl
         view["action_budget"] = {
             **budget,
             "used": min(spent, int(budget.get("actions") or 1)),
-            "what": self.acted_this_round.get(name, ""),
+            "what": self.action_descriptions(name),
+            "bonus_used": 1 if name in self.bonus_used else 0,
+            "bonus_what": self.bonus_used.get(name, ""),
             "reaction_used": 1 if name in self.reaction_used else 0,
             "move_left": left if isinstance(left, int) else None,
             "disengaged": name in self.disengaged,
@@ -677,6 +689,12 @@ class GameServer(DebugMixin, EffectsMixin, JournalMixin, TradeMixin, BattleCompl
             await self.send_state(writer)
         elif command.partition(" ")[0] in SHEET_COMMANDS:
             await self.edit_sheet(writer, name, command)
+        elif command.partition(" ")[0] == "/choose":
+            await self.choose_character(writer, name, command.partition(" ")[2])
+        elif command.partition(" ")[0] == "/feature":
+            await self.feature_cmd(writer, name, command.partition(" ")[2])
+        elif command.partition(" ")[0] == "/rest":
+            await self.rest_cmd(writer, name, command.partition(" ")[2])
         elif command.partition(" ")[0] == "/cond":
             await self.condition_cmd(writer, name, command.partition(" ")[2])
         elif command == "/sheet":
@@ -1300,6 +1318,8 @@ class GameServer(DebugMixin, EffectsMixin, JournalMixin, TradeMixin, BattleCompl
             round_reactions = dict(self.reaction_used)
             self.round_origin.clear()
             self.acted_this_round.clear()
+            self.action_surge_active.clear()
+            self.bonus_used.clear()
             self.reaction_used.clear()
             self.disengaged.clear()
             self.enemy_before.clear()
@@ -1324,25 +1344,7 @@ class GameServer(DebugMixin, EffectsMixin, JournalMixin, TradeMixin, BattleCompl
                                    for who, text in actions.items())
                          or "заявок нет, только спасброски"))
             saves = self.roll_death_saves()
-            # Манна за раунд (этап 26). Здесь, вместе со снятием ограничителей: «новый ход —
-            # новые возможности» касается и ресурса. Один раз за раунд по построению —
-            # resolve_round и есть граница раунда, второго счётчика заводить не нужно.
-            #
-            # В чат не объявляется и в промпт не уходит: это не событие, а тик, и строка
-            # «Аня +1 манны» каждый раунд у каждого была бы шумом, который вытеснил бы из
-            # логов настоящие броски. Игрок видит новое число в строке ресурсов, потому что
-            # снимок состояния уезжает ниже тем же раундом.
-            regained = {name: regen_mana(player)
-                        for name, player in self.state["players"].items()}
-            regained = {name: gain for name, gain in regained.items() if gain}
-            if regained:
-                # Хосту в диагностику, а не игрокам в чат: ему полезно видеть, что тик
-                # вообще идёт (девять этапов регенерации не было вовсе именно потому,
-                # что её отсутствие ничем не проявлялось).
-                diag.info("манна за раунд: "
-                          + ", ".join(f"{name} +{gain}"
-                                      for name, gain in regained.items()))
-            if saves or regained:
+            if saves:
                 save_state(self.state)
 
         for name in refused:
