@@ -469,14 +469,18 @@ _CLASS_SYNONYMS = classes._CLASS_SYNONYMS
 CHOICE_CLASS_SKILLS = classes.CHOICE_CLASS_SKILLS
 CHOICE_FIGHTING_STYLE = classes.CHOICE_FIGHTING_STYLE
 CHOICE_ARCANE_TRADITION = classes.CHOICE_ARCANE_TRADITION
+CHOICE_WIZARD_LEVEL_2_SPELLS = classes.CHOICE_WIZARD_LEVEL_2_SPELLS
 STYLE_ARCHERY = classes.STYLE_ARCHERY
 STYLE_DEFENSE = classes.STYLE_DEFENSE
 STYLE_DUELING = classes.STYLE_DUELING
 TRADITION_ABJURATION = classes.TRADITION_ABJURATION
+WIZARD_LEVEL_2_SPELLS = classes.WIZARD_LEVEL_2_SPELLS
 FIGHTING_STYLES = classes.FIGHTING_STYLES
 ARCANE_TRADITIONS = classes.ARCANE_TRADITIONS
 class_name = classes.class_name
 class_profile = classes.class_profile
+primary_stat = classes.primary_stat
+sync_primary_stat = classes.sync_primary_stat
 class_skill_ids = classes.class_skill_ids
 class_skill_choice = classes.class_skill_choice
 clean_skill_proficiencies = classes.clean_skill_proficiencies
@@ -637,6 +641,7 @@ use_inventory = inventory.use_inventory
 XP_THRESHOLDS = character.XP_THRESHOLDS
 level_for_xp = character.level_for_xp
 grant_experience = character.grant_experience
+character_creation_status = character.character_creation_status
 apply_stats = character.apply_stats
 set_stat = character.set_stat
 sync_derived = character.sync_derived
@@ -1227,7 +1232,8 @@ def normalize(state):
         # характеристик одного персонажа меняла бы всех.
         player["stats"] = clean_stats(player.get("stats"))
         player["stat_offer"] = clean_offer(player.get("stat_offer"))
-        player["main_stats"] = clean_main_stats(player.get("main_stats"))
+        # Основная характеристика определяется классом, а не ручной галочкой.
+        classes.sync_primary_stat(player)
         if player["stats"]:
             # Запертый набор не живёт рядом с предложением на раскладку: это противоречие,
             # которое зовёт к перебросу уже сохранённого. Чинится стиранием предложения.

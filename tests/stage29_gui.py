@@ -99,6 +99,8 @@ def state_message(attacks=None, spellbook=None, mana=0, mana_max=0, klass="во�
                            "reaction_used": 0, "move_left": 6, "disengaged": False},
         "class_actions": [] if class_actions is None else class_actions,
         "choice_prompt": {} if choice_prompt is None else choice_prompt,
+        "character_creation": {"complete": True, "missing": [],
+                               "primary_stat": "ИНТ" if klass == "волшебник" else "СИЛ"},
     }}
 
 
@@ -317,11 +319,13 @@ clear()
 client.handle(state_message(
     class_actions=[{"id": "second_wind", "label": "Второе дыхание",
                     "command": "/feature second_wind", "available": True}],
-    choice_prompt={"id": "class_skills", "choose": 2,
-                   "options": [{"id": "medicine", "label": "Медицина", "stat": "МДР",
-                                 "description": "Оказать первую помощь и определить состояние существа."},
-                               {"id": "insight", "label": "Проницательность", "stat": "МДР",
-                                "description": "Понять намерения, эмоции и распознать ложь."}]}))
+    choice_prompt={"id": "arcane_tradition", "choose": 1,
+                   "options": [{"id": "evocation", "label": "Школа воплощения",
+                                 "stat": "ИНТ",
+                                 "description": "Управлять разрушительной магией."},
+                               {"id": "abjuration", "label": "Школа ограждения",
+                                "stat": "ИНТ",
+                                "description": "Защищать союзников магией."}]}))
 client.show_tab("скиллы")
 root.update()
 buttons = {button.cget("text"): button for button in buttons_of(client.skills_body)}
@@ -341,18 +345,17 @@ def collect_choice_options(widget):
         collect_choice_options(child)
 
 collect_choice_options(client.choice_window.top)
-check("окно объясняет варианты и характеристику навыка",
-      any("Медицина (МДР)" in text and "Оказать первую помощь" in text
+check("окно объясняет варианты и характеристику традиции",
+      any("Школа воплощения (ИНТ)" in text and "разрушительной магией" in text
           for text in choice_options)
-      and any("Проницательность (МДР)" in text and "распознать ложь" in text
+      and any("Школа ограждения (ИНТ)" in text and "Защищать союзников" in text
               for text in choice_options), choice_options)
-client.choice_window.vars["medicine"].set(1)
-client.choice_window.vars["insight"].set(1)
+client.choice_window.vars["evocation"].set(1)
 client.choice_window.submit()
 buttons["Второе дыхание"].invoke()
 root.update()
 check("окно и кнопка отправляют только готовые серверные команды",
-      commands() == ["/choose class_skills medicine insight", "/feature second_wind"], commands())
+      commands() == ["/choose arcane_tradition evocation", "/feature second_wind"], commands())
 client.handle(state_message(class_actions=[]))
 root.update()
 check("выполненный выбор закрывает окно", client.choice_window is None,
@@ -369,7 +372,7 @@ check("уровень и опыт видны без открытия редак�
 print("\n=== L. версия протокола совпадает с серверной")
 from dnd.server import PROTO_VERSION  # noqa: E402
 check("клиент и сервер говорят на одном протоколе",
-      UI.CLIENT_PROTO == PROTO_VERSION == 26, (UI.CLIENT_PROTO, PROTO_VERSION))
+      UI.CLIENT_PROTO == PROTO_VERSION == 27, (UI.CLIENT_PROTO, PROTO_VERSION))
 
 root.destroy()
 

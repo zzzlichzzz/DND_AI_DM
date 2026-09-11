@@ -133,9 +133,8 @@ try:
         check(f"{who} видит свой набор из шести",
               isinstance(offer, list) and len(offer) == 6, offer)
 
-    print("\n=== /class и /main до сохранения, затем /stats запирает")
-    anya.cmd("/class плут")
-    anya.cmd("/main ХАР")
+    print("\n=== класс сам задаёт основную характеристику, затем /stats запирает")
+    anya.cmd("/class воин")
     offer = sorted(anya.state()["players"]["Аня"]["stat_offer"], reverse=True)
     pairs = " ".join(f"{code}={value}" for code, value in zip(
         ["СИЛ", "ЛОВ", "ТЕЛ", "ИНТ", "МДР", "ХАР"], offer))
@@ -143,11 +142,11 @@ try:
     anya.wait(0.6)
     person = anya.state()["players"]["Аня"]
     check("раскладка сохранена в состоянии", bool(person["stats"]), person["stats"])
-    check("основная характеристика записана", person["main_stats"] == ["ХАР"], person["main_stats"])
-    check("класс записан", person["class_name"] == "плут", person["class_name"])
+    check("основная характеристика записана", person["main_stats"] == ["СИЛ"], person["main_stats"])
+    check("класс записан", person["class_name"] == "воин", person["class_name"])
     check("набор стёрт после сохранения", person["stat_offer"] == [], person["stat_offer"])
     check("сосед видит карточку Ани с классом и статами",
-          boris.state()["players"]["Аня"]["class_name"] == "плут"
+          boris.state()["players"]["Аня"]["class_name"] == "воин"
           and bool(boris.state()["players"]["Аня"]["stats"]),
           boris.state()["players"]["Аня"])
 
@@ -196,7 +195,7 @@ try:
     print("\n=== сейв согласован с тем, что видно клиентам")
     on_disk = saved()["players"]["Аня"]
     check("в сейве класс, основная и запертый набор",
-          on_disk["class_name"] == "плут" and on_disk["main_stats"] == ["ХАР"]
+          on_disk["class_name"] == "воин" and on_disk["main_stats"] == ["СИЛ"]
           and on_disk["stats"].get("ХАР") == 20 and on_disk["stat_offer"] == [], on_disk)
     anya.close()
     boris.close()
@@ -211,7 +210,7 @@ try:
     person = anya.state()["players"]["Аня"]
     check("запертый набор на месте", person["stats"].get("ХАР") == 20, person["stats"])
     check("класс и основная на месте",
-          person["class_name"] == "плут" and person["main_stats"] == ["ХАР"],
+          person["class_name"] == "воин" and person["main_stats"] == ["СИЛ"],
           (person["class_name"], person["main_stats"]))
     check("набор на раскладку не вернулся из ниоткуда", person["stat_offer"] == [],
           person["stat_offer"])

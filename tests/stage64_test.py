@@ -13,8 +13,7 @@ from _sources import SRC  # noqa: E402
 
 bad = []
 NAMES = ["edit_sheet", "choose_character", "sheet_report", "stat_roll",
-         "parse_layout", "stats_refusal", "stats_save", "main_stats_cmd",
-         "set_stat_cmd", "set_main_cmd", "grant_xp"]
+         "parse_layout", "stats_refusal", "stats_save", "set_stat_cmd", "grant_xp"]
 
 
 def check(name, condition, extra=""):

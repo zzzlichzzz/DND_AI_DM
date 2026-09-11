@@ -114,14 +114,12 @@ check("валидный offer сортируется убыванием",
       norm_player({"stat_offer": [10, 15, 12]})["stat_offer"] == [])
 check("offer не той длины даёт пусто",
       norm_player({"stat_offer": [15, 14]})["stat_offer"] == [])
-check("«Сила» опознаётся как СИЛ",
-      norm_player({"main_stats": ["Сила"]})["main_stats"] == ["СИЛ"])
-check("регистр и дубликаты чистятся",
-      norm_player({"main_stats": ["хар", "ХАР", "мдр"]})["main_stats"] == ["ХАР", "МДР"])
-check("третья основная срезается",
-      len(norm_player({"main_stats": list(R.STAT_CODES)})["main_stats"]) == R.MAIN_STATS_MAX)
-check("неизвестное название выбрасывается",
-      norm_player({"main_stats": ["Удача"]})["main_stats"] == [])
+check("класс воина заменяет старую ручную основную на СИЛ",
+      norm_player({"class_name": "воин", "main_stats": ["ХАР"]})["main_stats"] == ["СИЛ"])
+check("класс волшебника заменяет старую ручную основную на ИНТ",
+      norm_player({"class_name": "волшебник", "main_stats": ["МДР"]})["main_stats"] == ["ИНТ"])
+check("без поддержанного класса основная пуста",
+      norm_player({"main_stats": ["Сила"]})["main_stats"] == [])
 saved_offer = player(stats=dict(good), stat_offer=[18, 3])
 box = {"players": {"Т": saved_offer}}
 S.normalize(box)
@@ -261,15 +259,14 @@ check("коды в сообщении совпадают с rules",
 check("границы и бонус в сообщении из правил",
       LIMITS_MESSAGE["stat_min"] == R.STAT_MIN and LIMITS_MESSAGE["stat_max"] == R.STAT_MAX
       and LIMITS_MESSAGE["proficiency"] == R.PROFICIENCY_BONUS
-      and LIMITS_MESSAGE["main_max"] == R.MAIN_STATS_MAX
       and LIMITS_MESSAGE["stat_sets"] == R.STAT_SETS)
 check("/class в командах карточки", "/class" in SHEET_COMMANDS
       and SHEET_COMMANDS["/class"][0] == "class_name")
 check("новые команды разрешены без сознания: это метаданные",
-      {"/statroll", "/stats", "/setstat", "/setmain"} <= UNCONSCIOUS_ALLOWED)
+      {"/statroll", "/stats", "/setstat"} <= UNCONSCIOUS_ALLOWED)
 check("справка упоминает характеристики",
-      all(cmd in HELP_TEXT for cmd in ("/class", "/statroll", "/stats", "/main",
-                                       "/setstat", "/setmain")), HELP_TEXT)
+      all(cmd in HELP_TEXT for cmd in ("/class", "/statroll", "/stats", "/setstat"))
+      and "/main" not in HELP_TEXT and "/setmain" not in HELP_TEXT, HELP_TEXT)
 
 
 class FakeWriter:
@@ -350,11 +347,10 @@ async def scenario():
     await srv.handle(w, "Аня", {"command": "/stats " + pairs})
     check("повторное сохранение показывает хостовую лазейку",
           "/setstat" in w.last()["message"], w.last())
-    await srv.handle(w, "Аня", {"command": "/main ХАР"})
-    check("основная после запирания отказывает и зовёт /setmain",
-          "/setmain" in w.last()["message"], w.last())
+    check("основная характеристика осталась классовой",
+          card["main_stats"] == ["СИЛ"], card["main_stats"])
 
-    print("\n=== J. /setstat и /setmain: право хоста")
+    print("\n=== J. /setstat: право хоста")
     await srv.handle(w, "Аня", {"command": "/setstat Аня ХАР 20"})
     check("хост поднял характеристику до 20",
           srv.state["players"]["Аня"]["stats"]["ХАР"] == 20,
@@ -376,27 +372,21 @@ async def scenario():
     check("до сохранения набора точечная правка отказана",
           "не сохранены" in w.last()["message"], w.last())
 
-    print("\n=== K. /main до запирания и отчёт /sheet")
-    # Свежий стол: у Ани ещё нет ни набора, ни запирания.
+    print("\n=== K. основная характеристика выводится из класса и видна в /sheet")
     srv.state = S.default_state()
     srv.state["players"]["Аня"] = S.new_player()
-    await srv.handle(w, "Аня", {"command": "/main харизма инТ"})
-    check("основные приняты в любом регистре и приведены к кодам",
-          srv.state["players"]["Аня"]["main_stats"] == ["ХАР", "ИНТ"],
+    await srv.handle(w, "Аня", {"command": "/class волшебник"})
+    check("волшебник автоматически получает Интеллект",
+          srv.state["players"]["Аня"]["main_stats"] == ["ИНТ"],
           srv.state["players"]["Аня"]["main_stats"])
-    await srv.handle(w, "Аня", {"command": "/main"})
-    check("пустая /main показывает текущее", "ХАР" in w.last()["message"], w.last())
     await srv.handle(w, "Аня", {"command": "/statroll"})
     offer = sorted(srv.state["players"]["Аня"]["stat_offer"], reverse=True)
     pairs = " ".join(f"{code}={value}" for code, value in zip(R.STAT_CODES, offer))
     await srv.handle(w, "Аня", {"command": f"/stats {pairs}"})
     check("раскладка в порядке убывания тоже принимается",
           bool(srv.state["players"]["Аня"]["stats"]), srv.state["players"]["Аня"]["stats"])
-    await srv.handle(w, "Аня", {"command": "/setmain Аня харизма"})
-    check("хост задаёт основные после запирания",
-          srv.state["players"]["Аня"]["main_stats"] == ["ХАР"],
-          srv.state["players"]["Аня"]["main_stats"])
     report = srv.sheet_report("Аня")
+    check("отчёт объясняет классовую основную характеристику", "Интеллект" in report, report)
     check("/sheet показывает сохранённые характеристики, основные и бонус",
           "Характеристики:" in report and "Основные характеристики" in report
           and "+2" in report, report)
@@ -441,7 +431,7 @@ print("\n=== M. структурная ast-проверка пути в хара
 STAT_FIELDS = ("stats", "stat_offer", "main_stats")
 offenders = []
 for module, tree in SRC.trees():
-    if module in {"dnd/state.py", "dnd/character.py", "dnd/vitals.py"}:
+    if module in {"dnd/state.py", "dnd/character.py", "dnd/classes.py", "dnd/vitals.py"}:
         continue
     for node in ast.walk(tree):
         targets = []

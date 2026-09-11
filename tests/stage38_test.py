@@ -393,7 +393,10 @@ mage9["spells"] = list(book.SPELLBOOK)
 view = S.spellbook_view(mage9)
 check("витрина показывает всю книгу девятому уровню и считает цены",
       [(row["name"], row["circle"], row["cost"]) for row in view]
-      == [("Свет", 0, 0), ("Мистический снаряд", 1, 2), ("Щит", 1, 2), ("Огненный шар", 3, 4)],
+      == [("Свет", 0, 0), ("Маскировка", 1, 2),
+          ("Мистический снаряд", 1, 2), ("Обнаружение магии", 1, 2),
+          ("Опознание", 1, 2), ("Понимание языков", 1, 2),
+          ("Щит", 1, 2), ("Огненный шар", 3, 4)],
       [(row["name"], row["cost"]) for row in view])
 fireball = next(row for row in view if row["name"] == "Огненный шар")
 check("площадь шара книжная и режется размером поля",
@@ -401,7 +404,9 @@ check("площадь шара книжная и режется размером
       and fireball["friendly_fire"] is True, fireball)
 low = S.spellbook_view(dict(mage, spells=list(book.SPELLBOOK)))
 check("первому уровню третий круг не показывается",
-      [row["name"] for row in low] == ["Свет", "Мистический снаряд", "Щит"],
+      [row["name"] for row in low]
+      == ["Свет", "Маскировка", "Мистический снаряд", "Обнаружение магии",
+          "Опознание", "Понимание языков", "Щит"],
       [row["name"] for row in low])
 check("спасбросок шара берётся из записи, у снаряда его нет",
       (S.spell_save_stat(S.spell_info("Огненный шар")),

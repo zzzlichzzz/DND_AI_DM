@@ -401,7 +401,7 @@ for node in client_tree.body:
         except (ValueError, TypeError, SyntaxError):
             continue
 check("протокол поднят и совпадает у клиента с сервером",
-      client_consts.get("CLIENT_PROTO") == PROTO_VERSION == 26,
+      client_consts.get("CLIENT_PROTO") == PROTO_VERSION == 27,
       (client_consts.get("CLIENT_PROTO"), PROTO_VERSION))
 
 

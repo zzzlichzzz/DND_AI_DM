@@ -10,7 +10,8 @@ def check(name, cond, extra=""):
     print(("  OK  " if cond else "  FAIL ") + name + ("   " + str(extra) if extra else ""))
     if not cond: bad.append(name)
 
-ROSTER = ["level_for_xp", "grant_experience", "apply_stats", "set_stat", "sync_derived", "cast_spell",
+ROSTER = ["character_creation_status", "level_for_xp", "grant_experience",
+          "apply_stats", "set_stat", "sync_derived", "cast_spell",
           "spell_save_dc", "condition_line"]
 top = [n.name for n in SRC.tree("dnd/character.py").body if isinstance(n, ast.FunctionDef)]
 check("точный состав карточного домена", top == ROSTER, top)

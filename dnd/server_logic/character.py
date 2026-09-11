@@ -6,10 +6,10 @@ try:
     from ..state import (_stat_code, PLAYER_TEXT_LIMITS, STATS_BAD_CODE,
                           STATS_BAD_SET, STATS_BAD_VALUE, STATS_LOCKED,
                           STATS_NO_OFFER, STATS_NOT_SAVED, ability_mod,
-                          apply_main_stats, apply_stats, class_profile,
+                          apply_stats,
                           condition_line, conditions_line, inventory_line,
                           apply_choice, grant_experience, offer_stats, save_state,
-                          set_player_class, skill_label,
+                          set_player_class, sync_derived,
                          set_stat, stats_line)
 except ImportError:
     import rules
@@ -17,10 +17,10 @@ except ImportError:
     from state import (_stat_code, PLAYER_TEXT_LIMITS, STATS_BAD_CODE,
                         STATS_BAD_SET, STATS_BAD_VALUE, STATS_LOCKED,
                         STATS_NO_OFFER, STATS_NOT_SAVED, ability_mod,
-                        apply_main_stats, apply_stats, class_profile,
+                        apply_stats,
                         condition_line, conditions_line, inventory_line,
                         apply_choice, grant_experience, offer_stats, save_state,
-                        set_player_class, skill_label,
+                        set_player_class, sync_derived,
                        set_stat, stats_line)
 
 
@@ -42,16 +42,11 @@ class CharacterMixin:
             result = set_player_class(player, text)
             if not result["ok"]:
                 await self.send(writer, {"type": "error",
-                                         "message": "Поддерживаются классы: воин и волшебник."})
+                                          "message": "Поддерживаются классы: воин и волшебник."})
                 return
+            sync_derived(player, refill=not player.get("mana_max"))
         else:
             player[field] = text
-        # При смене класса выдаём стартовые заклинания профиля, если их ещё нет:
-        # волшебник получает Свет/Снаряд/Щит, воин — ничего (приёмы позже).
-        if field == "class_name":
-            profile = class_profile(text)
-            if profile.get("spells") and not player.get("spells"):
-                player["spells"] = list(profile["spells"])
         save_state(self.state)
         await self.send(writer, {"type": "system", "message": f"{label} обновлено."})
         # Карточки публичны и лежат в state, поэтому рассылки состояния достаточно.
@@ -75,8 +70,9 @@ class CharacterMixin:
                                      "message": "Этот выбор недоступен или заполнен неверно."})
             return
         save_state(self.state)
-        labels = ", ".join(skill_label(skill) for skill in result["selected"])
-        await self.send(writer, {"type": "system", "message": f"Выбраны навыки: {labels}."})
+        labels = result.get("labels") or result.get("selected") or []
+        await self.send(writer, {"type": "system",
+                                 "message": f"Выбор завершён: {', '.join(labels)}."})
         await self.send_state()
 
     def sheet_report(self, name):
@@ -216,45 +212,6 @@ class CharacterMixin:
                                             f"Теперь их меняет только хост."})
         await self.send_state()
 
-    async def main_stats_cmd(self, writer, name, argument):
-        """/main ХАР [ИНТ] — основные характеристики класса.
-
-        Запираются вместе со stats: от основной идёт бонус мастерства к проверкам, и
-        переставлять её перед каждой проверкой — та же болезнь, что переставлять числа.
-        Поэтому окно отправляет /main ДО /stats, а опоздавшему вручную отказ показывает
-        хостовую /setmain — человек за столом сильнее механики.
-        """
-        player = self.state["players"].get(name)
-        if player is None:
-            await self.send(writer, {"type": "error", "message": "Тебя нет в списке игроков."})
-            return
-        codes = argument.split()
-        if not codes:
-            current = ", ".join(rules.STAT_TITLES.get(code, code)
-                                for code in player.get("main_stats") or []) or "не выбраны"
-            await self.send(writer, {"type": "system",
-                                     "message": f"Основные характеристики сейчас: {current}. "
-                                                f"Формат: /main КОД [КОД], например /main ХАР."})
-            return
-        result = apply_main_stats(player, codes)
-        if not result["ok"]:
-            if result["reason"] == STATS_LOCKED:
-                phrase = ("Характеристики уже сохранены, основная меняется только хостом: "
-                          "/setmain ИМЯ КОД [КОД].")
-            elif result["reason"] == STATS_BAD_CODE:
-                phrase = (f"Не понял «{argument}». Названия: {', '.join(rules.STAT_CODES)} "
-                          f"или полностью («Харизма»). Не больше двух, без повторов.")
-            else:
-                phrase = f"Не получилось ({result['reason']})."
-            await self.send(writer, {"type": "error", "message": phrase})
-            return
-        save_state(self.state)
-        mains = ", ".join(rules.STAT_TITLES[code] for code in result["main_stats"])
-        await self.send(writer, {"type": "system",
-                                 "message": f"Основные характеристики: {mains}. К проверкам "
-                                            f"по ним идёт бонус мастерства "
-                                            f"+{rules.proficiency_bonus(player.get('level'))}."})
-
     async def set_stat_cmd(self, writer, name, argument):
         """/setstat ИМЯ КОД ЧИСЛО — точечная правка хоста после сохранения набора.
 
@@ -293,39 +250,6 @@ class CharacterMixin:
             return
         save_state(self.state)
         await self.system(f"{name} правит характеристики, {target}: {stats_line(player)}.")
-        await self.send_state()
-
-    async def set_main_cmd(self, writer, name, argument):
-        """/setmain ИМЯ КОД [КОД] — правка хостом основных характеристик после запирания.
-
-        Через apply_main_stats с trusted=True: обход запрета для хоста осознанный, тот же
-        приём, что trusted у /hp. Механика не должна оказываться сильнее людей за столом.
-        """
-        parts = argument.split()
-        if len(parts) < 2:
-            await self.send(writer, {"type": "error",
-                                     "message": "Формат: /setmain ИМЯ КОД [КОД], например "
-                                                "/setmain Аня ХАР ИНТ."})
-            return
-        target, codes = parts[0], parts[1:]
-        player = self.state["players"].get(target)
-        if player is None:
-            known = ", ".join(self.state["players"]) or "никого"
-            await self.send(writer, {"type": "error",
-                                     "message": f"Игрока «{target}» нет в списке. Есть: {known}."})
-            return
-        result = apply_main_stats(player, codes, trusted=True)
-        if not result["ok"]:
-            if result["reason"] == STATS_BAD_CODE:
-                phrase = (f"Не понял названия. Коды: {', '.join(rules.STAT_CODES)} или "
-                          f"полностью («Харизма»). Не больше двух, без повторов.")
-            else:
-                phrase = f"Не получилось ({result['reason']})."
-            await self.send(writer, {"type": "error", "message": phrase})
-            return
-        save_state(self.state)
-        mains = ", ".join(rules.STAT_TITLES[code] for code in result["main_stats"])
-        await self.system(f"{name} задаёт основные характеристики {target}: {mains}.")
         await self.send_state()
 
     async def grant_xp(self, writer, name, argument):

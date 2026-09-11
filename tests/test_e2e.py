@@ -170,6 +170,16 @@ async def main():
               == ["athletics", "perception"]
               and saved["players"]["Аня"]["fighting_style"] == "defense",
               saved["players"]["Аня"])
+        offer = class_state["players"]["Аня"]["stat_offer"]
+        layout = " ".join(f"{code}={value}" for code, value in zip(
+            ("СИЛ", "ЛОВ", "ТЕЛ", "ИНТ", "МДР", "ХАР"), offer))
+        await a.cmd("/stats " + layout)
+        ma = await a.drain_msgs()
+        complete_state = next((x["state"] for x in reversed(ma)
+                               if x.get("type") == "state"), {})
+        check("TCP: характеристики завершают создание персонажа",
+              complete_state.get("character_creation", {}).get("complete") is True,
+              complete_state.get("character_creation"))
         await a.cmd("/hp Аня 5")
         await a.drain_msgs()
         await a.cmd("/feature second_wind")

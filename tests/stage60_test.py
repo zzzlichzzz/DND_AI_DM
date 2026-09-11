@@ -68,8 +68,8 @@ check("таблицы команд согласованы", tuple(contract.COMMA
 check("опечатки распознаются", "/give" in contract.nearest_commands("/giev")
       and "/stats" in contract.nearest_commands("/ststs"))
 check("мусор не угадывается", contract.nearest_commands("/zzzzzzzz") == [])
-check("протокол и пределы выбора совпадают", contract.PROTO_VERSION == 26
-      and contract.LIMITS_MESSAGE["proto"] == 26
+check("протокол и пределы выбора совпадают", contract.PROTO_VERSION == 27
+      and contract.LIMITS_MESSAGE["proto"] == 27
       and contract.CLIENT_FIELDS == ("round", "story", "players", "premise",
                                      "scene_type", "battle"))
 

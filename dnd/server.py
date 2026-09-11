@@ -82,7 +82,7 @@ try:
                         BATTLE_DEFAULT_SPEED, MOVE_CELL_TAKEN, roll_initiative,
                         SIDE_ENEMIES, SIDE_PLAYERS,
                          clean_mechanics, cast_spell, clean_private, class_actions,
-                         class_profile, choice_prompt,
+                         character_creation_status, class_profile, choice_prompt,
                         ability_mod, apply_move, condition_line, conditions_line,
                          correct_scene_type,
                         effective_max_hp, clean_inventory, inventory_line,
@@ -174,7 +174,7 @@ except ImportError:
                        MOVE_CELL_TAKEN, roll_initiative,
                        SIDE_ENEMIES, SIDE_PLAYERS,
                        clean_mechanics, cast_spell, clean_private, class_actions,
-                       class_profile, choice_prompt,
+                       character_creation_status, class_profile, choice_prompt,
                        ability_mod, clean_battle, mana_max_for_level,
                         condition_line, conditions_line,
                        correct_scene_type,
@@ -430,6 +430,7 @@ class GameServer(DebugMixin, EffectsMixin, JournalMixin, TradeMixin, BattleCompl
         me = player
         view["spellbook"] = spellbook_view(me) if isinstance(me, dict) else []
         view["choice_prompt"] = choice_prompt(me) if isinstance(me, dict) else {}
+        view["character_creation"] = character_creation_status(me)
         view["proficiency"] = rules.proficiency_bonus(me.get("level")) \
             if isinstance(me, dict) else rules.PROFICIENCY_BONUS
         # Витрина АТАК того же адресата (этап 29): чем он бьёт прямо сейчас и что даёт
@@ -703,12 +704,8 @@ class GameServer(DebugMixin, EffectsMixin, JournalMixin, TradeMixin, BattleCompl
             await self.stat_roll(writer, name)
         elif command.partition(" ")[0] == "/stats":
             await self.stats_save(writer, name, command.partition(" ")[2])
-        elif command.partition(" ")[0] == "/main":
-            await self.main_stats_cmd(writer, name, command.partition(" ")[2])
         elif command.partition(" ")[0] == "/setstat":
             await self.set_stat_cmd(writer, name, command.partition(" ")[2])
-        elif command.partition(" ")[0] == "/setmain":
-            await self.set_main_cmd(writer, name, command.partition(" ")[2])
         elif command.partition(" ")[0] == "/give":
             await self.give_item(writer, name, command.partition(" ")[2])
         elif command.partition(" ")[0] == "/use":

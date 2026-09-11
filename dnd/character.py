@@ -11,7 +11,9 @@ try:
                          STATS_NO_OFFER, _stat_code, ability_mod, apply_hp,
                          clean_offer, clean_stats, effective_max_hp, set_hp,
                          state_of)
-    from .classes import class_profile
+    from .classes import (class_name, class_profile, class_skill_choice, primary_stat,
+                          sync_pending_choices)
+    from .class_features import reconcile_class_features
     from .battle.stats import roll_damage
     from .content.spells.mana import CIRCLE_COST, clean_mana, mana_max_for_level
     from .content.spells.reading import (can_cast, spell_friendly_fire,
@@ -25,7 +27,9 @@ except ImportError:
                         STATS_NO_OFFER, _stat_code, ability_mod, apply_hp,
                         clean_offer, clean_stats, effective_max_hp, set_hp,
                         state_of)
-    from classes import class_profile
+    from classes import (class_name, class_profile, class_skill_choice, primary_stat,
+                         sync_pending_choices)
+    from class_features import reconcile_class_features
     from battle.stats import roll_damage
     from content.spells.mana import CIRCLE_COST, clean_mana, mana_max_for_level
     from content.spells.reading import (can_cast, spell_friendly_fire,
@@ -34,6 +38,30 @@ except ImportError:
 
 
 XP_THRESHOLDS = (0, 300, 900, 2700, 6500, 14000, 23000, 34000)
+
+
+def character_creation_status(player):
+    """Готовность карточки к игре; выборы дальнейших уровней сюда не входят."""
+    if not isinstance(player, dict):
+        return {"complete": False, "missing": ["class", "class_skills", "stats"],
+                "primary_stat": ""}
+    missing = []
+    kind = class_name(player.get("class_name"))
+    if not kind:
+        missing.append("class")
+    choice = class_skill_choice(kind)
+    allowed = set(choice["options"])
+    selected = player.get("skill_proficiencies")
+    selected = selected if isinstance(selected, list) else []
+    if choice["choose"] and (len(selected) != choice["choose"]
+                             or any(skill not in allowed for skill in selected)):
+        missing.append("class_skills")
+    if kind == "воин" and not player.get("fighting_style"):
+        missing.append("fighting_style")
+    if set((player.get("stats") or {}).keys()) != set(rules.STAT_CODES):
+        missing.append("stats")
+    return {"complete": not missing, "missing": missing,
+            "primary_stat": primary_stat(kind)}
 
 
 def level_for_xp(xp):
@@ -67,6 +95,9 @@ def grant_experience(player, amount, allow_negative=False):
         set_hp(player, min(player["max_hp"], int(player.get("hp") or 0) + hp_gained))
         player["level"] = new_level
         sync_derived(player)
+        # Повышение может открыть обязательный выбор или новый ресурс класса.
+        sync_pending_choices(player)
+        reconcile_class_features(player)
     return {"ok": True, "added": player["xp"] - old_xp, "xp": player["xp"],
             "level": int(player.get("level") or old_level),
             "levels_gained": max(0, new_level - old_level), "hp_gained": hp_gained}

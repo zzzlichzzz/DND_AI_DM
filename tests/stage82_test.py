@@ -78,6 +78,25 @@ check("повышение увеличивает максимум и текущ�
       result["levels_gained"] == 1 and hero["max_hp"] > 10 and hero["hp"] > 10,
       (result, hero))
 check("производные уровня синхронизированы", hero["mana_max"] == S.mana_max_for_level(2))
+check("воин второго уровня сразу получает ресурс Рывка",
+      hero["class_resources"].get(S.ACTION_SURGE) == 1, hero["class_resources"])
+mage = S.new_player()
+mage.update({"class_name": "волшебник", "level": 1, "xp": 290,
+             "skill_proficiencies": ["arcana", "history"]})
+S.sync_pending_choices(mage)
+mage_level = C.grant_experience(mage, 20)
+check("волшебник второго уровня сразу получает выбор традиции",
+      mage_level["levels_gained"] == 1
+      and S.CHOICE_ARCANE_TRADITION in mage["pending_choices"]
+      and S.choice_prompt(mage).get("id") == S.CHOICE_ARCANE_TRADITION,
+      (mage_level, mage))
+prompt_server = GameServer("тест")
+prompt_server.state = S.default_state()
+prompt_server.state["players"]["Мира"] = mage
+check("новый выбор сразу попадает в персональное сетевое состояние",
+      prompt_server.state_for("Мира").get("choice_prompt", {}).get("id")
+      == S.CHOICE_ARCANE_TRADITION,
+      prompt_server.state_for("Мира").get("choice_prompt"))
 before = dict(hero)
 refused = C.grant_experience(hero, -100)
 check("награда не отнимает опыт", refused["added"] == 0 and hero == before, refused)

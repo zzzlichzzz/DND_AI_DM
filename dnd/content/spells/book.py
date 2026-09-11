@@ -66,6 +66,21 @@ SPELLBOOK = {
              "school": "abjuration",
             "target": TARGET_SELF,
             "description": "мерцающий барьер встаёт между вами и опасностью"},
+    "Обнаружение магии": {"circle": 1, "type": "action", "effect": "fact",
+                           "damage": None, "target": TARGET_NONE,
+                           "description": "позволяет почувствовать магию поблизости и "
+                                          "узнать её школу"},
+    "Понимание языков": {"circle": 1, "type": "action", "effect": "fact",
+                          "damage": None, "target": TARGET_NONE,
+                          "description": "позволяет понимать буквальный смысл услышанной "
+                                         "речи и письменных языков"},
+    "Опознание": {"circle": 1, "type": "action", "effect": "fact", "damage": None,
+                   "target": TARGET_NONE,
+                   "description": "раскрывает свойства магического предмета или действующего "
+                                  "на него заклинания"},
+    "Маскировка": {"circle": 1, "type": "action", "effect": "fact", "damage": None,
+                    "target": TARGET_SELF,
+                    "description": "на час меняет внешность и одежду волшебника иллюзией"},
     "Огненный шар": {"circle": 3, "type": "action", "effect": "fact",
                      "damage": "8d6", "damage_kind": "огненный",
                      "target": TARGET_CELL, "radius": FIREBALL_RADIUS,

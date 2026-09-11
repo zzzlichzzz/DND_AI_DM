@@ -83,7 +83,7 @@ DEFAULT_PORT = "8765"
 # nameless, ready, note, grip, description}), и команда /punch ЦЕЛЬ. Вкладка «Скиллы»
 # рисует их квадратами над заклинаниями и наводит тем же прицелом; появилась вкладка
 # «Задания» (пока заготовка). Формулы и бонусы считает сервер — клиент правил не знает.
-CLIENT_PROTO = 26
+CLIENT_PROTO = 27
 # Столько же, сколько обрезает сервер, иначе клиент и сервер зовут игрока по-разному.
 NAME_LIMIT = 32
 HINT_OFFLINE = "Подключись, затем опиши персонажа: /desc, /traits, /skills"
@@ -408,107 +408,74 @@ def stats_text(player):
 FIELD_COMMANDS = {"class_name": "/class", "description": "/desc", "traits": "/traits",
                   "skills": "/skills", "mood": "/mood"}
 
-# Клиент не импортирует dnd. Эти стабильные protocol IDs нужны только для формы;
-# сервер остаётся владельцем допустимых наборов и повторно проверяет каждый выбор.
-CLASS_SKILLS = {
-    "волшебник": (("arcana", "Магия"), ("history", "История"),
-                   ("insight", "Проницательность"),
-                   ("investigation", "Расследование"), ("medicine", "Медицина"),
-                   ("religion", "Религия")),
-    "воин": (("acrobatics", "Акробатика"),
-              ("animal_handling", "Уход за животными"), ("athletics", "Атлетика"),
-              ("history", "История"), ("insight", "Проницательность"),
-              ("intimidation", "Запугивание"), ("perception", "Внимательность"),
-              ("survival", "Выживание")),
-}
-CLASS_SKILL_COUNT = 2
-
-
 class CharacterWindow:
-    """Окно создания и правки персонажа (этап 10).
+    """Встроенная в правую панель форма первоначального создания персонажа."""
 
-    Вся подача и ввод — здесь; итог уходит на сервер обычными командами, и окно само
-    ничего не пишет в состояние клиента. Кнопки «+»/«−» шагают по ЗНАЧЕНИЯМ выданного
-    набора, а не прибавляют единицу: сервер кинул 4d6 без худшего и проверяет, что
-    раскладка — перестановка его набора, поэтому «+1» создало бы число, которого никто
-    не бросал, и законно её отверг бы.
-    """
+    CREATION_CHOICES = {"class_skills", "fighting_style"}
 
-    def __init__(self, client):
+    def __init__(self, client, parent):
         self.client = client
-        self.top = tk.Toplevel(client.root)
-        self.top.title("Персонаж")
-        # Высота стартовая, не финальная: после сборки окно подгоняется под содержимое,
-        # иначе на крупном шрифте нижние характеристики оказываются за нижней кромкой
-        # и игрок узнаёт о них, только растянув окно руками.
-        self.top.geometry("580x680")
-        self.top.configure(bg="#171a21")
-        self.top.transient(client.root)
-        self.fitted_signature = None
-        # Закрытие крестом обязано обнулить ссылку у клиента, иначе кнопка «Персонаж»
-        # считала бы окно открытым и больше никогда его не показала.
-        self.top.protocol("WM_DELETE_WINDOW", self.close)
-        # Поля карточки: (ключ схемы, подпись). Класс первым — он определяет персонажа.
-        # Состояния здесь нет: эффекты навешивает игра со сроком, и поле для ручного
-        # ввода рядом с ними выглядело бы как способ снять чужой эффект, которым оно
-        # не является.
+        self.frame = tk.Frame(parent, bg="#171a21")
         self.fields = (("class_name", "Класс"), ("description", "Описание"),
                        ("traits", "Характер"), ("skills", "Умения"),
                        ("mood", "Настроение"))
-        # Известные классы для выпадающего списка. Свободный текст тоже можно ввести:
-        # сервер распознаёт синонимы («колдун» = волшебник), нераспознанное даёт
-        # нейтральный профиль.
         self.class_choices = ("волшебник", "воин")
         self.entries = {}
         self.counters = {}
+        self.choice_vars = {}
         self.skill_vars = {}
-        self.main_vars = {code: tk.IntVar(value=0) for code in STAT_CODES}
-        self.mains_initialized = False
-        # Разложение: код характеристики -> выбранное значение или None.
+        self.choice_signature = None
         self.assign = {}
         self.offer_signature = None
-        self.reroll_button = None
-        self.save_button = None
-        self.stats_head = None
-        self.status_label = None
         self.build()
         self.refresh()
-        self.fit_height()
-
-    def fit_height(self):
-        """Подгоняет высоту окна под содержимое, не выше экрана.
-
-        Требуемая высота считается самим Tk по настоящим шрифтам и отступам, а не
-        подобрана на глаз: при масштабировании Windows 125-150% вёрстка «на глаз»
-        режет низ. Ручное растягивание пользователем не перетирается: подгонка
-        повторяется только когда сменился предложенный набор — то есть изменилась
-        сама структура, а не значения в уже видимых строках.
-        """
-        try:
-            self.top.update_idletasks()
-            needed = self.top.winfo_reqheight()
-            limit = self.top.winfo_screenheight() - 120
-            self.top.geometry(f"580x{max(420, min(needed, limit))}")
-        except tk.TclError:
-            pass
 
     def build(self):
-        head = tk.Frame(self.top, bg="#171a21")
-        head.pack(fill="x", padx=14, pady=(12, 4))
+        footer = tk.Frame(self.frame, bg="#171a21")
+        footer.pack(side="bottom", fill="x", padx=4, pady=(8, 0))
+        self.reroll_button = tk.Button(footer, text="Бросить заново", command=self.reroll,
+                                       bg="#353d4d", fg="white", relief="flat", padx=8)
+        self.reroll_button.pack(side="left")
+        Tooltip(self.reroll_button,
+                "Переброс бесплатен, пока набор не сохранён. После сохранения характеристики "
+                "меняет только хост командой /setstat.")
+        self.save_button = tk.Button(footer, text="Сохранить", command=self.save,
+                                     bg="#35a370", fg="white", relief="flat", padx=14)
+        self.save_button.pack(side="right")
+        self.status_label = tk.Label(self.frame, text="", fg="#d98f6a", bg="#171a21",
+                                     anchor="w", justify="left", wraplength=240,
+                                     font=("Segoe UI", 8))
+        self.status_label.pack(side="bottom", fill="x", padx=4)
+
+        viewport = tk.Frame(self.frame, bg="#171a21")
+        viewport.pack(fill="both", expand=True)
+        self.canvas = tk.Canvas(viewport, bg="#171a21", highlightthickness=0, width=260)
+        self.scrollbar = ttk.Scrollbar(viewport, orient="vertical",
+                                       command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.scrollbar.set)
+        self.scrollbar.pack(side="right", fill="y")
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.content = tk.Frame(self.canvas, bg="#171a21")
+        self.canvas_window = self.canvas.create_window((0, 0), window=self.content,
+                                                       anchor="nw")
+        self.content.bind("<Configure>", self._update_scrollregion)
+        self.canvas.bind("<Configure>", self._resize_content)
+
+        head = tk.Frame(self.content, bg="#171a21")
+        head.pack(fill="x", padx=8, pady=(2, 6))
         tk.Label(head, text="Карточка персонажа", fg="#f4f1ea", bg="#171a21",
                  font=("Segoe UI", 13, "bold")).pack(side="left")
-        tk.Label(head, text="подробности рассказываются в игре, а не здесь",
-                 fg="#6b7280", bg="#171a21", font=("Segoe UI", 8, "italic")).pack(side="right")
-        sheet = tk.Frame(self.top, bg="#20252f", padx=12, pady=10)
-        sheet.pack(fill="x", padx=12)
+        tk.Label(head, text="сначала закончи создание",
+                 fg="#6b7280", bg="#171a21", font=("Segoe UI", 8, "italic")).pack(
+                     side="right")
+        sheet = tk.Frame(self.content, bg="#20252f", padx=8, pady=8)
+        sheet.pack(fill="x", padx=4)
         for key, label in self.fields:
             row = tk.Frame(sheet, bg="#20252f")
             row.pack(fill="x", pady=2)
             tk.Label(row, text=label, fg="#aeb6c5", bg="#20252f",
-                     width=11, anchor="w", font=("Segoe UI", 9)).pack(side="left")
+                     width=9, anchor="w", font=("Segoe UI", 9)).pack(side="left")
             if key == "class_name":
-                # Класс — выпадающий список: печатать «волшебник» руками незачем,
-                # а опечатка уводила бы в нейтральный профиль без заклинаний.
                 entry = ttk.Combobox(row, values=list(self.class_choices),
                                      state="readonly", font=("Segoe UI", 10))
                 entry.pack(side="left", fill="x", expand=True, ipady=3)
@@ -525,64 +492,51 @@ class CharacterWindow:
                        else lambda _event, key=key: self.update_counter(key))
             self.entries[key] = entry
             self.counters[key] = counter
-        self.skill_head = tk.Label(
-            self.top, text="Классовые навыки: выбери два", fg="#d5a85b", bg="#171a21",
-            anchor="w", font=("Segoe UI", 9, "bold"))
-        self.skill_head.pack(fill="x", padx=14, pady=(10, 2))
-        self.skill_frame = tk.Frame(self.top, bg="#171a21")
-        self.skill_frame.pack(fill="x", padx=14)
-        self.rebuild_skill_choices()
-        mains_note = tk.Label(
-            self.top,
-            text="Основная характеристика класса — к проверкам по ней идёт бонус "
-                 f"мастерства (+{self.client.limits.get('proficiency', 2)}), "
-                 "не больше двух.",
-            fg="#aeb6c5", bg="#171a21", anchor="w", justify="left",
-            wraplength=540, font=("Segoe UI", 9))
-        mains_note.pack(fill="x", padx=14, pady=(10, 2))
-        Tooltip(mains_note,
-                "Бонус мастерства добавляется к броскам d20 по выбранной характеристике. "
-                "Например, жрец с основной Мудростью помогает лежащему лучше: бросок помощи "
-                "идёт от МДР.")
-        mains = tk.Frame(self.top, bg="#171a21")
-        mains.pack(fill="x", padx=14)
-        self.main_checks = {}
-        self.main_hints = {}
-        for code in STAT_CODES:
-            # В подписи только сокращение: шесть подписей вида «Телосложение (ТЕЛ)» не
-            # укладывались в ряд и последние характеристики уезжали за кромку окна.
-            # Полное имя и смысл никуда не делись — они в подсказке по наведению.
-            self.main_checks[code] = tk.Checkbutton(
-                mains, text=code, variable=self.main_vars[code],
-                command=lambda c=code: self.on_main(c), bg="#171a21", fg="#f4f1ea",
-                selectcolor="#2d3440", activebackground="#171a21",
-                activeforeground="#f4f1ea", font=("Segoe UI", 9))
-            self.main_checks[code].pack(side="left", padx=(0, 10))
-            self.main_hints[code] = Tooltip(
-                self.main_checks[code], f"{STAT_TITLES[code]} ({code}). {STAT_HINTS[code]}")
-        self.stats_head = tk.Label(self.top, text="", fg="#d5a85b", bg="#171a21",
-                                   anchor="w", justify="left", wraplength=540,
+
+        self.choice_head = tk.Label(self.content, text="", fg="#d5a85b", bg="#171a21",
+                                    anchor="w", justify="left", wraplength=240,
+                                    font=("Segoe UI", 9, "bold"))
+        self.choice_frame = tk.Frame(self.content, bg="#171a21")
+
+        self.primary_label = tk.Label(
+            self.content, text="", fg="#aeb6c5", bg="#171a21", anchor="w",
+            justify="left", wraplength=240, font=("Segoe UI", 9))
+        self.primary_label.pack(fill="x", padx=8, pady=(10, 2))
+        Tooltip(self.primary_label,
+                "Основную характеристику определяет класс. Бонус мастерства добавляется "
+                "к проверкам по ней автоматически.")
+
+        self.stats_head = tk.Label(self.content, text="", fg="#d5a85b", bg="#171a21",
+                                   anchor="w", justify="left", wraplength=240,
                                    font=("Segoe UI", 9))
-        self.stats_head.pack(fill="x", padx=14, pady=(10, 2))
-        self.stats_frame = tk.Frame(self.top, bg="#171a21")
-        self.stats_frame.pack(fill="both", expand=True, padx=14)
-        buttons = tk.Frame(self.top, bg="#171a21")
-        buttons.pack(fill="x", padx=14, pady=(8, 4))
-        self.reroll_button = tk.Button(buttons, text="Бросить заново", command=self.reroll,
-                                       bg="#353d4d", fg="white", relief="flat", padx=10)
-        self.reroll_button.pack(side="left")
-        # Правило переброса видно по наведению, а не объясняется абзацем в интерфейсе:
-        # до сохранения это обычное действие, после — кнопка всё равно выключена.
-        Tooltip(self.reroll_button,
-                "Переброс бесплатен, пока набор не сохранён. После сохранения характеристики "
-                "меняет только хост командой /setstat.")
-        self.save_button = tk.Button(buttons, text="Сохранить", command=self.save,
-                                     bg="#35a370", fg="white", relief="flat", padx=14)
-        self.save_button.pack(side="right")
-        self.status_label = tk.Label(self.top, text="", fg="#d98f6a", bg="#171a21",
-                                     anchor="w", justify="left", wraplength=540,
-                                     font=("Segoe UI", 8))
-        self.status_label.pack(fill="x", padx=14, pady=(0, 10))
+        self.stats_head.pack(fill="x", padx=8, pady=(10, 2))
+        self.stats_frame = tk.Frame(self.content, bg="#171a21")
+        self.stats_frame.pack(fill="x", padx=8)
+
+        self._bind_wheel_tree(self.frame)
+
+    def _update_scrollregion(self, _event=None):
+        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+
+    def _resize_content(self, event):
+        self.canvas.itemconfigure(self.canvas_window, width=event.width)
+
+    def _on_wheel(self, event):
+        if getattr(event, "num", None) == 4:
+            amount = -3
+        elif getattr(event, "num", None) == 5:
+            amount = 3
+        else:
+            delta = getattr(event, "delta", 0)
+            amount = -max(1, abs(delta) // 120) if delta > 0 else max(1, abs(delta) // 120)
+        self.canvas.yview_scroll(amount, "units")
+        return "break"
+
+    def _bind_wheel_tree(self, widget):
+        for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            widget.bind(sequence, self._on_wheel)
+        for child in widget.winfo_children():
+            self._bind_wheel_tree(child)
 
     def player(self):
         players = self.client.state.get("players") if isinstance(self.client.state, dict) else None
@@ -598,10 +552,6 @@ class CharacterWindow:
         stats = self.player().get("stats")
         return isinstance(stats, dict) and bool(stats)
 
-    def close(self):
-        self.client.char_window = None
-        self.top.destroy()
-
     def update_counter(self, key):
         limit = self.client.limits.get(key, 120)
         left = limit - len(self.entries[key].get())
@@ -610,37 +560,63 @@ class CharacterWindow:
 
     def on_class_selected(self, _event=None):
         self.update_counter("class_name")
-        self.rebuild_skill_choices()
 
-    def rebuild_skill_choices(self):
-        selected = {skill for skill, var in self.skill_vars.items() if var.get()}
-        for widget in self.skill_frame.winfo_children():
+    def creation_prompt(self):
+        prompt = self.client.state.get("choice_prompt") \
+            if isinstance(self.client.state, dict) else None
+        if isinstance(prompt, dict) and prompt.get("id") in self.CREATION_CHOICES:
+            return prompt
+        return {}
+
+    def rebuild_creation_choice(self):
+        prompt = self.creation_prompt()
+        options = prompt.get("options") if isinstance(prompt.get("options"), list) else []
+        signature = (str(prompt.get("id") or ""), int(prompt.get("choose") or 0),
+                     tuple((str(option.get("id") or ""), str(option.get("label") or ""),
+                            str(option.get("stat") or ""),
+                            str(option.get("description") or ""))
+                           for option in options if isinstance(option, dict)))
+        if signature == self.choice_signature:
+            return
+        self.choice_signature = signature
+        for widget in self.choice_frame.winfo_children():
             widget.destroy()
+        self.choice_vars = {}
         self.skill_vars = {}
-        class_id = self.entries.get("class_name").get().strip().lower() \
-            if self.entries.get("class_name") else ""
-        options = CLASS_SKILLS.get(class_id, ())
-        self.skill_head.configure(text="Классовые навыки: выбери два" if options
-                                  else "Классовые навыки появятся после выбора класса")
-        for index, (skill, label) in enumerate(options):
-            var = tk.IntVar(value=1 if skill in selected else 0)
-            self.skill_vars[skill] = var
-            tk.Checkbutton(self.skill_frame, text=label, variable=var,
-                           bg="#171a21", fg="#f4f1ea", selectcolor="#2d3440",
-                           activebackground="#171a21", activeforeground="#f4f1ea",
-                           font=("Segoe UI", 9)).grid(row=index // 2, column=index % 2,
-                                                      sticky="w", padx=(0, 18))
-
-    def selected_class_skills(self):
-        return [skill for skill, var in self.skill_vars.items() if var.get()]
-
-    def on_main(self, code):
-        chosen = [c for c in STAT_CODES if self.main_vars[c].get()]
-        max_main = int(self.client.limits.get("main_max", 2) or 2)
-        if len(chosen) > max_main and self.main_vars[code].get():
-            # Третья галочка молча снимается: разрешённых мест два, и это видно сразу,
-            # а не отказом сервера после отправки.
-            self.main_vars[code].set(0)
+        if not prompt:
+            self.choice_head.pack_forget()
+            self.choice_frame.pack_forget()
+            return
+        choice_id = str(prompt.get("id") or "")
+        choose = max(1, int(prompt.get("choose") or 1))
+        title = "Классовые навыки" if choice_id == "class_skills" else "Боевой стиль"
+        self.choice_head.configure(text=f"{title}: выбери {choose}")
+        self.choice_head.pack(fill="x", padx=8, pady=(10, 2), before=self.primary_label)
+        self.choice_frame.pack(fill="x", padx=8, before=self.primary_label)
+        owned = self.player().get("skill_proficiencies") if choice_id == "class_skills" else []
+        owned = owned if isinstance(owned, list) else []
+        for option in options:
+            if not isinstance(option, dict) or not option.get("id"):
+                continue
+            option_id = str(option["id"])
+            var = tk.IntVar(value=1 if option_id in owned else 0)
+            self.choice_vars[option_id] = var
+            label = str(option.get("label") or option_id)
+            stat = str(option.get("stat") or "")
+            description = str(option.get("description") or "")
+            text = label + (f" ({stat})" if stat else "")
+            if description:
+                text += f"\n{description}"
+            check = tk.Checkbutton(
+                self.choice_frame, text=text, variable=var, anchor="w", justify="left",
+                wraplength=225, bg="#171a21", fg="#f4f1ea", selectcolor="#2d3440",
+                activebackground="#171a21", activeforeground="#f4f1ea",
+                font=("Segoe UI", 9))
+            check.pack(fill="x", pady=2)
+        if choice_id == "class_skills":
+            self.skill_vars = self.choice_vars
+        self._bind_wheel_tree(self.choice_frame)
+        self._update_scrollregion()
 
     def remaining(self):
         """Свободные значения набора: выданное минус уже разложенное."""
@@ -696,23 +672,20 @@ class CharacterWindow:
             return
         commands = [f"{FIELD_COMMANDS[key]} {self.entries[key].get().strip()}"
                     for key, _label in self.fields if self.entries[key].get().strip()]
-        class_id = self.entries["class_name"].get().strip().lower()
-        if class_id in CLASS_SKILLS:
-            selected_skills = self.selected_class_skills()
-            if len(selected_skills) != CLASS_SKILL_COUNT:
-                messagebox.showerror(
-                    "Классовые навыки",
-                    f"Для класса нужно выбрать ровно {CLASS_SKILL_COUNT} навыка.")
+        prompt = self.creation_prompt()
+        if prompt:
+            selected = [option_id for option_id, var in self.choice_vars.items() if var.get()]
+            choose = max(1, int(prompt.get("choose") or 1))
+            if len(selected) != choose:
+                messagebox.showerror("Обязательный выбор",
+                                     f"Нужно выбрать ровно {choose}.")
                 return
-            commands.append("/choose class_skills " + " ".join(selected_skills))
-        mains = [code for code in STAT_CODES if self.main_vars[code].get()]
+            commands.append(f"/choose {prompt['id']} {' '.join(selected)}")
         complete = bool(self.offer_values()) \
             and all(value is not None for value in self.assign.values()) \
             and set(self.assign) == set(STAT_CODES)
         partial = any(value is not None for value in self.assign.values()) and not complete
         if not self.locked():
-            if mains:
-                commands.append("/main " + " ".join(mains))
             if complete:
                 pairs = " ".join(f"{code}={self.assign[code]}" for code in STAT_CODES)
                 commands.append("/stats " + pairs)
@@ -752,6 +725,8 @@ class CharacterWindow:
                            sticky="w", pady=2)
                 Tooltip(title, STAT_HINTS[code])
             self.reroll_button.configure(state="disabled")
+            self._bind_wheel_tree(self.stats_frame)
+            self._update_scrollregion()
             return
         self.reroll_button.configure(state="normal")
         if offer:
@@ -761,9 +736,6 @@ class CharacterWindow:
                 # обновления состояния по чужим поводам не должны сносить ввод.
                 self.offer_signature = signature
                 self.assign = {code: None for code in STAT_CODES}
-                # Структура изменилась (появились шесть строк) — окно обязано показать
-                # их целиком, а не ждать, пока игрок догадается растянуть рамку.
-                self.fit_height()
             self.stats_head.configure(
                 text=f"Разложи предложенный набор по характеристикам: "
                      f"{', '.join(str(v) for v in sorted(offer, reverse=True))}")
@@ -795,12 +767,14 @@ class CharacterWindow:
             tk.Label(self.stats_frame, text=f"Осталось разложить: {tail}",
                      fg="#aeb6c5", bg="#171a21", anchor="w",
                      font=("Segoe UI", 9, "italic")).grid(row=len(STAT_CODES), column=0,
-                                                          columnspan=4, sticky="w", pady=(8, 0))
+                                                           columnspan=4, sticky="w", pady=(8, 0))
         else:
             self.assign = {}
             self.offer_signature = None
             self.stats_head.configure(
                 text="Набор ещё не брошен. Нажми «Бросить заново» — кубик кидает сервер.")
+        self._bind_wheel_tree(self.stats_frame)
+        self._update_scrollregion()
 
     def refresh(self):
         """Синхронизация окна с последним состоянием сервера.
@@ -818,31 +792,22 @@ class CharacterWindow:
                 entry.delete(0, "end")
                 entry.insert(0, fresh)
                 self.update_counter(key)
-        current_options = set(self.skill_vars)
-        expected_options = {skill for skill, _label in CLASS_SKILLS.get(
-            self.entries["class_name"].get().strip().lower(), ())}
-        if current_options != expected_options:
-            self.rebuild_skill_choices()
-        owned = me.get("skill_proficiencies") if isinstance(
-            me.get("skill_proficiencies"), list) else []
-        for skill, var in self.skill_vars.items():
-            var.set(1 if skill in owned else 0)
-        if not self.mains_initialized:
-            mains = me.get("main_stats") if isinstance(me.get("main_stats"), list) else []
-            for code in STAT_CODES:
-                self.main_vars[code].set(1 if code in mains else 0)
-            self.mains_initialized = True
-        # Запертый набор запирает и основные характеристики: сервер бы отказал, значит
-        # и интерфейс не должен делать вид, что выбор возможен.
-        locked = self.locked()
-        checkbox_state = "disabled" if locked else "normal"
-        for code in STAT_CODES:
-            self.main_checks[code].configure(state=checkbox_state)
+        creation = self.client.state.get("character_creation") \
+            if isinstance(self.client.state, dict) else None
+        primary = str(creation.get("primary_stat") or "") \
+            if isinstance(creation, dict) else ""
+        self.primary_label.configure(
+            text=(f"Основная характеристика: {primary}. Её определяет класс; "
+                  "бонус мастерства применяется автоматически."
+                  if primary else
+                  "Основная характеристика появится после выбора класса и определяется "
+                  "сервером автоматически."))
+        self.rebuild_creation_choice()
         self.rebuild_stats()
 
 
 class ChoiceWindow:
-    """Обязательный серверный выбор при создании или повышении уровня."""
+    """Обязательный серверный выбор развития после создания персонажа."""
 
     def __init__(self, client, prompt):
         self.client = client
@@ -1051,13 +1016,6 @@ class DndClient:
             self.conn_fields.append(field)
         self.connect_button = tk.Button(top, text="Подключиться", command=self.connect, bg="#4d7cfe", fg="white", relief="flat", padx=12)
         self.connect_button.pack(side="right")
-        # «Персонаж» переехал из правой панели СЮДА, вплотную слева к «Подключиться»:
-        # карточку заполняют до и во время игры, ей место рядом с входом, а не среди
-        # игровых вкладок справа. Пакуется side="right" после connect_button, поэтому
-        # оказывается непосредственно левее него.
-        tk.Button(top, text="Персонаж", command=self.open_character,
-                  bg="#4d7cfe", fg="white", relief="flat", padx=12).pack(
-                      side="right", padx=(0, 8))
         tk.Button(top, text="Настройки", command=self.open_settings,
                   bg="#353d4d", fg="white", relief="flat", padx=10,
                   font=("Segoe UI", 9)).pack(side="right", padx=(0, 8))
@@ -1226,27 +1184,27 @@ class DndClient:
         # Прирост над этим числом — «новое», отмечаем точкой на кнопке.
         self.skills_seen = 0
         self.skills_new = False
-        tabs_bar = tk.Frame(right, bg="#20252f")
-        tabs_bar.pack(fill="x", pady=(0, 8))
+        self.tabs_bar = tk.Frame(right, bg="#20252f")
+        self.tabs_bar.pack(fill="x", pady=(0, 8))
         for key, label in (("группа", "Группа"), ("инвентарь", "Инвентарь"),
                            ("скиллы", "Скиллы"), ("задания", "Задания"),
                            ("карта", "Карта")):
             button = tk.Button(
-                tabs_bar, text=label, command=lambda k=key: self.show_tab(k),
+                self.tabs_bar, text=label, command=lambda k=key: self.show_tab(k),
                 bg="#353d4d", fg="white", relief="flat", padx=8, pady=5,
                 font=("Segoe UI", 9, "bold"))
             button.pack(side="left", fill="x", expand=True, padx=(0, 2))
             self.tab_buttons[key] = button
         # Контейнер вкладок: все кадры создаются сразу, показывается один.
         # pack_forget/pack переключает видимость, содержимое не пересоздаётся.
-        tab_body = tk.Frame(right, bg="#20252f")
-        tab_body.pack(fill="both", expand=True)
+        self.tab_body = tk.Frame(right, bg="#20252f")
+        self.tab_body.pack(fill="both", expand=True)
         self.tabs = {
-            "группа": tk.Frame(tab_body, bg="#20252f"),
-            "инвентарь": tk.Frame(tab_body, bg="#20252f"),
-            "скиллы": tk.Frame(tab_body, bg="#20252f"),
-            "задания": tk.Frame(tab_body, bg="#20252f"),
-            "карта": tk.Frame(tab_body, bg="#20252f"),
+            "группа": tk.Frame(self.tab_body, bg="#20252f"),
+            "инвентарь": tk.Frame(self.tab_body, bg="#20252f"),
+            "скиллы": tk.Frame(self.tab_body, bg="#20252f"),
+            "задания": tk.Frame(self.tab_body, bg="#20252f"),
+            "карта": tk.Frame(self.tab_body, bg="#20252f"),
         }
 
         # --- Вкладка «группа»: раунд, «начать без остальных», игроки, журнал ---
@@ -1389,6 +1347,8 @@ class DndClient:
                  wraplength=200, font=("Segoe UI", 8, "italic")).pack(fill="x", pady=(6, 0))
 
         self.show_tab("группа")
+        self.char_window = CharacterWindow(self, right)
+        self.refresh_character_panel()
 
         self.status = tk.Label(self.root, text="Не подключено", anchor="w", bg="#11141a", fg="#aeb6c5", padx=12, pady=6)
         self.status.pack(fill="x")
@@ -2413,28 +2373,39 @@ class DndClient:
                     pass
 
     def open_character(self):
-        """Открывает окно персонажа. Окно одно: повторный клик выводит существующее вперёд.
+        """Поднимает встроенную форму; отдельного окна персонажа больше нет."""
+        if not self.character_creation_complete():
+            self.refresh_character_panel()
+            self.char_window.canvas.yview_moveto(0)
+            self.char_window.canvas.focus_set()
 
-        Доступно всегда, а не только при первом входе: описание и характер игрок дописывает
-        по ходу игры. Офлайн окно тоже откроется, а «Сохранить» честно скажет про отсутствие
-        подключения — так интерфейс один и тот же в обоих состояниях.
-        """
-        if self.char_window is not None:
-            try:
-                self.char_window.top.lift()
-                self.char_window.top.focus_set()
-                return
-            except tk.TclError:
-                # Окно уже разрушено Tk, ссылка осталась висеть — заводим новую.
-                self.char_window = None
-        self.char_window = CharacterWindow(self)
+    def character_creation_complete(self):
+        creation = self.state.get("character_creation") \
+            if isinstance(self.state, dict) else None
+        return not (isinstance(creation, dict) and creation.get("complete") is False)
+
+    def refresh_character_panel(self):
+        """До завершения создания заменяет формой всё содержимое правой панели."""
+        if self.char_window is None:
+            return
+        self.char_window.refresh()
+        if self.character_creation_complete():
+            self.char_window.frame.pack_forget()
+            if not self.tabs_bar.winfo_manager():
+                self.tabs_bar.pack(fill="x", pady=(0, 8))
+            if not self.tab_body.winfo_manager():
+                self.tab_body.pack(fill="both", expand=True)
+        else:
+            self.tabs_bar.pack_forget()
+            self.tab_body.pack_forget()
+            if not self.char_window.frame.winfo_manager():
+                self.char_window.frame.pack(fill="both", expand=True)
 
     def refresh_character(self):
-        if self.char_window is not None:
-            try:
-                self.char_window.refresh()
-            except tk.TclError:
-                self.char_window = None
+        try:
+            self.refresh_character_panel()
+        except tk.TclError:
+            pass
 
     def apply_limits(self, message):
         """Числа из сообщения limits перезаписывают копию дефолтов.
@@ -2487,7 +2458,7 @@ class DndClient:
 
     def open_choice(self):
         prompt = self.state.get("choice_prompt") if isinstance(self.state, dict) else None
-        if not isinstance(prompt, dict) or not prompt:
+        if not self.character_creation_complete() or not isinstance(prompt, dict) or not prompt:
             return
         if self.choice_window is not None:
             try:
@@ -2501,6 +2472,8 @@ class DndClient:
     def refresh_choice(self):
         prompt = self.state.get("choice_prompt") if isinstance(self.state, dict) else None
         prompt = prompt if isinstance(prompt, dict) else {}
+        if not self.character_creation_complete():
+            prompt = {}
         current = self.choice_window.prompt if self.choice_window is not None else {}
         if not prompt:
             if self.choice_window is not None:
@@ -2717,7 +2690,7 @@ class DndClient:
         выбранный (pack_forget/pack), содержимое не пересоздаётся. Активная кнопка
         подсвечивается синим, как активная сложность в настройках.
         """
-        if key not in self.tabs:
+        if not self.character_creation_complete() or key not in self.tabs:
             return
         for name, frame in self.tabs.items():
             frame.pack_forget()
@@ -3559,6 +3532,7 @@ class DndClient:
             if not isinstance(state, dict):
                 return
             self.state = state
+            self.refresh_character_panel()
             self.refresh_choice()
             # Бейдж типа события рядом с номером раунда: бой/торговля меняют тон сцены,
             # и игрок должен видеть, почему сменилась подача. «Покой» не печатается —
@@ -3603,7 +3577,6 @@ class DndClient:
             self.render_inventory()
             self.render_map(state.get("map"))
             self.update_hint()
-            self.refresh_character()
         elif kind == "limits":
             self.apply_limits(message)
             self.refresh_character()

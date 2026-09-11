@@ -80,11 +80,10 @@ MIXINS = [
      {"give_item", "announce_items", "drop_item", "pass_item"},
      {"catalog_line", "item_line"}),
     ("character", "CharacterMixin",
-      {"edit_sheet", "sheet_report", "stat_roll", "parse_layout", "stats_refusal",
-       "stats_save", "main_stats_cmd", "set_stat_cmd", "set_main_cmd",
-       "choose_character", "grant_xp"},
-      {"edit_sheet", "stat_roll", "stats_save", "main_stats_cmd", "set_stat_cmd",
-       "set_main_cmd", "choose_character", "grant_xp"}, {"parse_layout"}),
+       {"edit_sheet", "sheet_report", "stat_roll", "parse_layout", "stats_refusal",
+        "stats_save", "set_stat_cmd", "choose_character", "grant_xp"},
+       {"edit_sheet", "stat_roll", "stats_save", "set_stat_cmd",
+        "choose_character", "grant_xp"}, {"parse_layout"}),
     ("health", "HealthMixin", {"set_health", "aid", "hp_refusal", "hurt_player",
                                 "roll_death_saves", "apply_scene_hp"},
      {"set_health", "aid", "hurt_player"}, set()),
@@ -188,7 +187,7 @@ def main():
                 ast_bases == [cls.__name__ for cls in expected_classes])
     ok &= check("между mixin нет конфликтов имён", not duplicate)
     ok &= check("core не перекрывает методы mixin", not (set(core) & owned))
-    ok &= check("всего распределено 101 метод контроллеров", len(owned) == 101)
+    ok &= check("всего распределено 99 методов контроллеров", len(owned) == 99)
 
     from dnd.server_logic.debug import DebugMixin
     from dnd.server_logic.gear import GearMixin
