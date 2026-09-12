@@ -23,7 +23,9 @@ def short_rest(player, hit_dice=0, arcane_recovery=False, rng=None):
     die_size = 10 if player.get("class_name") == "воин" else 6
     for _ in range(spent):
         source = rng if rng is not None else rules.random
-        result = apply_hp(player, source.randint(1, die_size) + ability_mod(player, "ТЕЛ"))
+        healing = max(0, source.randint(1, die_size) + ability_mod(player, "ТЕЛ"))
+        missing_hp = max(0, effective_max_hp(player) - int(player.get("hp") or 0))
+        result = apply_hp(player, min(healing, missing_hp))
         if result.get("ok"):
             healed += int(result.get("delta") or 0)
     mana_gained = 0

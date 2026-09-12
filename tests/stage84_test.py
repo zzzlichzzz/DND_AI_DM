@@ -115,6 +115,27 @@ check("короткий отдых тратит кость хитов, лечи�
       and resting["class_resources"][F.HIT_DICE] == 1
       and resting["class_resources"][F.SECOND_WIND] == 1
       and resting["class_resources"][F.ACTION_SURGE] == 1, (short, resting))
+for make_card in (fighter, wizard):
+    for label, hp, max_hp, constitution, rolls, expected in (
+        ("negative roll", 1, 10, 6, (1,), 0),
+        ("zero roll", 1, 10, 6, (2,), 0),
+        ("mixed rolls", 1, 10, 6, (1, 5), 3),
+        ("near HP cap", 7, 10, 6, (5,), 1),
+        ("full HP", 8, 10, 6, (5,), 0),
+        ("roll above max HP", 1, 3, 14, (5,), 4),
+    ):
+        card = make_card(level=len(rolls), hp=hp, max_hp=max_hp)
+        card["stats"]["ТЕЛ"] = constitution
+        result = Rest.short_rest(card, hit_dice=len(rolls), rng=FixedRng(*rolls))
+        check(f"short rest {make_card.__name__}: {label}",
+              result["ok"] and result["healed"] == expected
+              and card["hp"] == hp + expected and S.state_of(card) == S.ALIVE
+              and result["hit_dice_spent"] == len(rolls)
+              and card["class_resources"][F.HIT_DICE] == 0, (result, card))
+    exhausted = Rest.short_rest(card, hit_dice=1, rng=FixedRng())
+    check(f"short rest {make_card.__name__}: exhausted hit dice",
+          exhausted["ok"] and exhausted["hit_dice_spent"] == 0
+          and exhausted["healed"] == 0 and card["hp"] == hp + expected, exhausted)
 mage["mana"] = 0
 recovery = Rest.short_rest(mage, arcane_recovery=True)
 check("Тайное восстановление возвращает манну один раз до долгого отдыха",
